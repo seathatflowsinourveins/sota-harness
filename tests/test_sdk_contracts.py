@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import _socket
 import asyncio
+import atexit
 import json
 import socket
 import subprocess
@@ -11,36 +13,64 @@ from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import date
+from functools import partial, wraps
 from pathlib import Path
-from types import FunctionType
+from types import FunctionType, ModuleType
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-NETWORK_EVENTS = {
-    "socket.bind",
-    "socket.connect",
-    "socket.getaddrinfo",
-    "socket.gethostbyaddr",
-    "socket.gethostbyname",
-    "socket.getnameinfo",
-    "socket.sendmsg",
-    "socket.sendto",
+# Every socket call that takes an address or a host name, with the audit event CPython raises.
+SOCKET_METHODS = {
+    "bind": "socket.bind",
+    "connect": "socket.connect",
+    "connect_ex": "socket.connect",
+    "sendmsg": "socket.sendmsg",
+    "sendto": "socket.sendto",
 }
-# Each running guard keeps its refused calls here. The hook does nothing while this is empty.
+SOCKET_FUNCTIONS = {
+    "getaddrinfo": "socket.getaddrinfo",
+    "gethostbyaddr": "socket.gethostbyaddr",
+    "gethostbyname": "socket.gethostbyname",
+    "gethostbyname_ex": "socket.gethostbyname",
+    "getnameinfo": "socket.getnameinfo",
+}
+NETWORK_EVENTS = {*SOCKET_METHODS.values(), *SOCKET_FUNCTIONS.values()}
+# Each running guard keeps its refused calls here. Both layers below do nothing while this is empty.
 active_guards: list[list[str]] = []
 
 
-def refuse_socket_call(event: str, _: tuple[object, ...]) -> None:
+def refuse_if_guarded(event: str) -> None:
+    for refused in active_guards[-1:]:
+        refused.append(event)
+        raise ConnectionRefusedError(f"{event} is not allowed in these tests")
+
+
+def refuse_socket_event(event: str, _: tuple[object, ...]) -> None:
     if event in NETWORK_EVENTS:
-        for refused in active_guards[-1:]:
-            refused.append(event)
-            raise ConnectionRefusedError(f"{event} is not allowed in these tests")
+        refuse_if_guarded(event)
 
 
-# Python's C socket module raises these events in every thread, whichever name the caller used.
-# Replacing functions in `socket` would miss some of them. A hook can be idle but not removed.
-sys.addaudithook(refuse_socket_call)
+def refuse_before_call(owner: object, name: str, event: str) -> None:
+    call = getattr(owner, name)
+
+    @wraps(call)
+    def guarded(*args: object, **kwargs: object) -> object:
+        refuse_if_guarded(event)
+        return call(*args, **kwargs)
+
+    setattr(owner, name, guarded)
+
+
+# Layer 1: the hook sees calls in every thread, also through names imported before layer 2 exists.
+# But the socket methods look up a host name first and raise their event only after that.
+sys.addaudithook(refuse_socket_event)
+# Layer 2: these replacements refuse a call before that lookup. SDKs use `socket.socket` or a
+# subclass of it. Its C base class `_socket.socket` cannot be changed, so it has layer 1 only.
+for method, method_event in SOCKET_METHODS.items():
+    refuse_before_call(socket.socket, method, method_event)
+for function, function_event in SOCKET_FUNCTIONS.items():
+    refuse_before_call(socket, function, function_event)
 
 
 @contextmanager
@@ -67,11 +97,19 @@ def in_worker_thread[T](call: Callable[[], T]) -> T:
 
 
 # The first guard is never released, so a call made while the child exits is refused as well.
+# Its check is registered before the SDK imports, so it runs after every exit callback of an SDK.
+# Python ignores exceptions there, SystemExit too. Only os._exit can still change the exit code.
 CHILD = """
-import importlib, sys
+import atexit, importlib, os, sys
+refused = []
+@atexit.register
+def report_calls_at_exit():
+    if refused:
+        print("refused network calls at exit:", refused, file=sys.stderr, flush=True)
+        os._exit(1)
 sys.path.insert(0, sys.argv[1])
 contracts = importlib.import_module(sys.argv[2])
-contracts.active_guards.append([])
+contracts.active_guards.append(refused)
 with contracts.no_network():
     getattr(contracts, sys.argv[3])()
 """
@@ -93,33 +131,51 @@ def run_in_child(proof: FunctionType, directory: Path) -> None:
 
 
 # These numeric loopback addresses need no DNS and no other host, even if the guard is broken.
+# An AF_INET socket cannot resolve "::1", so only layer 2 can refuse a method call that uses it.
+# The names in `_socket` are the C originals, so only layer 1 can refuse those calls.
 @pytest.mark.parametrize(
-    ("name", "event", "args"),
+    ("module", "host"),
     [
-        ("bind", "socket.bind", (("127.0.0.1", 0),)),
-        ("connect", "socket.connect", (("127.0.0.1", 9),)),
-        ("connect_ex", "socket.connect", (("127.0.0.1", 9),)),
-        ("sendto", "socket.sendto", (b"", ("127.0.0.1", 9))),
-        ("sendmsg", "socket.sendmsg", ([b""], [], 0, ("127.0.0.1", 9))),
-        ("getaddrinfo", "socket.getaddrinfo", ("127.0.0.1", 9)),
-        ("gethostbyname", "socket.gethostbyname", ("127.0.0.1",)),
-        ("gethostbyname_ex", "socket.gethostbyname", ("127.0.0.1",)),
-        ("gethostbyaddr", "socket.gethostbyaddr", ("127.0.0.1",)),
-        ("getnameinfo", "socket.getnameinfo", (("127.0.0.1", 9), 0)),
+        pytest.param(socket, "::1", id="replacement"),
+        pytest.param(_socket, "127.0.0.1", id="audit-hook"),
     ],
 )
-def test_guard_reports_a_swallowed_call(name: str, event: str, args: tuple[object, ...]) -> None:
+@pytest.mark.parametrize(
+    ("name", "args_for"),
+    [
+        ("bind", lambda host: ((host, 0),)),
+        ("connect", lambda host: ((host, 9),)),
+        ("connect_ex", lambda host: ((host, 9),)),
+        ("sendmsg", lambda host: ([b""], [], 0, (host, 9))),
+        ("sendto", lambda host: (b"", (host, 9))),
+        ("getaddrinfo", lambda host: (host, 9)),
+        ("gethostbyaddr", lambda host: (host,)),
+        ("gethostbyname", lambda host: (host,)),
+        ("gethostbyname_ex", lambda host: (host,)),
+        ("getnameinfo", lambda host: ((host, 9), 0)),
+    ],
+)
+def test_guard_reports_a_swallowed_call(
+    module: ModuleType, host: str, name: str, args_for: Callable[[str], tuple[object, ...]]
+) -> None:
+    event = (SOCKET_METHODS | SOCKET_FUNCTIONS)[name]
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        call = getattr(udp if hasattr(udp, name) else socket, name)
+        if name in SOCKET_METHODS:
+            call = partial(getattr(module.socket, name), udp, *args_for(host))
+        else:
+            call = partial(getattr(module, name), *args_for(host))
         reported = pytest.raises(AssertionError, match=rf"\['{event}'\]")
         # The last context swallows the refusal, as an SDK could do. The guard must still report it.
         with reported, no_network(), pytest.raises(ConnectionRefusedError):
-            in_worker_thread(lambda: call(*args))
+            in_worker_thread(call)
 
 
 def test_guard_is_idle_when_no_test_uses_it(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(globals(), "active_guards", [])
     assert socket.gethostbyname("127.0.0.1") == "127.0.0.1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", 0))
+        assert udp.getsockname()[0] == "127.0.0.1"
 
 
 def swallow_a_lookup() -> None:
@@ -127,10 +183,24 @@ def swallow_a_lookup() -> None:
         socket.gethostbyname("127.0.0.1")
 
 
-def test_child_reports_a_swallowed_call(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(subprocess.CalledProcessError):
-        run_in_child(swallow_a_lookup, tmp_path)
-    assert "refused network calls: ['socket.gethostbyname']" in capfd.readouterr().err
+def swallow_a_lookup_at_exit() -> None:
+    atexit.register(swallow_a_lookup)
+
+
+@pytest.mark.parametrize(
+    ("proof", "report"),
+    [
+        (swallow_a_lookup, "refused network calls: ['socket.gethostbyname']"),
+        (swallow_a_lookup_at_exit, "refused network calls at exit: ['socket.gethostbyname']"),
+    ],
+)
+def test_child_reports_a_swallowed_call(
+    proof: FunctionType, report: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        run_in_child(proof, tmp_path)
+    assert failure.value.returncode == 1
+    assert report in capfd.readouterr().err
 
 
 class PinReview(BaseModel):
@@ -253,28 +323,37 @@ def prove_l5_mcp_types_json_round_trip() -> None:
     tool_wire = tool.model_dump_json(by_alias=True, exclude_none=True)
     result_wire = result.model_dump_json(by_alias=True, exclude_none=True)
     server_info = {"name": "sota-harness", "version": "1.0.0"}
-    assert json.loads(tool_wire) == {
+    tool_json, result_json = json.loads(tool_wire), json.loads(result_wire)
+    assert tool_json == {
         "name": "search",
         "description": "Search the index.",
         "inputSchema": input_schema,
         "annotations": {"readOnlyHint": True},
     }
-    assert json.loads(result_wire) == {
+    assert result_json == {
         "protocolVersion": LATEST_HANDSHAKE_VERSION,
         "capabilities": {"tools": {"listChanged": False}},
         "serverInfo": server_info,
     }
-    assert Tool.model_validate_json(tool_wire) == tool
-    assert InitializeResult.model_validate_json(result_wire) == result
-    # Each payload lacks one required field and is otherwise valid, so there is exactly one error.
-    for model, payload, missing in (
-        (Tool, {"name": "search"}, "inputSchema"),
-        (InitializeResult, {"capabilities": {}, "serverInfo": server_info}, "protocolVersion"),
+    # In Python 1 == True and 0 == False, so the comparisons above also accept JSON numbers.
+    assert type(tool_json["annotations"]["readOnlyHint"]) is bool
+    assert type(result_json["capabilities"]["tools"]["listChanged"]) is bool
+    assert Tool.model_validate_json(tool_wire, strict=True) == tool
+    assert InitializeResult.model_validate_json(result_wire, strict=True) == result
+    # Each payload has one fault and is otherwise valid, so there is exactly one error.
+    number_hint = tool_json | {"annotations": {"readOnlyHint": 1}}
+    number_flag = result_json | {"capabilities": {"tools": {"listChanged": 0}}}
+    no_version = {"capabilities": {}, "serverInfo": server_info}
+    for model, payload, error_type, location in (
+        (Tool, {"name": "search"}, "missing", ("inputSchema",)),
+        (Tool, number_hint, "bool_type", ("annotations", "readOnlyHint")),
+        (InitializeResult, no_version, "missing", ("protocolVersion",)),
+        (InitializeResult, number_flag, "bool_type", ("capabilities", "tools", "listChanged")),
     ):
         with pytest.raises(ValidationError) as failure:
-            model.model_validate_json(json.dumps(payload))
+            model.model_validate_json(json.dumps(payload), strict=True)
         errors = [(error["type"], error["loc"]) for error in failure.value.errors()]
-        assert errors == [("missing", (missing,))]
+        assert errors == [(error_type, location)]
 
 
 def prove_l9_opentelemetry_scoped_in_memory_export() -> None:
