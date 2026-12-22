@@ -977,7 +977,7 @@ def test_install_hooks(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text().splitlines() == ["install"]
 
 
-@pytest.mark.parametrize("kind", ["symlink", "dangling", "dir", "config", "hardlink", "home"])
+@pytest.mark.parametrize("kind", ["link", "dangling", "dir", "config", "hardlink", "home", "slash"])
 def test_sync_preflight(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "profiles"
     dest.mkdir()
@@ -986,7 +986,7 @@ def test_sync_preflight(tmp_path: Path, kind: str) -> None:
     target.write_text("original")
     if kind == "config":
         config.symlink_to(last)
-    elif kind == "home":
+    elif kind in {"home", "slash"}:
         (tmp_path / "alias").symlink_to(dest)
     elif kind == "dir":
         last.mkdir()
@@ -994,34 +994,37 @@ def test_sync_preflight(tmp_path: Path, kind: str) -> None:
         config.write_text("unchanged")
         last.hardlink_to(config)
     else:
-        last.symlink_to(target if kind == "symlink" else dest / "missing")
+        last.symlink_to(target if kind == "link" else dest / "missing")
     before = set(dest.iterdir())
-    env = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / "alias" if kind == "home" else dest)}
+    folder = str(tmp_path / "alias" if kind in {"home", "slash"} else dest)
+    env = {"HOME": str(tmp_path), "CODEX_HOME": folder + ("/" if kind == "slash" else "")}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode != 0
     assert "Refusing" in res.stderr or "Unsafe profile" in res.stderr
     assert target.read_text() == "original"
     assert set(dest.iterdir()) == before
-    assert last.is_symlink() == (kind in {"symlink", "dangling"})
+    assert last.is_symlink() == (kind in {"link", "dangling"})
 
 
 @pytest.mark.parametrize(
     "case",
     list(EXPECTED_CODEX_PROFILES)
-    + ["good", "link", "missing", "allow", "ask", "deny", "sandbox", "bad", "multi"],
+    + ["good", "codex", "claude", "link", "absent", "missing", "allow", "ask", "deny"]
+    + ["sandbox", "bad", "multi"],
 )
 def test_host_doctor(tmp_path: Path, case: str) -> None:
-    env = {"HOME": str(tmp_path), "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}
-    dest = tmp_path / (".codex" if case == "good" else "other")
+    env = {"HOME": str(tmp_path), "CODEX_HOME": ""}
+    dest = tmp_path / (".codex" if case in {"good", "claude"} else "other")
+    claude = tmp_path / (".claude" if case in {"good", "codex"} else "settings")
     profile = dest / "fast.config.toml"
-    if case != "good":
+    if dest.name == "other":
         env["CODEX_HOME"] = str(dest)
         dest.mkdir()
         profile.write_text("old")
         (dest / "config.toml").write_text("keep")
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode == 0, res.stderr
-    if case != "good":
+    if env["CODEX_HOME"]:
         assert (dest / "config.toml").read_text() == "keep"
     for name in EXPECTED_CODEX_PROFILES:
         path = dest / f"{name}.config.toml"
@@ -1035,6 +1038,8 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     rules["deny"].append("Read(extra)")
     if case in EXPECTED_CODEX_PROFILES:
         (dest / f"{case}.config.toml").write_text("drift")
+    elif case == "absent":
+        profile.unlink()
     elif case == "link":
         profile.rename(tmp_path / "same")
         profile.symlink_to(tmp_path / "same")
@@ -1046,8 +1051,9 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
         cfg["sandbox"] = None
     elif case == "bad":
         rules["deny"] = marker
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude/settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
+    env["CLAUDE_CONFIG_DIR"] = str(claude) if claude.name == "settings" else ""
+    claude.mkdir()
+    (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
     gateway = "echo gateway-called"
     digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
     stubs = {"agentgateway": gateway, "yq": f"echo {digest}", "prek": 'echo "prek-called $*"'}
@@ -1055,9 +1061,18 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     assert marker not in res.stdout + res.stderr
     assert res.stdout.count("gateway-called") == 2
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
-    assert (res.returncode == 0) == (case == "good"), res.stderr
-    if case == "good":
-        assert re.search(r"comparison.*security.*Skipped hook", res.stdout.splitlines()[-1])
+    if case in {"good", "codex", "claude"}:
+        assert res.returncode == 0, res.stderr
+        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*Ollama.*races"
+        assert re.search(summary, res.stdout.splitlines()[-1])
+    elif case in {*EXPECTED_CODEX_PROFILES, "link", "absent"}:
+        reason = {"link": "a link", "absent": "missing"}.get(case, "different")
+        assert res.returncode and f"CODEX_HOME {dest}/" in res.stderr
+        assert f"is {reason}" in res.stderr and "Orca" in res.stderr
+    else:
+        reason = "Write" if case in {"allow", "ask", "deny"} else case
+        assert res.returncode and f"CLAUDE_CONFIG_DIR {claude}/settings.json" in res.stderr
+        assert f"— {reason}" in res.stderr and "Write(example)" not in res.stderr
 
 
 def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:
