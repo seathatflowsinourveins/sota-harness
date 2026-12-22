@@ -17,7 +17,9 @@ recipients = ["REPLACE_WITH_AGE_PUBLIC_RECIPIENT"]
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # Client keys that the banked gateway requires from callers, one per provider. Use three different long
-# random values, not provider keys. Of two equal values the gateway silently keeps only the last.
+# random values, not provider keys, and other ones on each host. The gateway would silently keep only the last
+# of two equal values, so `just gateway-budgets check` refuses them, and the unit doesn't start. All six keys
+# may contain only letters, digits, and - . _ ~ + / =
 # GATEWAY_OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GATEWAY_ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GATEWAY_GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }

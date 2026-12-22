@@ -69,7 +69,7 @@ winners = ["modelcontextprotocol/python-sdk", "modelcontextprotocol/typescript-s
 pins = { mcp = "2.3.0" }
 agentgateway_version = "1.8.1"
 agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945", linux_amd64 = "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191" }
-gateway_banked_config_sha256 = "7e255bf4b46082d63859925e9c843101964e4eadc4f788200c0783aa24f8822b"
+gateway_banked_config_sha256 = "bbc0b3745e1477d149dcf8355090352b22f3c23cb5a6e7f665e0bd47164b81bc"
 gateway_bind = "127.0.0.1:20128"
 gateway_admin_addr = "off" # An open admin port has no login and shows the keys of passing requests.
 gateway_stats_readiness_addrs = ["127.0.0.1:15020", "127.0.0.1:15021"]

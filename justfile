@@ -152,17 +152,17 @@ gateway-validate:
       OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
-# Checks the staged runtime copies and the count file used by configs/systemd/sota-agentgateway.service. The
-# binary runs only after every check passed, and then sees placeholder keys instead of the caller's environment.
+# Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only after
+# every check passed, and then sees placeholder keys instead of the caller's environment. This recipe sees neither
+# the real keys nor the count file: `gateway-budgets check` does.
 [positional-arguments]
-gateway-validate-runtime bin config database yq_bin="yq":
+gateway-validate-runtime bin config yq_bin="yq":
     #!/usr/bin/env bash
     set -euo pipefail
     {{sha256}}
     bin="$1"
     config="$2"
-    database="$3"
-    yq_bin="${4:-yq}"
+    yq_bin="${3:-yq}"
     fail() { echo "gateway-validate-runtime: $*" >&2; exit 1; }
     mode_of() {
       case "$(uname -s)" in
@@ -192,19 +192,95 @@ gateway-validate-runtime bin config database yq_bin="yq":
     want="$("$yq_path" -r .layers.L5.gateway_banked_config_sha256 UPSTREAM_MANIFEST.toml)"
     got="$(sha256 "$config")"
     [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "config SHA-256 mismatch: expected $want, got $got ($config)"
-    # The gateway puts this path into a quoted YAML string and a URL, where characters such as % ? \ and " would
-    # change it. It would then open another file than the one checked here.
-    [[ "$database" =~ ^/[-A-Za-z0-9/._+@:=,\ ]*$ ]] || fail "count file path must be absolute and may contain only letters, digits, spaces, and / . _ + @ : = , -: $database"
-    # The gateway would start a missing, emptied, or foreign count file again at zero. ADR-0005 creates the file
-    # with the SQLite application id "SHGB", which stands in bytes 68 to 71 of the header.
-    [[ ! -L "$database" && -f "$database" ]] || fail "count file is a link, missing, or not a regular file: $database"
-    header="$(od -An -v -tx1 -N72 -- "$database" | tr -d ' \n')"
-    [[ "$header" == 53514c69746520666f726d6174203300*53484742 ]] || fail "count file is not this gateway's SQLite file: $database"
     # --validate-only never opens the database, so this path is not created.
     exec env -i PATH=/usr/local/bin:/usr/bin:/bin STATE_DIRECTORY=/nonexistent \
       GATEWAY_OPENAI_API_KEY=placeholder-1 GATEWAY_ANTHROPIC_API_KEY=placeholder-2 GATEWAY_GEMINI_API_KEY=placeholder-3 \
       OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
+
+# Checks the real keys and the count file. It needs all six key variables, so `fnox exec` starts it (ADR-0005).
+# `issue` creates the file once per host and records in it which budgets were issued: one row per client key that
+# isn't empty, with the gateway's own budget id, which holds the key's SHA-256. `check` is the unit's last step
+# before the gateway starts. It refuses equal keys and every file that lacks the row of one of these client keys,
+# such as the file of a host with other keys. It can't tell an older copy of the right file from the current one,
+# and the gateway creates a new file at zero if this one disappears after the check.
+# Messages name variables, never values, and no program that the recipe starts gets a key.
+[positional-arguments]
+[arg("action", pattern='check|issue')]
+gateway-budgets action database:
+    #!/usr/bin/env bash
+    # An inherited SHELLOPTS=xtrace would print the keys.
+    set +x
+    set -euo pipefail
+    export LC_ALL=C
+    {{sha256}}
+    action="$1"
+    database="$2"
+    fail() { echo "gateway-budgets: $*" >&2; exit 1; }
+    clients=(GATEWAY_OPENAI_API_KEY GATEWAY_ANTHROPIC_API_KEY GATEWAY_GEMINI_API_KEY)
+    budgets=(openai-daily-tokens anthropic-daily-tokens gemini-daily-tokens)
+    names=("${clients[@]}" OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY)
+    # The values stay in this shell from here on.
+    export -n "${names[@]}"
+    for name in "${names[@]}"; do
+      [[ -n "${!name+set}" ]] || fail "$name is not set"
+      # The gateway puts each key into a quoted YAML string, where "\x61" becomes "a". Without such characters,
+      # keys that differ here also differ there.
+      [[ "${!name}" =~ ^[-A-Za-z0-9._~+/=]*$ ]] || fail "$name may contain only letters, digits, and - . _ ~ + / ="
+    done
+    ids=()
+    for i in "${!clients[@]}"; do
+      client="${clients[i]}"
+      [[ -n "${!client}" ]] || continue
+      for name in "${names[@]}"; do
+        [[ "$name" == "$client" || "${!name}" != "${!client}" ]] || fail "$client and $name have the same value"
+      done
+      hash="$(printf '%s' "${!client}" | sha256 /dev/stdin)"
+      [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || fail "could not hash $client"
+      ids+=("api-key:64:$hash:${#budgets[i]}:${budgets[i]}")
+    done
+    (( ${#ids[@]} > 0 )) || fail "every client key is empty"
+    # The gateway puts this path into a quoted YAML string and a URL, where characters such as % ? \ and " would
+    # change it. It would then open another file than the one checked here.
+    [[ "$database" =~ ^/[-A-Za-z0-9/._+@:=,\ ]*$ ]] || fail "count file path must be absolute and may contain only letters, digits, spaces, and / . _ + @ : = , -: $database"
+    command -v sqlite3 >/dev/null || fail "sqlite3 is not installed"
+    # The SQL goes in on stdin. With -init, sqlite3 doesn't run the caller's ~/.sqliterc.
+    run_sql() { printf '%s\n' "$2" | sqlite3 -init /dev/null -batch -bail "$1"; }
+    # mode=rw never creates a file. -readonly can't open a count file whose -wal an earlier check has folded in.
+    query() { run_sql "file:$database?mode=rw" "PRAGMA query_only = 1; $1"; }
+    # The first table is agentgateway 1.8.1's own (src/http/budget/sqlite_schema.sql). At each start it deletes the
+    # rows whose window is over, so only the second table, which it never touches, can say whose file this is.
+    schema="CREATE TABLE budget_usage (
+        budget_id TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        window_end INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        used_amount INTEGER NOT NULL DEFAULT 0 CHECK (used_amount >= 0),
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE issued_budget (budget_id TEXT PRIMARY KEY);"
+    # "SHGB", see https://www.sqlite.org/pragma.html#pragma_application_id
+    application_id=1397245762
+    if [[ "$action" == issue ]]; then
+      # A left-over -wal can hold the newest usage of a lost count file.
+      for file in "$database" "$database"-{journal,shm,wal}; do
+        [[ ! -e "$file" && ! -L "$file" ]] || fail "refusing to touch an existing file: $file"
+      done
+      new="$(mktemp "$database.XXXXXX")"
+      trap 'rm -f -- "$new"' EXIT
+      printf -v rows "('%s')," "${ids[@]}"
+      run_sql "$new" "BEGIN; PRAGMA application_id = $application_id; $schema INSERT INTO issued_budget VALUES ${rows%,}; COMMIT;"
+      # Unlike mv, ln never replaces a file, and the count file appears only when it is complete.
+      ln -- "$new" "$database"
+    fi
+    [[ ! -L "$database" && -f "$database" ]] || fail "count file is a link, missing, or not a regular file: $database"
+    found="$(query "PRAGMA application_id; SELECT sql || ';' FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid;")" \
+      || fail "count file can't be read as an SQLite database: $database"
+    [[ "$found" == "$application_id"$'\n'"$schema" ]] || fail "count file was not created by gateway-budgets issue: $database"
+    for id in "${ids[@]}"; do
+      found="$(query "SELECT count(*) FROM issued_budget WHERE budget_id = '$id';")"
+      [[ "$found" == 1 ]] || fail "count file has no issued budget ${id##*:} for this host's client key: $database"
+    done
 
 # Calls one real model, named on the command line, through the running banked gateway, for example
 # `just eval-banked gemini/gemini-4-hydrogen`. `env -i` passes only the variables listed here, so no provider

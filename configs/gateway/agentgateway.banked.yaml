@@ -10,7 +10,7 @@ config:
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
   # Holds the used tokens of each budget. The gateway starts a missing, empty, or foreign file at zero, so
-  # `just gateway-validate-runtime` refuses a file without this gateway's application id (ADR-0005).
+  # `just gateway-budgets check` refuses a file in which this host's budgets weren't issued (ADR-0005).
   # No request goes into it: request logging to the database stays off.
   database:
     url: "sqlite://$STATE_DIRECTORY/budgets.db"
@@ -61,7 +61,8 @@ llm:
       # One key per provider, with that provider's models and one budget. A host may not raise an amount
       # without an issued budget: both gateway-validate recipes refuse this file unless its SHA-256 is the
       # one in UPSTREAM_MANIFEST.toml. A host leaves a provider out by declaring its client key and provider
-      # key empty.
+      # key empty. Of two equal keys the gateway silently keeps only the last, and nothing in this file can
+      # prevent that, so `just gateway-budgets check` refuses equal keys before each start.
       keys:
         - key: "$GATEWAY_OPENAI_API_KEY"
           metadata:

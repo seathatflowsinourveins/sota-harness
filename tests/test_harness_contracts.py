@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import threading
 import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -266,6 +268,11 @@ EVAL_BANKED_FIXED_ENV = {
     "PROMPTFOO_DISABLE_TELEMETRY": "true",
 }
 GATEWAY_CLIENT_KEYS = [f"GATEWAY_{provider.upper()}_API_KEY" for provider in BANKED_PROVIDER_MODELS]
+GATEWAY_PROVIDER_KEYS = [f"{provider.upper()}_API_KEY" for provider in BANKED_PROVIDER_MODELS]
+SYNTHETIC_KEYS = {
+    name: f"synthetic-{number}"
+    for number, name in enumerate(GATEWAY_CLIENT_KEYS + GATEWAY_PROVIDER_KEYS)
+}
 HOSTILE_EVAL_ENV = {
     "OPENAI_API_KEY": "placeholder",
     "ANTHROPIC_API_KEY": "placeholder",
@@ -1450,20 +1457,6 @@ def _yq_stub(digest: str) -> str:
     )
 
 
-def _prepare_count_file(state_home: Path) -> Path:
-    """Create the count file with the command that ADR-0005 documents."""
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0005-*.md")).read_text(encoding="utf-8")
-    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
-    assert len(blocks) == 1, "ADR-0005 must document exactly one command block"
-    env = {"PATH": os.environ["PATH"], "HOME": str(state_home), "XDG_STATE_HOME": str(state_home)}
-    command = ["bash", "-euo", "pipefail", "-c", textwrap.dedent(blocks[0][1])]
-    subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)
-    # A second run must not turn an emptied or foreign file into a fresh one.
-    again = subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, check=False)
-    assert again.returncode != 0
-    return state_home / "sota-agentgateway" / "budgets.db"
-
-
 def _run_gateway_validate_runtime(
     tmp_path: Path, exit_code: int = 0, case: str = "valid"
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
@@ -1496,25 +1489,12 @@ def _run_gateway_validate_runtime(
     if case in {"bin-link", "config-link"}:
         path = gateway if case == "bin-link" else config
         path.symlink_to(path.rename(tmp_path / "target"))
-    database = _prepare_count_file(tmp_path / "state")
-    assert database.stat().st_mode & 0o777 == 0o600
-    if case in {"count-missing", "count-link", "count-foreign"}:
-        content = database.rename(tmp_path / "moved")
-        if case == "count-link":
-            database.symlink_to(content)
-        elif case == "count-foreign":
-            connection = sqlite3.connect(database)
-            connection.execute("CREATE TABLE other (id INTEGER)")
-            connection.close()
-    elif case in {"count-empty", "count-one-byte", "count-text"}:
-        database.write_bytes({"count-empty": b"", "count-one-byte": b"S"}.get(case, b"SHGB" * 2000))
     # The recipe must use the yq passed to it, not the first one in PATH.
     stubs = {"yq": "exit 1", "pinned yq": _yq_stub(digest)}
     hostile = dict.fromkeys(VALIDATE_RUNTIME_ENV.keys() - {"PATH"}, "inherited")
     env = {**HOSTILE_EVAL_ENV, **hostile, "ADMIN_ADDR": "192.0.2.1:15000"}
     binary = os.path.relpath(gateway, REPO_ROOT) if case == "relative" else str(gateway)
-    count = os.path.relpath(database, REPO_ROOT) if case == "count-relative" else str(database)
-    args = (binary, str(config), count, str(tmp_path / "pinned yq"))
+    args = (binary, str(config), str(tmp_path / "pinned yq"))
     res = _run_just_with_stubs("gateway-validate-runtime", tmp_path, stubs, env, *args)
     return res, calls, config
 
@@ -1542,13 +1522,6 @@ def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> 
         ("config-link", "config is a link"),
         ("digest", "agentgateway SHA-256 mismatch"),
         ("drift", "config differs from the tracked banked config"),
-        ("count-relative", "count file path must be absolute"),
-        ("count-missing", "count file is a link, missing"),
-        ("count-link", "count file is a link, missing"),
-        ("count-empty", "count file is not this gateway's SQLite file"),
-        ("count-one-byte", "count file is not this gateway's SQLite file"),
-        ("count-text", "count file is not this gateway's SQLite file"),
-        ("count-foreign", "count file is not this gateway's SQLite file"),
         ("relative", "binary path must be absolute"),
     ],
 )
@@ -1655,10 +1628,9 @@ def test_altered_banked_config_is_refused(tmp_path: Path, case: str) -> None:
     gateway.chmod(0o500)
     commands = {"yq": _yq_stub(hashlib.sha256(gateway.read_bytes()).hexdigest())}
     commands["agentgateway"] = f"touch '{marker}'"
-    database = _prepare_count_file(tmp_path / "state")
     for recipe, *args in (
         ["gateway-validate"],
-        ["gateway-validate-runtime", str(gateway), str(staged), str(database)],
+        ["gateway-validate-runtime", str(gateway), str(staged)],
     ):
         res = _run_just_with_stubs(recipe, stubs, commands, {}, *args, root=root)
         if case == "unchanged":
@@ -1690,7 +1662,7 @@ def test_gateway_validate_runtime_compares_the_source(tmp_path: Path, source: st
     gateway.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
     gateway.chmod(0o500)
     yq = _yq_stub(hashlib.sha256(gateway.read_bytes()).hexdigest())
-    args = (str(gateway), str(staged), str(_prepare_count_file(tmp_path / "state")))
+    args = (str(gateway), str(staged))
     res = _run_just_with_stubs("gateway-validate-runtime", stubs, {"yq": yq}, {}, *args, root=root)
     if source == "unchanged":
         assert res.returncode == 0 and marker.exists(), res.stderr
@@ -1699,37 +1671,307 @@ def test_gateway_validate_runtime_compares_the_source(tmp_path: Path, source: st
         assert "config differs from the tracked banked config" in res.stderr
 
 
-@pytest.mark.parametrize(
-    ("folder", "accepted"),
-    [
-        ("real space", True),
-        ("real%20space", False),
-        ("real?mode=memory", False),
-        ("real#space", False),
-        ("real\\x20space", False),
-        ('real"space', False),
-        ("real\nspace", False),
-    ],
-)
-def test_gateway_validate_runtime_checks_the_count_file_that_is_opened(
-    tmp_path: Path, folder: str, accepted: bool
-) -> None:
-    """The gateway decodes the path: for `real%20space` it would open the file in `real space`."""
-    database = _prepare_count_file(tmp_path / folder)
-    config, gateway = tmp_path / "staged.yaml", tmp_path / "agentgateway"
-    shutil.copyfile(REPO_ROOT / BANKED_GATEWAY, config)
-    config.chmod(0o400)
-    marker = tmp_path / "executed"
-    gateway.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
-    gateway.chmod(0o500)
+def _budget_ids(keys: dict[str, str]) -> list[str]:
+    """Return the ids under which agentgateway counts the budgets of the client keys in `keys`."""
+    config = _load_yaml_mapping(BANKED_GATEWAY)["llm"]["policies"]["apiKey"]["keys"]
+    return [
+        f"api-key:64:{hashlib.sha256(value.encode()).hexdigest()}:{len(budget['name'])}:{budget['name']}"
+        for entry in config
+        if (value := keys[entry["key"].removeprefix("$")])
+        for budget in entry["budgets"]
+    ]
+
+
+def _gateway_budgets(
+    tmp_path: Path, action: str, database: Path | str, keys: dict[str, str] = SYNTHETIC_KEYS
+) -> subprocess.CompletedProcess[str]:
+    res = _run_just_with_stubs(
+        "gateway-budgets", tmp_path, {}, {"SHELLOPTS": "xtrace", **keys}, action, str(database)
+    )
+    assert "+ set +x" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
+    for value in filter(str.strip, keys.values()):
+        assert value not in res.stdout + res.stderr, "A key was printed"
+    return res
+
+
+def _issue_count_file(tmp_path: Path, keys: dict[str, str] = SYNTHETIC_KEYS) -> Path:
+    database = tmp_path / "budgets.db"
+    res = _gateway_budgets(tmp_path, "issue", database, keys)
+    assert res.returncode == 0, res.stderr
+    return database
+
+
+def _use_count_file(database: Path, statement: str, *values: str) -> None:
+    """Write like agentgateway, in WAL mode, and end like a killed one, so -wal and -shm stay."""
+    code = (
+        "import os, sqlite3, sys\n"
+        "connection = sqlite3.connect(sys.argv[1])\n"
+        "connection.execute('PRAGMA journal_mode = WAL')\n"
+        "connection.execute(sys.argv[2], sys.argv[3:])\n"
+        "connection.commit()\n"
+        "os._exit(0)\n"
+    )
+    command = [sys.executable, "-I", "-c", code, str(database), statement, *values]
+    subprocess.run(command, check=True)
+    assert Path(f"{database}-wal").stat().st_size > 0
+
+
+INSERT_USAGE = "INSERT INTO budget_usage VALUES (?, 0, 86400000, 'Tokens', 199990, 1)"
+
+
+def _real_just(tmp_path: Path) -> str:
+    """Return the path of the real binary, because a mise shim needs the caller's environment."""
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    probe = tmp_path / "probe.just"
+    probe.write_text("path := just_executable()\n", encoding="utf-8")
+    command = [just, "--justfile", str(probe), "--evaluate", "path"]
+    return subprocess.check_output(command, cwd=REPO_ROOT, text=True)
+
+
+def _write_fnox_stub(path: Path, keys: dict[str, str]) -> None:
+    """Like the real fnox, record the arguments and start the command with the keys added."""
+    values = " ".join(f"{name}='{value}'" for name, value in keys.items())
+    path.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{path}.args'\n"
+        f'while [ "$1" != "--" ]; do shift || exit 2; done; shift\n{values} exec "$@"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+def test_adr0005_command_issues_the_count_file_once(tmp_path: Path) -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0005-*.md")).read_text(encoding="utf-8")
+    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, "ADR-0005 must document exactly one command block"
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    yq = _yq_stub(hashlib.sha256(gateway.read_bytes()).hexdigest())
-    args = (str(gateway), str(config), str(database))
-    res = _run_just_with_stubs("gateway-validate-runtime", stubs, {"yq": yq}, {}, *args)
-    assert marker.exists() is accepted, res.stderr
-    assert (res.returncode == 0) is accepted
-    assert accepted or "count file path must be absolute and may contain only" in res.stderr
+    (stubs / "just").symlink_to(_real_just(tmp_path))
+    _write_fnox_stub(stubs / "fnox", SYNTHETIC_KEYS)
+    env = {
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state home"),
+        "SHELLOPTS": "xtrace",
+    }
+    command = ["bash", "-euo", "pipefail", "-c", textwrap.dedent(blocks[0][1])]
+    first, second = (
+        subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+        for _ in range(2)
+    )
+    assert first.returncode == 0, first.stderr
+    database = tmp_path / "state home" / "sota-agentgateway" / "budgets.db"
+    assert [path.name for path in database.parent.iterdir()] == [database.name]
+    assert database.parent.stat().st_mode & 0o777 == 0o700
+    assert database.stat().st_mode & 0o777 == 0o600
+    # A second run must not turn an emptied or foreign file into a fresh one.
+    assert second.returncode != 0
+    assert "refusing to touch an existing file" in second.stderr
+    names = ",".join(SYNTHETIC_KEYS)
+    arguments = f"--no-defaults --profile banked_api exec --only {names} -- just gateway-budgets"
+    calls = (stubs / "fnox.args").read_text(encoding="utf-8").splitlines()
+    assert calls == [f"{arguments} issue {database}"] * 2
+
+    connection = sqlite3.connect(database)
+    issued = [row[0] for row in connection.execute("SELECT budget_id FROM issued_budget")]
+    assert sorted(issued) == sorted(_budget_ids(SYNTHETIC_KEYS)) and len(issued) == 3
+    assert connection.execute("SELECT count(*) FROM budget_usage").fetchone() == (0,)
+    connection.close()
+    for value in SYNTHETIC_KEYS.values():
+        assert value.encode() not in database.read_bytes(), "The count file holds a key"
+        assert value not in first.stdout + first.stderr + second.stdout + second.stderr
+
+
+def test_gateway_budgets_accepts_the_issued_count_file(tmp_path: Path) -> None:
+    folder = tmp_path / "real space"
+    folder.mkdir()
+    keys = {**SYNTHETIC_KEYS, "GATEWAY_GEMINI_API_KEY": "", "GEMINI_API_KEY": ""}
+    database = _issue_count_file(folder, keys)
+    assert _gateway_budgets(tmp_path, "check", database, keys).returncode == 0
+    # A killed gateway leaves its newest rows in -wal. The next one deletes rows of past windows.
+    for statement, *values in ([INSERT_USAGE, _budget_ids(keys)[0]], ["DELETE FROM budget_usage"]):
+        _use_count_file(database, statement, *values)
+        assert _gateway_budgets(tmp_path, "check", database, keys).returncode == 0
+        connection = sqlite3.connect(database)
+        rows = connection.execute("SELECT used_amount FROM budget_usage").fetchall()
+        connection.close()
+        # Now the file is in WAL mode without a -wal, which `sqlite3 -readonly` can't open.
+        assert not Path(f"{database}-wal").exists()
+        res = _gateway_budgets(tmp_path, "check", database, keys)
+        assert res.returncode == 0, res.stderr
+        assert rows == ([(199990,)] if statement.startswith("INSERT") else []), "A check lost usage"
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("relative", "count file path must be absolute"),
+        ("missing", "count file is a link, missing"),
+        ("link", "count file is a link, missing"),
+        ("directory", "count file is a link, missing"),
+        ("empty", "count file was not created by gateway-budgets issue"),
+        ("one byte", "count file"),
+        ("text", "count file can't be read as an SQLite database"),
+        ("other database", "count file was not created by gateway-budgets issue"),
+        ("other application id", "count file was not created by gateway-budgets issue"),
+        ("application id only", "count file was not created by gateway-budgets issue"),
+        ("no issued table", "count file was not created by gateway-budgets issue"),
+        ("extra trigger", "count file was not created by gateway-budgets issue"),
+        ("other host", "has no issued budget openai-daily-tokens"),
+        ("other host in use", "has no issued budget openai-daily-tokens"),
+        ("other host with one same key", "has no issued budget anthropic-daily-tokens"),
+        ("nothing issued", "has no issued budget openai-daily-tokens"),
+        ("usage without issue", "has no issued budget openai-daily-tokens"),
+    ],
+)
+def test_gateway_budgets_refuses_a_foreign_count_file(
+    tmp_path: Path, case: str, reason: str
+) -> None:
+    keys = dict(SYNTHETIC_KEYS)
+    if case.startswith("other host"):
+        keys = {name: f"other-{value}" for name, value in keys.items()}
+    if case == "other host with one same key":
+        keys["GATEWAY_OPENAI_API_KEY"] = SYNTHETIC_KEYS["GATEWAY_OPENAI_API_KEY"]
+    database = _issue_count_file(tmp_path, keys)
+    statements = {
+        "other application id": ["PRAGMA application_id = 1"],
+        "no issued table": ["DROP TABLE issued_budget"],
+        "extra trigger": [
+            "CREATE TRIGGER reset AFTER INSERT ON budget_usage BEGIN DELETE FROM budget_usage; END"
+        ],
+        "other host in use": [INSERT_USAGE, _budget_ids(keys)[0]],
+        "nothing issued": ["DELETE FROM issued_budget"],
+    }
+    files = {"empty": b"", "one byte": b"S", "text": b"SHGB" * 2000}
+    if case in statements:
+        _use_count_file(database, *statements[case])
+    elif case == "usage without issue":
+        # The gateway itself writes such a row for a key that nobody issued.
+        _use_count_file(database, "DELETE FROM issued_budget")
+        _use_count_file(database, INSERT_USAGE, _budget_ids(SYNTHETIC_KEYS)[0])
+    elif case in files:
+        database.write_bytes(files[case])
+    elif case in {"other database", "application id only"}:
+        database.unlink()
+        connection = sqlite3.connect(database)
+        if case == "other database":
+            connection.execute("CREATE TABLE other (id INTEGER)")
+        else:
+            # This was the whole content of a new count file before budgets were recorded in it.
+            connection.execute("PRAGMA application_id = 0x53484742")
+        connection.close()
+    elif case in {"missing", "link", "directory"}:
+        content = database.rename(tmp_path / "moved")
+        if case == "link":
+            database.symlink_to(content)
+        elif case == "directory":
+            database.mkdir()
+    path = os.path.relpath(database, REPO_ROOT) if case == "relative" else database
+    res = _gateway_budgets(tmp_path, "check", path)
+    assert res.returncode != 0
+    assert reason in res.stderr
+    assert case != "missing" or not database.exists(), "The check created the missing file"
+
+
+def _equal_key_pairs() -> list[tuple[str, str]]:
+    names = list(SYNTHETIC_KEYS)
+    clients = len(GATEWAY_CLIENT_KEYS)
+    return [(a, b) for i, a in enumerate(names[:clients]) for b in names[i + 1 :]]
+
+
+@pytest.mark.parametrize(("first", "second"), _equal_key_pairs())
+def test_gateway_budgets_refuses_equal_keys(tmp_path: Path, first: str, second: str) -> None:
+    """Of two equal client keys the gateway keeps only the last, without a message."""
+    keys = {**SYNTHETIC_KEYS, second: SYNTHETIC_KEYS[first]}
+    # Both rows exist, so only the comparison of the keys can refuse them.
+    database = _issue_count_file(tmp_path)
+    connection = sqlite3.connect(database)
+    rows = [(budget_id,) for budget_id in _budget_ids(keys)]
+    connection.executemany("INSERT OR IGNORE INTO issued_budget VALUES (?)", rows)
+    connection.commit()
+    connection.close()
+    for action, path in (("check", database), ("issue", tmp_path / "new.db")):
+        res = _gateway_budgets(tmp_path, action, path, keys)
+        assert res.returncode != 0
+        assert f"{first} and {second} have the same value" in res.stderr
+    assert not (tmp_path / "new.db").exists()
+
+
+@pytest.mark.parametrize("name", ["GATEWAY_GEMINI_API_KEY", "OPENAI_API_KEY"])
+@pytest.mark.parametrize(
+    "value",
+    # The gateway expands the first into a YAML string, where it becomes the value of another key.
+    ["\\x73ynthetic-0", 'quote"0', "$HOME", " ", "synthetic 0", "synthetic-0\n", "synthetic-é"],
+)
+def test_gateway_budgets_refuses_keys_that_yaml_can_change(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    keys = {**SYNTHETIC_KEYS, name: value}
+    res = _gateway_budgets(tmp_path, "issue", tmp_path / "new.db", keys)
+    assert res.returncode != 0
+    assert f"{name} may contain only letters, digits" in res.stderr
+    assert not (tmp_path / "new.db").exists()
+
+
+def test_gateway_budgets_needs_every_variable_and_one_client_key(tmp_path: Path) -> None:
+    just, database = _real_just(tmp_path), _issue_count_file(tmp_path)
+    command = [just, "--justfile", str(REPO_ROOT / "justfile"), "gateway-budgets", "check"]
+    for name in SYNTHETIC_KEYS:
+        env = {key: value for key, value in SYNTHETIC_KEYS.items() if key != name}
+        env["PATH"] = os.environ["PATH"]
+        res = subprocess.run(
+            [*command, str(database)], env=env, capture_output=True, text=True, check=False
+        )
+        assert res.returncode != 0
+        assert f"gateway-budgets: {name} is not set" in res.stderr
+    keys = {**SYNTHETIC_KEYS, **dict.fromkeys(GATEWAY_CLIENT_KEYS, "")}
+    res = _gateway_budgets(tmp_path, "check", database, keys)
+    assert res.returncode != 0
+    assert "every client key is empty" in res.stderr
+
+
+def test_gateway_budgets_gives_no_program_a_key(tmp_path: Path) -> None:
+    """Every program that the recipe starts records its arguments and environment here."""
+    record = tmp_path / "record"
+    programs = ["sqlite3", "cut", "mktemp", "ln", "rm"]
+    programs += [name for name in ("sha256sum", "shasum") if shutil.which(name)]
+    stubs = {
+        name: f"{{ printf '%s\\n' '{name}' \"$*\"; /usr/bin/env; }} >> '{record}'\n"
+        f"exec '{shutil.which(name)}' \"$@\""
+        for name in programs
+    }
+    folder = tmp_path / "stubs"
+    folder.mkdir()
+    for action in ("issue", "check"):
+        args = (action, str(tmp_path / "budgets.db"))
+        res = _run_just_with_stubs("gateway-budgets", folder, stubs, SYNTHETIC_KEYS, *args)
+        assert res.returncode == 0, res.stderr
+    lines = record.read_text(encoding="utf-8").splitlines()
+    assert {"sqlite3", "cut", "mktemp", "ln", "rm"} <= set(lines)
+    assert {"sha256sum", "shasum"} & set(lines)
+    leaked = [name for name, value in SYNTHETIC_KEYS.items() if any(value in x for x in lines)]
+    assert leaked == [], "A program got a key"
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "real%20space",
+        "real?mode=memory",
+        "real#space",
+        "real\\x20space",
+        'real"space',
+        "real\nspace",
+    ],
+)
+def test_gateway_budgets_checks_the_count_file_that_is_opened(tmp_path: Path, folder: str) -> None:
+    """The gateway decodes the path: for `real%20space` it would open the file in `real space`."""
+    database = _issue_count_file(tmp_path)
+    (tmp_path / folder).mkdir()
+    moved = database.rename(tmp_path / folder / database.name)
+    res = _gateway_budgets(tmp_path, "check", moved)
+    assert res.returncode != 0
+    assert "count file path must be absolute and may contain only" in res.stderr
 
 
 def test_systemd_gateway_unit_contract() -> None:
@@ -1747,7 +1989,9 @@ def test_systemd_gateway_unit_contract() -> None:
             sections[line] = []
         else:
             sections[next(reversed(sections))].append(line)
-    assert list(sections) == ["[Unit]", "[Service]", "[Install]"]
+    # Without [Install] the unit can't be enabled. An automatic start after a crash or at boot could
+    # open a used-up budget again, because agentgateway 1.8.1 writes the count late.
+    assert list(sections) == ["[Unit]", "[Service]"]
 
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
@@ -1758,14 +2002,15 @@ def test_systemd_gateway_unit_contract() -> None:
     # The gateway would start a missing count file at zero, so systemd refuses first.
     state = "%S/sota-agentgateway"
     assert unit == ["After=network.target", f"AssertPathExists={state}/budgets.db"]
-    assert sections["[Install]"] == ["WantedBy=default.target"]
     just, yq, fnox = (
         f"%h/.local/share/mise/installs/{tool}/{layers['L0']['pins'][tool]}/{tool}"
         for tool in ("just", "yq", "fnox")
     )
     repo, runtime = "%h/sota-harness", "%t/sota-agentgateway"
     binary, config = f"{runtime}/agentgateway", f"{runtime}/agentgateway.banked.yaml"
-    keys = ",".join([*GATEWAY_CLIENT_KEYS, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"])
+    keys = ",".join(SYNTHETIC_KEYS)
+    with_keys = f"{fnox} --no-defaults --profile banked_api exec --only {keys} --"
+    run_just = f"{just} --justfile {repo}/justfile --working-directory {repo}"
     clean_env = "/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h"
     # Comparing the whole section also rejects an added directive and a changed order.
     assert sections["[Service]"] == [
@@ -1784,44 +2029,34 @@ def test_systemd_gateway_unit_contract() -> None:
         f"ExecStartPre=/usr/bin/rm -f {binary} {config}",
         f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway {binary}",
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
-        f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
-        f"gateway-validate-runtime {binary} {config} {state}/budgets.db {yq}",
+        f"ExecStartPre={clean_env} {run_just} gateway-validate-runtime {binary} {config} {yq}",
+        f"ExecStartPre={clean_env} {with_keys} {run_just} gateway-budgets check {state}/budgets.db",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "
-        f"STATE_DIRECTORY={state} {fnox} --no-defaults --profile banked_api exec --only {keys} "
-        f"-- {binary} -f {config}",
+        f"STATE_DIRECTORY={state} {with_keys} {binary} -f {config}",
         f"ExecStopPost=-/usr/bin/rm -f {binary} {config}",
-        "Restart=on-failure",
-        "RestartSec=5s",
+        "Restart=no",
     ]
 
 
-def _gateway_unit_command(tool: str, tmp_path: Path) -> tuple[list[str], Path]:
-    """Return the unit command that runs `tool`, using tmp_path for %h, %t and %S, and its path."""
+def _gateway_unit_command(step: str, tmp_path: Path) -> list[str]:
+    """Return the only unit command that contains `step`, using tmp_path for %h, %t and %S."""
     lines = (REPO_ROOT / GATEWAY_UNIT).read_text(encoding="utf-8").splitlines()
-    commands = [line.partition("=")[2].split() for line in lines if line.startswith("ExecStart")]
-    matches = [command for command in commands if any(arg.endswith(f"/{tool}") for arg in command)]
-    assert len(matches) == 1, f"The unit must run {tool} exactly once"
+    commands = [line.partition("=")[2] for line in lines if line.startswith("ExecStart")]
+    (command,) = [command for command in commands if step in command]
     folders = {"%h": "home", "%t": "run", "%S": "state"}
-    argv = [
-        re.sub("%[htS]", lambda match: str(tmp_path / folders[match[0]]), arg) for arg in matches[0]
-    ]
+    return re.sub("%[htS]", lambda match: str(tmp_path / folders[match[0]]), command).split()
+
+
+def _unit_tool(argv: list[str], tool: str) -> Path:
+    """Return the path of a mise tool in a unit command, in a folder that exists."""
     path = Path(next(arg for arg in argv if arg.endswith(f"/{tool}")))
     path.parent.mkdir(parents=True)
-    return argv, path
+    return path
 
 
 def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) -> None:
-    just = shutil.which("just")
-    assert just is not None, "just CLI must be installed"
-    argv, unit_just = _gateway_unit_command("just", tmp_path)
-    # A mise shim needs the caller's environment, so ask just for the path of its real binary.
-    probe = tmp_path / "probe.just"
-    probe.write_text("path := just_executable()\n", encoding="utf-8")
-    unit_just.symlink_to(
-        subprocess.check_output(
-            [just, "--justfile", str(probe), "--evaluate", "path"], cwd=REPO_ROOT, text=True
-        )
-    )
+    argv = _gateway_unit_command("gateway-validate-runtime", tmp_path)
+    _unit_tool(argv, "just").symlink_to(_real_just(tmp_path))
     (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
     # The staged files do not exist, so the recipe must fail. A dry run would print it and exit 0.
     res = subprocess.run(
@@ -1832,8 +2067,42 @@ def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) ->
     assert f"binary is a link, missing, or not a regular file: {missing}" in res.stderr
 
 
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("good", ""),
+        ("equal keys", "GATEWAY_OPENAI_API_KEY and GATEWAY_ANTHROPIC_API_KEY have the same value"),
+        ("other host", "has no issued budget openai-daily-tokens"),
+        ("missing", "count file is a link, missing"),
+    ],
+)
+def test_systemd_unit_checks_keys_and_count_file_before_the_gateway(
+    tmp_path: Path, case: str, reason: str
+) -> None:
+    argv = _gateway_unit_command("gateway-budgets", tmp_path)
+    keys = dict(SYNTHETIC_KEYS)
+    if case == "equal keys":
+        keys["GATEWAY_ANTHROPIC_API_KEY"] = keys["GATEWAY_OPENAI_API_KEY"]
+    _write_fnox_stub(_unit_tool(argv, "fnox"), keys)
+    _unit_tool(argv, "just").symlink_to(_real_just(tmp_path))
+    (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
+    state = tmp_path / "state" / "sota-agentgateway"
+    state.mkdir(parents=True)
+    if case != "missing":
+        issued = {name: f"other-{value}" for name, value in keys.items()}
+        _issue_count_file(state, issued if case == "other host" else SYNTHETIC_KEYS)
+    # The unit's own PATH must be enough to find sqlite3 and the other programs.
+    env = {"JUST_DRY_RUN": "true", "SHELLOPTS": "xtrace"}
+    res = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
+    assert (res.returncode == 0) is (case == "good"), res.stderr
+    assert reason in res.stderr
+    for value in keys.values():
+        assert value not in res.stdout + res.stderr
+
+
 def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path) -> None:
-    argv, fnox = _gateway_unit_command("fnox", tmp_path)
+    argv = _gateway_unit_command("agentgateway -f", tmp_path)
+    fnox = _unit_tool(argv, "fnox")
     gateway = tmp_path / "run" / "sota-agentgateway" / "agentgateway"
     gateway.parent.mkdir(parents=True)
     fnox_env = {
@@ -2023,6 +2292,71 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     assert connections == []
 
 
+# Without --no-defaults, fnox could add secrets of the default profile.
+ADR0008_FNOX_OPTIONS = ["--no-defaults", "--profile", "banked_api", "exec"]
+ADR0008_FNOX_OPTIONS += ["--only", "GATEWAY_GEMINI_API_KEY"]
+# The budget doesn't count a request that ends in a 502 or that the client leaves.
+ADR0008_LIMITS = ["--max-retries", "1", "-M", "max_retries=0"]
+ADR0008_LIMITS += ["--attempt-timeout", "300", "--timeout", "300"]
+
+
+@pytest.mark.parametrize(("answers", "requests"), [(True, 2), (False, 1)])
+def test_adr0008_limits_bound_the_requests_of_inspect(
+    tmp_path: Path, answers: bool, requests: int
+) -> None:
+    """The installed Inspect ends by itself when the gateway always sends 502 or never answers."""
+    received: list[str] = []
+    done = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            received.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if not answers:
+                done.wait(60)
+                return
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    # Only the length of the timeouts and of the wait before a retry differs from the real command.
+    limits = [arg if answers else arg.replace("300", "2") for arg in ADR0008_LIMITS]
+    code = (
+        "import inspect_ai.model._retry as retry\n"
+        "async def no_wait(seconds): pass\n"
+        "assert callable(retry._sleep)\n"
+        "retry._sleep = no_wait\n"
+        "from inspect_ai._cli.main import main\n"
+        "main()\n"
+    )
+    (tmp_path / ".env").touch(mode=0o400)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/v1"
+        command = [sys.executable, "-c", code, "eval", f"{REPO_ROOT}/tests/eval_inspect_banked.py"]
+        command += ["--model", "openai-api/gateway-gemini/gemini/gemini-4-hydrogen"]
+        command += ["--model-base-url", url, *limits, "--log-dir", str(tmp_path / "logs")]
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "GATEWAY_GEMINI_API_KEY": "synthetic",
+            "NO_PROXY": "127.0.0.1",
+            "INSPECT_DISPLAY": "plain",
+            "INSPECT_LOG_FORMAT": "json",
+        }
+        res = subprocess.run(
+            command, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=90, check=False
+        )
+        done.set()
+        server.shutdown()
+    assert received == ["/v1/chat/completions"] * requests, res.stdout + res.stderr
+    (log,) = (tmp_path / "logs").glob("*.json")
+    assert json.loads(log.read_text(encoding="utf-8"))["status"] == "error"
+
+
 def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) -> None:
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
     fences = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
@@ -2055,7 +2389,7 @@ def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) ->
 if names != {allowed!r}:
     sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
 options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
-if options != ["exec", "--profile", "banked_api", "--only", "GATEWAY_GEMINI_API_KEY"]:
+if options != {ADR0008_FNOX_OPTIONS!r}:
     sys.exit("fnox got unexpected options")
 if command[0] != "uv":
     sys.exit("fnox must start uv directly, not through a shell or env")
@@ -2110,7 +2444,9 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
     )
     output = res.stdout + res.stderr
     assert res.returncode == 0, output.replace(marker, "<key>")
-    assert "fnox exec" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the command"
+    assert "fnox --no-defaults" in res.stderr, (
+        "The inherited SHELLOPTS=xtrace did not trace the command"
+    )
     assert marker not in output, "The key was printed"
     assert "hostile" not in output, "An inherited key was printed"
 
@@ -2124,7 +2460,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
         *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
         *("--model", "openai-api/gateway-gemini/gemini/gemini-4-hydrogen"),
-        *("--model-base-url", base_url, "--log-dir", f"{tmp}/inspect-logs"),
+        *("--model-base-url", base_url, *ADR0008_LIMITS, "--log-dir", f"{tmp}/inspect-logs"),
     ]
     assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
 
