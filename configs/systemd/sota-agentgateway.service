@@ -1,0 +1,20 @@
+[Unit]
+Description=sota-harness Loopback Banked-API Gateway (agentgateway v1.8.1, 0% OAuth)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/sota-harness
+RuntimeDirectory=sota-agentgateway
+RuntimeDirectoryMode=0700
+Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/usr/bin/env just --justfile %h/sota-harness/justfile --working-directory %h/sota-harness gateway-validate
+ExecStartPre=/usr/bin/env rm -f %t/sota-agentgateway/agentgateway.banked.yaml
+ExecStartPre=/usr/bin/env install -m 400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml %t/sota-agentgateway/agentgateway.banked.yaml
+ExecStart=/usr/bin/env fnox exec --profile banked_api -- agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml
+ExecStopPost=/usr/bin/env rm -f %t/sota-agentgateway/agentgateway.banked.yaml
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

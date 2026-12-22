@@ -31,7 +31,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **`fnox` (`1.52.0`) + `age`** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
-- **Hard Rule:** `0` non-test `.py` files under `scripts/` or `src/`, enforced by OPA (`policy/sota_harness.rego`) and `tests/test_harness_contracts.py`.
+- **Hard Rule:** `0` non-test `.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, or `.pl` files outside `tests/` across every lane, enforced by OPA (`policy/sota_harness.rego` `non_test_py_files` + `non_test_script_files`), `prek` (`.pre-commit-config.yaml` `zero-self-invention-files`), and `tests/test_harness_contracts.py`. Every action installs, declaratively configures, integrates, or references verified upstream SOTA tools.
 
 ## Consequences
 

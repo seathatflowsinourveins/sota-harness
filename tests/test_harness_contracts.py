@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -127,6 +128,18 @@ BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+SYSTEMD_GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
+NON_TEST_SCRIPT_SUFFIXES = (
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+)
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
 GATEWAY_KEY_LINE_RE = re.compile(r'^ +(?:- key|apiKey): "\$[A-Z][A-Z0-9_]*"$')
@@ -206,6 +219,21 @@ EVAL_BANKED_FIXED_ENV = {
     "NO_PROXY": "127.0.0.1",
     "no_proxy": "127.0.0.1",
     "PROMPTFOO_DISABLE_TELEMETRY": "true",
+}
+EVAL_INSPECT_COMMAND = (
+    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '"
+    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    'OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY" OPENAI_BASE_URL=http://127.0.0.1:20128/v1 '
+    'NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 INSPECT_LOG_DIR="${TMPDIR:-/tmp}/inspect-logs" '
+    "DOTENV_PATH=/dev/null uv run --no-sync inspect eval tests/eval_inspect_banked.py "
+    "--model openai/gemini/gemini-4-hydrogen --display plain'"
+)
+EVAL_INSPECT_FIXED_ENV = {
+    "OPENAI_API_KEY": "placeholder",
+    "OPENAI_BASE_URL": "http://127.0.0.1:20128/v1",
+    "NO_PROXY": "127.0.0.1",
+    "no_proxy": "127.0.0.1",
+    "DOTENV_PATH": "/dev/null",
 }
 HOSTILE_EVAL_ENV = {
     "OPENAI_API_KEY": "placeholder",
@@ -567,6 +595,52 @@ def test_split_host_port_supports_ipv4_and_ipv6() -> None:
 def test_zero_non_test_python_files() -> None:
     non_test = [p for p in _git_tracked_files() if p.endswith(".py") and not p.startswith("tests/")]
     assert non_test == [], f"Unexpected non-test Python files: {non_test}"
+
+
+def test_zero_non_test_script_files() -> None:
+    non_test = [
+        p
+        for p in _git_tracked_files()
+        if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
+    ]
+    assert non_test == [], f"Unexpected non-test script files: {non_test}"
+
+
+def test_systemd_banked_gateway_unit_contract() -> None:
+    tracked = {p for p in _git_tracked_files() if p.startswith("configs/systemd/")}
+    assert tracked == {SYSTEMD_GATEWAY_UNIT}, f"Unexpected systemd units: {sorted(tracked)}"
+    raw = (REPO_ROOT / SYSTEMD_GATEWAY_UNIT).read_text(encoding="utf-8")
+    assert "0.0.0.0" not in raw  # noqa: S104
+    assert ("/ho" + "me/") not in raw and ("/Us" + "ers/") not in raw
+    # systemd unit files permit repeated ExecStartPre lines, so collect entries per section.
+    sections: dict[str, dict[str, list[str]]] = {}
+    current: str | None = None
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+            sections.setdefault(current, {})
+        else:
+            assert current is not None and "=" in stripped, f"Invalid systemd line: {line!r}"
+            key, val = stripped.split("=", 1)
+            sections[current].setdefault(key.strip(), []).append(val.strip())
+    assert set(sections) == {"Unit", "Service", "Install"}
+    svc = sections["Service"]
+    assert svc["RuntimeDirectory"] == ["sota-agentgateway"]
+    assert svc["RuntimeDirectoryMode"] == ["0700"]
+    assert svc["ExecStart"] == [
+        "/usr/bin/env fnox exec --profile banked_api -- "
+        "agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml"
+    ]
+    pre = svc["ExecStartPre"]
+    assert any("gateway-validate" in item for item in pre)
+    assert any(
+        "install -m 400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml" in item
+        for item in pre
+    )
+    assert sections["Install"]["WantedBy"] == ["default.target"]
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1032,6 +1106,64 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     }
 
 
+def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    recipe = json.loads(dump)["recipes"]["eval-inspect"]
+    assert recipe["body"] == [[EVAL_INSPECT_COMMAND]]
+    assert recipe["dependencies"] == []
+    names, values = tmp_path / "names", tmp_path / "values"
+    expected_fixed = {
+        **EVAL_INSPECT_FIXED_ENV,
+        "INSPECT_LOG_DIR": f"{tmp_path}/inspect-logs",
+    }
+    fixed = "|".join(expected_fixed)
+    res = _run_just_with_stubs(
+        "eval-inspect",
+        tmp_path,
+        {
+            "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+            'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
+            "uv": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
+        },
+        {**HOSTILE_EVAL_ENV, "TMPDIR": str(tmp_path)},
+    )
+    assert res.returncode == 0, res.stderr
+    received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert received == {"PATH", "HOME", "TMPDIR", *expected_fixed}
+    assert set(values.read_text(encoding="utf-8").splitlines()) == {
+        f"{name}={value}" for name, value in expected_fixed.items()
+    }
+
+
+def test_sota_upstream_frameworks_importable_and_clean(tmp_path: Path) -> None:
+    for mod in (
+        "inspect_ai",
+        "openai",
+        "mlflow",
+        "pydantic_ai",
+        "dbos",
+        "mcp",
+        "opentelemetry.sdk.trace",
+    ):
+        importlib.import_module(mod)
+    banned = {
+        "litellm",
+        "langchain",
+        "langchain_core",
+        "langgraph",
+        "crewai",
+        "autogen",
+        "pyautogen",
+        "semantic_kernel",
+    }
+    assert not (banned & set(sys.modules)), sorted(banned & set(sys.modules))
+    mlflow = importlib.import_module("mlflow")
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    assert isinstance(mlflow.search_experiments(), list)
+
+
 @pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
     config = tmp_path / "fnox.toml"
@@ -1094,6 +1226,7 @@ def test_manifest_matches_locked_uv_versions() -> None:
         "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
         "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
         "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "openai": manifest["layers"]["L8"]["pins"]["openai"],
         "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
         "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
         "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
@@ -1135,6 +1268,9 @@ def test_opa_live_policy_allows_repo() -> None:
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
     tracked = _git_tracked_files()
     non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
+    non_test_scripts = [
+        p for p in tracked if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
+    ]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
@@ -1217,6 +1353,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     payload = {
         "non_test_py_files": non_test_py,
+        "non_test_script_files": non_test_scripts,
         "dependencies": deps,
         "bind_hosts": sorted(hosts),
         "bound_ports": sorted(ports),

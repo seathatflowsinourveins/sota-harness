@@ -44,8 +44,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Sync locked dev environment
-        run: uv sync --locked --group dev --no-progress
+      - name: Sync locked environment (all dependency groups)
+        run: uv sync --locked --all-groups --no-progress
 
       - name: Set up pinned upstream CLIs via mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
@@ -93,6 +93,7 @@ jobs:
           set -euo pipefail
           opa test --fail-on-empty policy -v
           NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
+          NON_TEST_SCRIPTS="$( (git ls-files '*.sh' '*.bash' '*.zsh' '*.js' '*.mjs' '*.cjs' '*.ts' '*.rb' '*.pl' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
           DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
           if grep -nE '^[[:space:]]*<<:' configs/gateway/*.yaml configs/evals/*.yaml .claude/agents/*.md; then
@@ -116,6 +117,9 @@ jobs:
           # eval-banked must give promptfoo the gateway client key and no provider key.
           EVAL_BANKED="fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" OMNIROUTE_MASTER_API_KEY=\"\$OMNIROUTE_MASTER_API_KEY\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'"
           just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
+          EVAL_INSPECT="fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" OPENAI_API_KEY=\"\$OMNIROUTE_MASTER_API_KEY\" OPENAI_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 INSPECT_LOG_DIR=\"\${TMPDIR:-/tmp}/inspect-logs\" DOTENV_PATH=/dev/null uv run --no-sync inspect eval tests/eval_inspect_banked.py --model openai/gemini/gemini-4-hydrogen --display plain'"
+          just --dump --dump-format json | jq -e --arg want "$EVAL_INSPECT" '.recipes["eval-inspect"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
+          git ls-files configs/systemd | jq -R . | jq -se 'sort == ["configs/systemd/sota-agentgateway.service"]' >/dev/null
           git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
@@ -355,12 +359,13 @@ jobs:
             '($a + $b + $c + $d + $e + $f + $g) | unique')"
           jq -n \
             --argjson non_test_py_files "$NON_TEST_PY" \
+            --argjson non_test_script_files "$NON_TEST_SCRIPTS" \
             --argjson dependencies "$DEPS" \
             --argjson bind_hosts "$HOSTS" \
             --argjson bound_ports "$PORTS" \
             --argjson adr_count "$ADR_COUNT" \
             --argjson active_models "$MODELS" \
-            '{non_test_py_files: $non_test_py_files, dependencies: $dependencies, bind_hosts: $bind_hosts, bound_ports: $bound_ports, adr_count: $adr_count, active_models: $active_models}' \
+            '{non_test_py_files: $non_test_py_files, non_test_script_files: $non_test_script_files, dependencies: $dependencies, bind_hosts: $bind_hosts, bound_ports: $bound_ports, adr_count: $adr_count, active_models: $active_models}' \
             > /tmp/opa-input.json
           ALLOW="$(opa eval --format raw -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.allow')"
           if [ "$ALLOW" != "true" ]; then
@@ -439,8 +444,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Sync locked dev environment (darwin/arm64)
-        run: uv sync --locked --group dev --no-progress
+      - name: Sync locked environment (all dependency groups, darwin/arm64)
+        run: uv sync --locked --all-groups --no-progress
 
       - name: Set up pinned OPA, just, yq, and fnox via mise (macos-arm64)
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1

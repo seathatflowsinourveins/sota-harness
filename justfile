@@ -71,6 +71,11 @@ gateway-validate:
 eval-banked:
     fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'
 
+# Calls a real model through the running banked gateway via Inspect AI. `env -i` passes only the
+# gateway client key (as OPENAI_API_KEY, targeting loopback :20128), never a provider key or proxy.
+eval-inspect:
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY" OPENAI_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 INSPECT_LOG_DIR="${TMPDIR:-/tmp}/inspect-logs" DOTENV_PATH=/dev/null uv run --no-sync inspect eval tests/eval_inspect_banked.py --model openai/gemini/gemini-4-hydrogen --display plain'
+
 # OpenAI review for changes authored by another model family.
 review-codex:
     codex review --base main

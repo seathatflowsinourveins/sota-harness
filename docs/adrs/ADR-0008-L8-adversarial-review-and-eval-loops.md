@@ -19,7 +19,7 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 ## Decision Outcome
 
 - **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
-- **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group) and declarative `promptfoo`: `configs/evals/promptfooconfig.yaml` runs offline, and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
+- **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group, with `openai>=3.50.0,<4` locked at `3.69.1` for its OpenAI-compatible provider), declarative `promptfoo` (`configs/evals/promptfooconfig.yaml` runs offline, and `configs/evals/promptfooconfig.banked.yaml` via `just eval-banked` calls a real model through the banked-key gateway in ADR-0005), and `tests/eval_inspect_banked.py` via `just eval-inspect` (passing only `OMNIROUTE_MASTER_API_KEY` as `OPENAI_API_KEY` against `http://127.0.0.1:20128/v1` under `exec env -i`, with zero provider keys or proxy vars).
 - **Parallel Verification:** `pytest` (`9.2.0`) + **`pytest-xdist` (`3.9.0`, `MIT`)** running `-n auto --dist worksteal -q` on both `ubuntu-latest` and `macos-15`, paired with `Hypothesis` (`6.173.3`).
 - **Native Review Lifecycle:**
   1. **Before the PR:** Run `just check`, then `/code-review`. It follows the root `REVIEW.md` from the default branch on `origin`, so a PR is not reviewed under its own `REVIEW.md` changes. `claude ultrareview --no-post` (`just review-ultra`) is optional; it runs in Anthropic's cloud, needs a claude.ai sign-in, and may use paid credits. Run parallel work in isolated worktrees with `claude --bg --worktree` and use `claude rm` only after ADR-0003 permits removal.
@@ -37,7 +37,8 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai/releases/tag/0.3.297) | MIT | `0.3.297` | Released 2026-12-09. Locked in `uv.lock`. |
+| [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai/releases/tag/0.3.297) | MIT | `0.3.297` | Released 2026-12-09. Locked in `uv.lock`. Verified live via `just eval-inspect` against `127.0.0.1:20128/v1` (`1/1`, `accuracy 1.000`, 2026-12-22). |
+| [openai/openai-python](https://github.com/openai/openai-python/releases/tag/v3.69.1) | Apache-2.0 | `3.69.1` | Released 2026-12-14 (cooled under `exclude-newer = "7 days"`). Locked in `uv.lock` for `inspect-ai` OpenAI-compatible provider routing (`127.0.0.1:20128/v1`). |
 | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | — | Active, not archived. `promptfooconfig.yaml` uses the `echo` provider, so it calls no model. |
 | [pytest-dev/pytest](https://github.com/pytest-dev/pytest/releases/tag/9.2.0) | MIT | `9.2.0` | Released 2026-10-27. Locked in `uv.lock`. |
 | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist/releases/tag/v3.9.0) | MIT | `3.9.0` | Released 2026-12-11. Locked in `uv.lock`. |
