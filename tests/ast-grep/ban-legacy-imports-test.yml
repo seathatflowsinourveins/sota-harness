@@ -18,6 +18,8 @@ invalid:
   - from langchain_core.messages import HumanMessage
   - from litellm .utils import example
   - import litellm . utils
+  - import ａutogen_core as backend
+  - from ｌitellm.utils import example
   - "from litellm\\\n  .utils import example"
   - import langchain
   - import langgraph

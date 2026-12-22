@@ -3,8 +3,13 @@ language: python
 severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
 utils:
-  # The first part of the name, so spaces or a line break before a dot don't matter.
-  banned-module: { kind: dotted_name, has: { kind: identifier, nthChild: 1, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' } }
+  banned-module:
+    kind: dotted_name
+    any:
+      # The first part of the name, so spaces or a line break before a dot don't matter.
+      - has: { kind: identifier, nthChild: 1, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
+      - regex: '[^\x00-\x7F]'
 rule:
   any:
     - { kind: import_statement, has: { matches: banned-module, stopBy: end } }

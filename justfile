@@ -23,9 +23,10 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
+# lychee reads the site outside the checkout, so ../README.md can't resolve to a file that isn't published.
 docs:
     uv run --no-sync zensical build --clean --strict
-    rm -rf site
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/site"; lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$t/site"
 
 test:
     uv run --no-sync pytest -n auto --dist worksteal -q

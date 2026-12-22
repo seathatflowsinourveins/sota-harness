@@ -49,7 +49,7 @@ jobs:
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: "2026.12.9"
-          install_args: "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
+          install_args: "python just lychee ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -90,7 +90,9 @@ jobs:
       - name: Strict Zensical docs build
         run: |
           uv run --no-sync zensical build --clean --strict
-          rm -rf site
+          # Outside the checkout, so a link such as ../README.md can't resolve to a file that isn't published.
+          mv site "$RUNNER_TEMP/site"
+          lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
 
       - name: Run parallel contract test suite (pytest-xdist)
         run: uv run --no-sync pytest -n auto --dist worksteal -q
@@ -511,7 +513,7 @@ jobs:
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: "2026.12.9"
-          install_args: "python opa just yq fnox prek gitleaks"
+          install_args: "python opa just lychee yq fnox prek gitleaks"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -531,5 +533,7 @@ jobs:
           uv run --no-sync ruff check tests
           uv run --no-sync ty check tests
           uv run --no-sync zensical build --clean --strict
-          rm -rf site
+          # Outside the checkout, so a link such as ../README.md can't resolve to a file that isn't published.
+          mv site "$RUNNER_TEMP/site"
+          lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
           uv run --no-sync pytest -n auto --dist worksteal -q

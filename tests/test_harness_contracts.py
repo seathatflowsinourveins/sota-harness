@@ -403,6 +403,15 @@ REQUIRED_MADR_SECTIONS = (
     "## Consequences",
     "## Primary-Source Evidence",
 )
+CATALOG_HEAD = """\
+# ADR Catalog — `sota-harness` (Bounded `10/10` MADR 4.0)
+
+`Date` is the MADR 4.0 `date` field: the UTC day on which the decision was last updated. \
+Edits to evidence alone do not change it.
+
+| ID | Layer | Status | Title | Date |
+| :--- | :--- | :--- | :--- | :--- |
+"""
 EVIDENCE_HEADING_RE = re.compile(r"^## Primary-Source Evidence[ \t]*$", re.MULTILINE)
 ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s", re.MULTILINE)
 # Fences and comments share one alternation so whichever opens first wins; unclosed ones run to EOF.
@@ -467,8 +476,8 @@ def _fail_if_git_is_redirected() -> None:
     default_index = default.stdout.decode("utf-8").splitlines()[1]
     raw_index = os.environ.get("GIT_INDEX_FILE")
     # `git commit` gives its hooks the relative `.git/index`, which starts at the worktree root.
-    # os.path.join keeps `..` and a trailing slash, but pathlib and `git rev-parse` hide them, and
-    # then git lists an empty index. The temporary indexes of `git commit -a` and
+    # os.path.join keeps `..` and a trailing slash, but pathlib and `git rev-parse` hide them. Git
+    # then lists an empty index or fails. The temporary indexes of `git commit -a` and
     # `git commit <path>` stay refused, because the scan would read the old index instead.
     if raw_index is not None and (
         os.path.join(REPO_ROOT, raw_index) != default_index or not os.path.isfile(default_index)
@@ -935,7 +944,7 @@ def test_bounded_ten_madr_adrs() -> None:
             f"Missing visible https:// upstream citation in {adr.name}"
         )
         front = FRONTMATTER_RE.match(text)
-        title = re.match(rf"\s*# ADR-{idx:04d}: (.+)\n", front[2]) if front else None
+        title = re.match(rf"\n# ADR-{idx:04d}: (.+)\n", front[2]) if front else None
         assert front and title, f"Unreadable front matter or title in {adr.name}"
         meta = _loads_yaml_strict(front[1], adr.name)
         assert isinstance(meta, dict)
@@ -943,33 +952,7 @@ def test_bounded_ten_madr_adrs() -> None:
             f"| [ADR-{idx:04d}]({adr.name}) | `{meta['layer'].replace('-', chr(0x2013))}` "
             f"| {meta['status']} | {title[1]} | `{meta['date']}` |"
         )
-    # The whole table is compared, and nothing in the file may be hidden in a comment.
-    assert [line for line in catalog.splitlines() if "|" in line][2:] == rows
-    assert "<" not in catalog, "CATALOG.md must not contain HTML"
-
-
-def _nav_entries(node: object) -> list[str]:
-    """Return every page path in a zensical `nav`, at any depth."""
-    if isinstance(node, str):
-        return [node]
-    assert isinstance(node, (dict, list)), f"Unexpected nav node: {node!r}"
-    children = node.values() if isinstance(node, dict) else node
-    return [entry for child in children for entry in _nav_entries(child)]
-
-
-def test_zensical_publishes_every_nav_page(tmp_path: Path) -> None:
-    # `zensical build --strict` passes when a nav entry leads to no page, so look at the built site.
-    config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
-    entries = _nav_entries(config["project"]["nav"])
-    assert entries, "zensical.toml nav must list at least one page"
-    shutil.copytree(REPO_ROOT / "docs", tmp_path / "docs")
-    shutil.copyfile(REPO_ROOT / "zensical.toml", tmp_path / "zensical.toml")
-    zensical = Path(sys.executable).with_name("zensical")
-    subprocess.run([zensical, "build", "--strict"], cwd=tmp_path, check=True, capture_output=True)
-    site = tmp_path / "site"
-    published = {page.relative_to(site).as_posix() for page in site.rglob("*.html")}
-    dead = [entry for entry in entries if f"{entry.removesuffix('.md')}.html" not in published]
-    assert dead == [], f"zensical.toml nav entries without a published page: {dead}"
+    assert catalog == CATALOG_HEAD + "\n".join(rows) + "\n", "CATALOG.md differs from the ADRs"
 
 
 def test_evidence_section_citation_helper_rejects_false_positives() -> None:
@@ -1043,6 +1026,17 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         assert not EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
 
 
+def test_zensical_nav_lists_exactly_the_published_docs() -> None:
+    # zensical.toml breaks lines inside inline tables, which tomllib in Python 3.13 can't read.
+    config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
+    overview, adrs = config["project"]["nav"]
+    assert overview == {"Overview": "index.md"} and set(adrs) == {"ADRs"}
+    names = sorted(path.name for path in (REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
+    assert [page for item in adrs["ADRs"] for page in item.values()] == [
+        f"adrs/{name}" for name in ("CATALOG.md", *names)
+    ]
+
+
 def test_configs_parse_and_stay_loopback_only() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     assert manifest["adr_count"] == 10
@@ -1052,6 +1046,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert {role: fm[role] for role in FRONTIER_MODEL_ROLES} == FRONTIER_MODEL_ROLES
     assert fm["local_chat_models_permitted"] is False
     assert manifest["layers"]["L5"]["oauth_on_gateway_permitted"] is False
+    manifest_text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    assert manifest_text.count("license_exceptions") == 2, "Only the two tables below are allowed"
     exceptions = {
         name: layer.get("license_exceptions") for name, layer in manifest["layers"].items()
     }
@@ -1351,8 +1347,13 @@ def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
     header = "| Mistake in the copy | Must fail | Expected diagnostic |\n| :--- | :--- | :--- |\n"
     assert f"\n\n{header}" in text.partition(pointer)[2], "No table with a Must fail column below"
     # `mise trust` writes an entry to the user's state that outlives the throwaway clone.
-    assert not re.search(r"^[^#\n]*\bmise\b[^#\n]*\btrust\b", text, re.MULTILINE)
-    assert 'export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo"' in text
+    joined = text.replace("\\\n", " ")
+    assert not re.search(r"^(?! *#).*\bmise\b.*\btrust\b", joined, re.MULTILINE)
+    export = (
+        '\n  export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo"\n  uv --directory "${t:?}/repo" sync '
+    )
+    assert text.count(export) == 1
+    assert "<!--" not in text, "A hidden table or command would still satisfy the checks above"
     assert "the right column" not in text, "The table has three columns, so name the one meant"
 
 
@@ -2445,7 +2446,7 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
 def test_manifest_matches_locked_uv_versions() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    # `uv lock --check` accepts other sources and hosts, as long as the entry has a hash.
+    # `uv lock --check` accepts other sources and hosts, and entries without a hash.
     sources = [pkg["source"] for pkg in lock["package"]]
     assert [s for s in sources if s != {"registry": "https://pypi.org/simple"}] == [
         {"virtual": "."}
@@ -2454,7 +2455,13 @@ def test_manifest_matches_locked_uv_versions() -> None:
     host = "https://files.pythonhosted.org/packages/"
     foreign = [a["url"] for a in artifacts if not a["url"].startswith(host)]
     assert artifacts and foreign == [], f"uv.lock artifacts outside PyPI: {foreign}"
-    locked = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    digest = re.compile(r"sha256:[0-9a-f]{64}")
+    unhashed = [a["url"] for a in artifacts if not digest.fullmatch(a.get("hash", ""))]
+    assert unhashed == [], f"uv.lock artifacts without a SHA-256 digest: {unhashed}"
+    # A package can be locked in another version per platform, so every version counts.
+    locked: dict[str, set[str]] = {}
+    for pkg in lock["package"]:
+        locked.setdefault(canonicalize_name(pkg["name"]), set()).add(pkg["version"])
     expected_map = {
         "pydantic-ai-slim": manifest["layers"]["L3_L4"]["pins"]["pydantic_ai_slim"],
         "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
@@ -2474,7 +2481,7 @@ def test_manifest_matches_locked_uv_versions() -> None:
     mismatches = {
         pkg: (want, locked.get(pkg))
         for pkg, want in expected_map.items()
-        if locked.get(pkg) != want
+        if locked.get(pkg) != {want}
     }
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
 

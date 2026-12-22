@@ -24,14 +24,14 @@ Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `
 - **Policy & Formal:** `open-policy-agent/opa` (`1.23.3` security patch, Rego v1) runs live in CI via pure `yq`/`jq`/`opa eval` (zero inline Python). OPA `1.23.3` (published `2026-12-16T19:21:58Z`) is an explicit Lockfiles-7d security-patch exemption closing `7` published GHSAs in `<=1.23.2` (listed in `UPSTREAM_MANIFEST.toml` `[layers.L7]`), reaching 7d cooldown `2026-12-23T19:22:00Z`. `quint-co/quint` (`0.35.0`) is pinned in `mise.toml` for `L11` domain state-machine specs and is intentionally not executed in `L0`–`L10` CI.
 - **Supply Chain & Secrets:** `gitleaks` (`8.30.1`), `zizmor` (`1.33.1`, `--offline --strict-collection --persona=pedantic`), `actionlint` (`1.7.12`), `osv-scanner` (`2.7.1`), `trivy` (`0.77.0`), `syft` (`1.57.2` CycloneDX SBOM uploaded via `actions/upload-artifact` with `14`-day retention).
 - **Full dependency scan:** `trivy-action` runs with `TRIVY_INCLUDE_DEV_DEPS`, because every dependency is in a dependency group, which Trivy otherwise skips.
-- **Stricter scans:** `gitleaks` runs with `--ignore-gitleaks-allow`, so an inline comment can't hide a secret. `ast-grep` also scans hidden folders, and `ast-grep test` runs the rule tests in `tests/ast-grep/`.
+- **Stricter scans:** `gitleaks` runs with `--ignore-gitleaks-allow`, so an inline comment can't hide a secret. `ast-grep` also scans hidden folders, and `ast-grep test` runs the rule tests in `tests/ast-grep/`. The import rule reads `import` statements in files with a Python extension. It doesn't see `importlib.import_module`, `exec`, or an import in another file type.
 - **Left to the review:** Tests cover only parts of the gate definitions in `ci.yml`, the `justfile`, scanner rules, ignore files, and tool settings, and none looks for ignore comments other than those of `gitleaks`. A PR can therefore weaken a gate and still pass. The `uv.lock` test accepts only PyPI as source and host, but it can't tell whether a URL or digest belongs to the named package, and nothing checks the URLs in `mise.lock`. Such a change shows in the diff, and the review in `REVIEW.md` has to judge it.
 - **Security Hold:** `github/gh-aw` held pending resolution of published high-severity advisories.
 - **Rejected Overlaps:** `black`, `isort`, `flake8`, `mypy`, `pyright`, and `pre-commit` (replaced by `prek`).
 
 ## Consequences
 
-- Zero custom validator scripts outside `tests/`. The custom contract checks are in `tests/test_harness_contracts.py` and in the inline Bash and `jq` of the OPA step in `.github/workflows/ci.yml`. Every PR produces verifiable SBOM, policy, AST, secret, and workflow-security proof.
+- Zero custom validator scripts outside `tests/`. Custom checks are in `tests/`, in the inline Bash and `jq` of the OPA step in `.github/workflows/ci.yml`, and in `justfile` recipes such as `doctor` and `gateway-validate`. Every PR produces verifiable SBOM, policy, AST, secret, and workflow-security proof.
 
 ## Primary-Source Evidence
 
