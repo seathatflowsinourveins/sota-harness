@@ -1,5 +1,5 @@
 schema_version = "1.0.0"
-verified_at = "2026-12-21"
+verified_at = "2026-12-22"
 owner = "seathatflowsinourveins"
 billing_tier = "github_pro_personal_public_free"
 adr_count = 10
@@ -48,7 +48,10 @@ adr = "ADR-0003"
 classification = "upstream_stable_per_machine"
 winners = ["stablyai/orca", "claude-code", "codex-cli", "antigravity-agy"]
 observed_mac = { orca = "1.4.315", claude_code = "2.1.354", codex_cli = "0.179.0", agy = "1.6.1" }
-fleet_active_bots = 13
+fleet_topology = "stateless_ephemeral_workers"
+target_ecosystem_front_door_bots = 1
+air_gapped_personal_bots = 1
+transition_freeze_active_bot_cap = 13
 
 [layers.L3_L4]
 name = "Agentic SDKs & Durable Workflows"

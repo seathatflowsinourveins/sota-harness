@@ -226,6 +226,66 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
 }
+EXPECTED_FLEET_BOT_COUNTS = {
+    "target_ecosystem_front_door_bots": 1,
+    "air_gapped_personal_bots": 1,
+    "transition_freeze_active_bot_cap": 13,
+}
+# ADR-0010 custody values, pinned here so that editing both manifests together still fails.
+CANONICAL_TRADING_REPO = "seathatflowsinourveins/noesis"
+CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
+CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
+EXPECTED_FLEET_KEYS = {
+    "schema_version",
+    "topology",
+    "target_ecosystem_front_door_bots",
+    "air_gapped_personal_bots",
+    "transition_freeze_active_bot_cap",
+    "ephemeral_worktree_lifecycle",
+    "cold_start_opposite_family_review",
+    "deterministic_sensor_gate",
+    "mac_broker_ports",
+    "lanes",
+    "lead",
+    "review_plane",
+    "pools",
+    "local_embeddings",
+}
+EXPECTED_FLEET_TABLE_KEYS = {
+    "lanes": {"harness_l0_l10", "trading_l11", "air_gapped_personal"},
+    "lead": {"name", "role", "host", "runtime", "model", "effort"},
+    "review_plane": {
+        "author_reviewer_rule",
+        "same_family_waiver_permitted",
+        "cold_start_required",
+        "max_fix_rounds",
+        "pass_threshold",
+    },
+    "pools": {"mac", "wsl"},
+    "local_embeddings": {"runtime", "endpoint", "model", "local_chat_models"},
+}
+EXPECTED_FLEET_POOL_KEYS = {
+    "mac": {"host", "worker_mode", "primary_models"},
+    "wsl": {
+        "host",
+        "lead",
+        "worker_mode",
+        "primary_models",
+        "trading_repo_isolation",
+        "freeze_until_utc",
+        "freeze_lift_signal",
+    },
+}
+REQUIRED_SOUL_BASE_REFS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "UPSTREAM_MANIFEST.toml",
+    "ORCA_FLEET_MANIFEST.toml",
+    "just check",
+    "MAC_BROKER_PORTS=0",
+    "author_family != reviewer_family",
+    "destroy_on_merge_or_close",
+)
 LEGACY_NEGATIVE_FIXTURE_FILES = {
     "policy/sota_harness.rego",
     "policy/sota_harness_test.rego",
@@ -594,7 +654,7 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
 def test_configs_parse_and_stay_loopback_only() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     assert manifest["adr_count"] == 10
-    assert manifest["mac_broker_ports"] == 0
+    assert type(manifest["mac_broker_ports"]) is int and manifest["mac_broker_ports"] == 0
     assert manifest["loopback_only_bind"] == "127.0.0.1"
     fm = manifest["frontier_models"]
     assert fm["anthropic_primary"] in ANTHROPIC_MODELS
@@ -626,14 +686,76 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     fleet = tomllib.loads(
         (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
     )
-    assert fleet["active_bot_cap"] == 13
-    assert fleet["mac_broker_ports"] == 0
-    assert fleet["lead"]["runtime"] in RUNTIME_MODELS
-    assert fleet["lead"]["model"] in RUNTIME_MODELS[fleet["lead"]["runtime"]]
-    assert fleet["local_embeddings"]["model"] in EMBEDDING_MODELS
+    l2 = manifest["layers"]["L2"]
+    l10_l11 = manifest["layers"]["L10_L11"]
+    assert fleet.keys() == EXPECTED_FLEET_KEYS
+    for table, expected_keys in EXPECTED_FLEET_TABLE_KEYS.items():
+        assert fleet[table].keys() == expected_keys, f"Unexpected keys in [{table}]"
+    for pool_name, expected_keys in EXPECTED_FLEET_POOL_KEYS.items():
+        pool_keys = fleet["pools"][pool_name].keys()
+        assert pool_keys == expected_keys, f"Unexpected keys in [pools.{pool_name}]"
+    assert fleet["schema_version"] == "2.0.0"
+    assert "active_bot_cap" not in fleet
+    assert "fleet_active_bots" not in l2
+    assert fleet["topology"] == "stateless_ephemeral_workers"
+    assert l2["fleet_topology"] == fleet["topology"]
+    # bool is an int subclass and True == 1, so counts are checked by exact type as well as value.
+    for key, expected in EXPECTED_FLEET_BOT_COUNTS.items():
+        assert type(fleet[key]) is int and fleet[key] == expected, f"Fleet drift: {key}"
+        assert type(l2[key]) is int and l2[key] == fleet[key], f"[layers.L2] drift: {key}"
+    assert fleet["ephemeral_worktree_lifecycle"] == "destroy_on_merge_or_close"
+    assert fleet["cold_start_opposite_family_review"] is True
+    assert fleet["deterministic_sensor_gate"] == "just check"
+    assert type(fleet["mac_broker_ports"]) is int and fleet["mac_broker_ports"] == 0
+
+    lanes = fleet["lanes"]
+    assert lanes["harness_l0_l10"] == "seathatflowsinourveins/sota-harness"
+    assert lanes["harness_l0_l10"] == f"{manifest['owner']}/sota-harness"
+    assert lanes["trading_l11"] == CANONICAL_TRADING_REPO
+    assert lanes["air_gapped_personal"] == "noesis-atelier"
+
+    lead = fleet["lead"]
+    assert lead["name"] == "MASTER"
+    assert lead["role"] == "thin_stateless_front_door_dispatcher"
+    assert lead["host"] == "wsl"
+    assert lead["runtime"] == "claude-code"
+    assert lead["runtime"] in RUNTIME_MODELS
+    assert lead["model"] == "claude-opus-5-6"
+    assert lead["model"] in RUNTIME_MODELS[lead["runtime"]]
+    assert lead["effort"] == "xhigh"
+
+    review = fleet["review_plane"]
+    assert review["author_reviewer_rule"] == "author_family != reviewer_family"
+    assert review["same_family_waiver_permitted"] is False
+    assert review["cold_start_required"] is True
+    assert type(review["max_fix_rounds"]) is int and review["max_fix_rounds"] == 2
+    assert review["pass_threshold"] == "P0=0 AND P1=0"  # noqa: S105
+
     for pool_name in ("mac", "wsl"):
-        for model in fleet["pools"][pool_name]["primary_models"]:
+        pool = fleet["pools"][pool_name]
+        assert pool["worker_mode"] == "ephemeral_worktree"
+        assert isinstance(pool["primary_models"], list) and pool["primary_models"]
+        for model in pool["primary_models"]:
             assert model in CHAT_FRONTIER_MODELS
+    wsl = fleet["pools"]["wsl"]
+    assert fleet["pools"]["mac"]["host"] == "darwin-arm64"
+    assert wsl["host"] == "linux-x86_64"
+    assert wsl["lead"] == "MASTER"
+    assert l10_l11["trading_repo"] == CANONICAL_TRADING_REPO
+    assert wsl["trading_repo_isolation"] == CANONICAL_TRADING_REPO
+    for custody in (l10_l11, wsl):
+        assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
+        assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
+
+    embeddings = fleet["local_embeddings"]
+    assert embeddings["runtime"] == "ollama"
+    assert embeddings["model"] == "embeddinggemma-2:740m"
+    assert embeddings["local_chat_models"] is False
+    assert embeddings["endpoint"] == "http://127.0.0.1:11434"
+
+    soul = (REPO_ROOT / "configs" / "fleet" / "SOUL_BASE.md").read_text(encoding="utf-8")
+    for ref in REQUIRED_SOUL_BASE_REFS:
+        assert ref in soul, f"Missing {ref!r} in configs/fleet/SOUL_BASE.md"
 
     for rel in (BASE_GATEWAY, BANKED_GATEWAY):
         hosts, ports = _gateway_hosts_and_ports(rel)

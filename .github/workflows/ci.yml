@@ -269,6 +269,77 @@ jobs:
             | if length > 0 then . + [$routed[][1]] else error("no banked eval provider") end')"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
           FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"
+          # Integer and timestamp string types are asserted on the TOML itself because JSON conversion can turn 2.0 into 2 or a datetime into a string.
+          yq -e '[.target_ecosystem_front_door_bots, .air_gapped_personal_bots, .transition_freeze_active_bot_cap, .mac_broker_ports, .review_plane.max_fix_rounds] | all_c(tag == "!!int")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
+          yq -e '[.mac_broker_ports, .layers.L2.target_ecosystem_front_door_bots, .layers.L2.air_gapped_personal_bots, .layers.L2.transition_freeze_active_bot_cap] | all_c(tag == "!!int")' UPSTREAM_MANIFEST.toml >/dev/null
+          yq -e '[.pools.wsl.freeze_until_utc] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
+          yq -e '[.layers.L10_L11.freeze_until_utc] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
+          # Mirrors the fleet assertions in tests/test_harness_contracts.py, including the ADR-0010 custody constants.
+          jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" '
+            def is_int($v): type == "number" and (tojson | test("^-?[0-9]+$")) and . == $v;
+            def is_bool($v): type == "boolean" and . == $v;
+            def has_keys($want): type == "object" and keys == ($want | sort);
+            def trading_repo: "seathatflowsinourveins/noesis";
+            def freeze_until_utc: "2026-12-22T21:00:00Z";
+            def freeze_lift_signal: "comment on seathatflowsinourveins/noesis#622";
+            def runtime_models: {
+              "claude-code": ["claude-opus-5-6","claude-sonnet-5-6"],
+              "codex": ["gpt-6.3-astra"],
+              "antigravity": ["gemini-4-neon","gemini-4-carbon","gemini-4-hydrogen"]
+            };
+            $m.layers.L2 as $l2 | $m.layers.L10_L11 as $l10
+            | if ($f | has_keys(["schema_version","topology","target_ecosystem_front_door_bots","air_gapped_personal_bots","transition_freeze_active_bot_cap","ephemeral_worktree_lifecycle","cold_start_opposite_family_review","deterministic_sensor_gate","mac_broker_ports","lanes","lead","review_plane","pools","local_embeddings"]))
+              and ($f.lanes | has_keys(["harness_l0_l10","trading_l11","air_gapped_personal"]))
+              and ($f.lead | has_keys(["name","role","host","runtime","model","effort"]))
+              and ($f.review_plane | has_keys(["author_reviewer_rule","same_family_waiver_permitted","cold_start_required","max_fix_rounds","pass_threshold"]))
+              and ($f.pools | has_keys(["mac","wsl"]))
+              and ($f.pools.mac | has_keys(["host","worker_mode","primary_models"]))
+              and ($f.pools.wsl | has_keys(["host","lead","worker_mode","primary_models","trading_repo_isolation","freeze_until_utc","freeze_lift_signal"]))
+              and ($f.local_embeddings | has_keys(["runtime","endpoint","model","local_chat_models"]))
+              and $f.schema_version == "2.0.0"
+              and ($f | has("active_bot_cap") | not)
+              and ($l2 | has("fleet_active_bots") | not)
+              and $f.topology == "stateless_ephemeral_workers"
+              and $l2.fleet_topology == $f.topology
+              and all($f, $l2; (.target_ecosystem_front_door_bots | is_int(1))
+                and (.air_gapped_personal_bots | is_int(1))
+                and (.transition_freeze_active_bot_cap | is_int(13)))
+              and $f.ephemeral_worktree_lifecycle == "destroy_on_merge_or_close"
+              and ($f.cold_start_opposite_family_review | is_bool(true))
+              and $f.deterministic_sensor_gate == "just check"
+              and ($f.mac_broker_ports | is_int(0))
+              and ($m.mac_broker_ports | is_int(0))
+              and $f.lanes.harness_l0_l10 == "seathatflowsinourveins/sota-harness"
+              and $f.lanes.harness_l0_l10 == ($m.owner + "/sota-harness")
+              and $f.lanes.trading_l11 == trading_repo
+              and $f.lanes.air_gapped_personal == "noesis-atelier"
+              and $f.lead.name == "MASTER"
+              and $f.lead.role == "thin_stateless_front_door_dispatcher"
+              and $f.lead.host == "wsl"
+              and $f.lead.runtime == "claude-code"
+              and $f.lead.model == "claude-opus-5-6"
+              and any(runtime_models[$f.lead.runtime][]?; . == $f.lead.model)
+              and $f.lead.effort == "xhigh"
+              and $f.review_plane.author_reviewer_rule == "author_family != reviewer_family"
+              and ($f.review_plane.same_family_waiver_permitted | is_bool(false))
+              and ($f.review_plane.cold_start_required | is_bool(true))
+              and ($f.review_plane.max_fix_rounds | is_int(2))
+              and $f.review_plane.pass_threshold == "P0=0 AND P1=0"
+              and all($f.pools.mac, $f.pools.wsl; .worker_mode == "ephemeral_worktree"
+                and (.primary_models | type == "array" and length > 0 and (. - [runtime_models[][]]) == []))
+              and $f.pools.mac.host == "darwin-arm64"
+              and $f.pools.wsl.host == "linux-x86_64"
+              and $f.pools.wsl.lead == "MASTER"
+              and $l10.trading_repo == trading_repo
+              and $f.pools.wsl.trading_repo_isolation == trading_repo
+              and all($l10, $f.pools.wsl; .freeze_until_utc == freeze_until_utc
+                and .freeze_lift_signal == freeze_lift_signal)
+              and $f.local_embeddings.runtime == "ollama"
+              and $f.local_embeddings.model == "embeddinggemma-2:740m"
+              and ($f.local_embeddings.local_chat_models | is_bool(false))
+              and $f.local_embeddings.endpoint == "http://127.0.0.1:11434"
+            then true else error("fleet manifest violates the stateless topology contract") end
+          ' >/dev/null
           MODELS="$(jq -n -c \
             --argjson a "$MANIFEST_MODELS" \
             --argjson b "$TEMPLATE_CLAUDE_MODELS" \
