@@ -1,0 +1,34 @@
+# Loopback-only API-key agentgateway v1.8.1 template (0% consumer OAuth permitted).
+# Explicit 127.0.0.1 bindings on both management endpoints and gateway listener close
+# all upstream wildcard defaults (0.0.0.0 / ::).
+config:
+  enableIpv6: false
+  adminAddr: "127.0.0.1:15000"
+  statsAddr: "127.0.0.1:15020"
+  readinessAddr: "127.0.0.1:15021"
+
+gateways:
+  banked-api-loopback:
+    port: 20128
+    bindAddress: "127.0.0.1"
+    protocol: HTTP
+
+routes:
+  - name: health
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          exact: /healthz
+    policies:
+      directResponse:
+        status: 200
+        body: ok
+  - name: ollama-embeddings
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          pathPrefix: /v1/embeddings
+    backends:
+      - host: "127.0.0.1:11434"

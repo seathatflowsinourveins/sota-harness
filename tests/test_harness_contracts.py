@@ -1,0 +1,306 @@
+"""Lean contract tests for sota-harness pure-upstream invariants."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+import yaml
+from packaging.requirements import Requirement
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+ANTHROPIC_MODELS = {"claude-opus-5-6", "claude-sonnet-5-6"}
+OPENAI_MODELS = {"gpt-6.3-astra"}
+GOOGLE_MODELS = {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
+RUNTIME_MODELS = {
+    "claude-code": ANTHROPIC_MODELS,
+    "codex": OPENAI_MODELS,
+    "antigravity": GOOGLE_MODELS,
+}
+CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
+EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
+FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
+ALLOWED_HOSTS = {"127.0.0.1", "::1"}
+REQUIRED_MADR_SECTIONS = (
+    "## Context and Problem Statement",
+    "## Considered Options",
+    "## Decision Outcome",
+    "## Consequences",
+)
+IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
+IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
+
+
+def _git_tracked_files() -> list[str]:
+    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT).decode()
+    return [p for p in out.split("\0") if p]
+
+
+def _split_host_port(addr: str) -> tuple[str, int]:
+    match = IPV6_HP_RE.match(addr) or IPV4_HP_RE.match(addr)
+    if match is None:
+        raise ValueError(f"Invalid host:port address: {addr!r}")
+    return match.group(1), int(match.group(2))
+
+
+def test_split_host_port_supports_ipv4_and_ipv6() -> None:
+    assert _split_host_port("127.0.0.1:15000") == ("127.0.0.1", 15000)
+    assert _split_host_port("[::1]:15000") == ("::1", 15000)
+
+
+def test_zero_non_test_python_files() -> None:
+    non_test = [p for p in _git_tracked_files() if p.endswith(".py") and not p.startswith("tests/")]
+    assert non_test == [], f"Unexpected non-test Python files: {non_test}"
+
+
+def test_bounded_ten_madr_adrs() -> None:
+    adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
+    assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
+    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
+    for idx, adr in enumerate(adrs, start=1):
+        assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
+        text = adr.read_text(encoding="utf-8")
+        assert text.startswith("---\n"), f"Missing YAML frontmatter in {adr.name}"
+        assert "\nstatus: accepted\n" in text, f"Missing accepted status in {adr.name}"
+        assert "\ndate: " in text, f"Missing date frontmatter in {adr.name}"
+        assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
+        for section in REQUIRED_MADR_SECTIONS:
+            assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
+        assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
+
+
+def test_configs_parse_and_stay_loopback_only() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    assert manifest["adr_count"] == 10
+    assert manifest["mac_broker_ports"] == 0
+    assert manifest["loopback_only_bind"] == "127.0.0.1"
+    fm = manifest["frontier_models"]
+    assert fm["anthropic_primary"] in ANTHROPIC_MODELS
+    assert fm["anthropic_companion"] in ANTHROPIC_MODELS
+    assert fm["openai_primary"] in OPENAI_MODELS
+    assert fm["google_primary"] in GOOGLE_MODELS
+    assert fm["google_long_horizon"] in GOOGLE_MODELS
+    assert fm["google_fast"] in GOOGLE_MODELS
+    assert fm["local_embedding_only"] in EMBEDDING_MODELS
+
+    claude = json.loads(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
+    assert claude["model"] in ANTHROPIC_MODELS
+    assert claude["advisorModel"] in ANTHROPIC_MODELS
+    assert set(claude["fallbackModel"]) <= ANTHROPIC_MODELS
+    assert set(claude["availableModels"]) <= ANTHROPIC_MODELS
+    assert set(claude["env"].values()) <= ANTHROPIC_MODELS
+    assert claude["fastMode"] is False
+    assert "sandbox" not in claude
+    deny = claude["permissions"]["deny"]
+    assert not any(rule.startswith("Write(") for rule in deny)
+    assert "Edit(//**/.env)" in deny
+
+    codex = tomllib.loads(
+        (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
+    )
+    assert codex["model"] in OPENAI_MODELS
+    assert codex["agents"]["default_subagent_model"] in OPENAI_MODELS
+    assert codex["model_reasoning_effort"] == "high"
+    assert codex["service_tier"] == "default"
+    assert codex["features"]["fast_mode"] is False
+
+    tomllib.loads(
+        (REPO_ROOT / "configs" / "fnox" / "fnox.template.toml").read_text(encoding="utf-8")
+    )
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    assert fleet["active_bot_cap"] == 13
+    assert fleet["mac_broker_ports"] == 0
+    assert fleet["lead"]["runtime"] in RUNTIME_MODELS
+    assert fleet["lead"]["model"] in RUNTIME_MODELS[fleet["lead"]["runtime"]]
+    assert fleet["local_embeddings"]["model"] in EMBEDDING_MODELS
+    for pool_name in ("mac", "wsl"):
+        for model in fleet["pools"][pool_name]["primary_models"]:
+            assert model in CHAT_FRONTIER_MODELS
+
+    gw = yaml.safe_load(
+        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
+    )
+    assert gw.get("binds") is None, "Legacy binds[] omits bindAddress; use gateways[] instead"
+    cfg = gw["config"]
+    assert cfg["enableIpv6"] is False
+    for key in ("adminAddr", "statsAddr", "readinessAddr"):
+        host, port = _split_host_port(cfg[key])
+        assert host in ALLOWED_HOSTS
+        assert port not in FORBIDDEN_PORTS
+    gateways = gw["gateways"]
+    assert gateways, "gateways must be non-empty"
+    for gname, gcfg in gateways.items():
+        assert gcfg["bindAddress"] in ALLOWED_HOSTS, f"Gateway {gname} must bind loopback"
+        assert int(gcfg["port"]) not in FORBIDDEN_PORTS
+    for route in gw["routes"]:
+        for backend in route.get("backends", []):
+            bhost, bport = _split_host_port(backend["host"])
+            assert bhost in ALLOWED_HOSTS
+            assert bport not in FORBIDDEN_PORTS
+
+    pf = yaml.safe_load(
+        (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8")
+    )
+    assert pf["tests"]
+
+
+def test_zero_personal_home_literals_tracked_only() -> None:
+    bad_home = "/Us" + "ers/"
+    hits: list[str] = []
+    for rel in _git_tracked_files():
+        if rel == "tests/test_harness_contracts.py":
+            continue
+        path = REPO_ROOT / rel
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py"} and (
+            bad_home in path.read_text(encoding="utf-8")
+        ):
+            hits.append(rel)
+    assert hits == [], f"Personal home path literal found: {hits}"
+
+
+def test_zero_legacy_prose_in_tracked_surface() -> None:
+    legacy_re = re.compile(
+        r"(?i)\b(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
+        r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
+        r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
+        r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack)\b"
+    )
+    hits: list[str] = []
+    for rel in _git_tracked_files():
+        if rel.startswith(("tests/", "policy/", "rules/")) or rel == "uv.lock":
+            continue
+        path = REPO_ROOT / rel
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json"}:
+            text = path.read_text(encoding="utf-8")
+            for match in legacy_re.finditer(text):
+                hits.append(f"{rel}:{match.group(0)}")
+    assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def test_manifest_matches_locked_uv_versions() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    expected_map = {
+        "pydantic-ai-slim": manifest["layers"]["L3_L4"]["pins"]["pydantic_ai_slim"],
+        "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
+        "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
+        "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
+        "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
+        "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
+        "opentelemetry-api": manifest["layers"]["L9"]["pins"]["opentelemetry_api"],
+        "opentelemetry-sdk": manifest["layers"]["L9"]["pins"]["opentelemetry_sdk"],
+        "mlflow": manifest["layers"]["L9"]["pins"]["mlflow"],
+        "zensical": manifest["layers"]["L9"]["pins"]["zensical"],
+        "ruff": manifest["layers"]["L7"]["pins"]["ruff"],
+        "ty": manifest["layers"]["L7"]["pins"]["ty"],
+    }
+    mismatches = {
+        pkg: (want, locked.get(pkg))
+        for pkg, want in expected_map.items()
+        if locked.get(pkg) != want
+    }
+    assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
+
+
+def test_opa_live_policy_allows_repo() -> None:
+    opa = shutil.which("opa")
+    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
+    tracked = _git_tracked_files()
+    non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
+    pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
+    raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
+    for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
+        raw_deps.extend(grp)
+    for grp in pyproj.get("dependency-groups", {}).values():
+        raw_deps.extend(i for i in grp if isinstance(i, str))
+    deps = sorted({Requirement(item).name for item in raw_deps})
+
+    gw = yaml.safe_load(
+        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
+    )
+    hosts: set[str] = set()
+    ports: set[int] = set()
+    for key in ("adminAddr", "statsAddr", "readinessAddr"):
+        host, port = _split_host_port(gw["config"][key])
+        hosts.add(host)
+        ports.add(port)
+    for gcfg in gw["gateways"].values():
+        hosts.add(gcfg["bindAddress"])
+        ports.add(int(gcfg["port"]))
+    for route in gw["routes"]:
+        for backend in route.get("backends", []):
+            bhost, bport = _split_host_port(backend["host"])
+            hosts.add(bhost)
+            ports.add(bport)
+
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    fm = manifest["frontier_models"]
+    claude = json.loads(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
+    codex = tomllib.loads(
+        (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
+    )
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    models = sorted(
+        {
+            fm["anthropic_primary"],
+            fm["anthropic_companion"],
+            fm["openai_primary"],
+            fm["google_primary"],
+            fm["google_long_horizon"],
+            fm["google_fast"],
+            fm["local_embedding_only"],
+            claude["model"],
+            claude["advisorModel"],
+            *claude["fallbackModel"],
+            *claude["availableModels"],
+            *claude["env"].values(),
+            codex["model"],
+            codex["agents"]["default_subagent_model"],
+            fleet["lead"]["model"],
+            *fleet["pools"]["mac"]["primary_models"],
+            *fleet["pools"]["wsl"]["primary_models"],
+            fleet["local_embeddings"]["model"],
+        }
+    )
+
+    payload = {
+        "non_test_py_files": non_test_py,
+        "dependencies": deps,
+        "bind_hosts": sorted(hosts),
+        "bound_ports": sorted(ports),
+        "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
+        "active_models": models,
+    }
+    res = subprocess.run(
+        [
+            opa,
+            "eval",
+            "--format",
+            "raw",
+            "-d",
+            str(REPO_ROOT / "policy" / "sota_harness.rego"),
+            "-I",
+            "data.sota.harness.allow",
+        ],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"

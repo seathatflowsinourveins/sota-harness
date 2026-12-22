@@ -1,0 +1,6 @@
+# Time-bounded OSV exceptions only (unpatched transitive advisories with unused code paths).
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+effectiveUntil = 2027-01-15
+reason = "Transitive dependency pillow==13.0.0 via evals group (mlflow -> matplotlib; CVE-2026-137940, CVSS 5.7 Medium, ImageMath integer division/modulo; no upstream patched version on PyPI yet; ImageMath is unused)."

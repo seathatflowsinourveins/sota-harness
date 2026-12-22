@@ -1,0 +1,31 @@
+---
+status: accepted
+date: 2026-12-21
+layer: L2
+---
+
+# ADR-0003: Interactive Harnesses and Consolidated Orca Fleet
+
+## Context and Problem Statement
+
+Interactive agent CLIs auto-update independently of lockfile cooldowns, and fragmented bot rosters create routing confusion and stale profile drift.
+
+## Considered Options
+
+- **Upstream-stable per-machine interactive harnesses (`orca`, `claude`, `codex`, `agy`) + `13`-bot consolidated fleet + clean `Read`/`Edit` denies** — Chosen to stop profile drift and modal friction while keeping live auto-updates decoupled from lockfile cooldowns.
+- **Lockfile-freezing interactive CLIs on a 7-day lag** — Rejected because desktop/CLI harnesses update independently and create false-red drift.
+- **Nested Seatbelt sandbox wrappers over SSH workflows** — Rejected because they broke legitimate remote SSH and GitHub CLI operations.
+
+## Decision Outcome
+
+- Classify interactive harnesses as **upstream-stable per machine** (distinct from 7-day-cooled lockfiles):
+  - `stablyai/orca` (observed Mac `1.4.315`)
+  - `Claude Code` (`2.1.354`, `configs/claude/settings.template.json`)
+  - `Codex CLI` (`0.179.0`, `configs/codex/config.template.toml`)
+  - `Antigravity` (`AGY 1.6.1`)
+- Cap the cross-host fleet at strictly `13` active Orca bots (`configs/fleet/ORCA_FLEET_MANIFEST.toml`), with `MASTER` (WSL, `claude-opus-5-6` `xhigh`) as single human-facing lead, `MAC MASter` as Mac orchestrator, and `ASTRA-SOTA-ORCHESTRATOR` as Codex orchestrator.
+- Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (zero deprecated `Write()` rules) across every Orca Claude profile on Mac and WSL.
+
+## Consequences
+
+- Zero startup modal friction, zero stale bot references, and uniform secret-edit protection across all Mac and WSL Claude profiles.

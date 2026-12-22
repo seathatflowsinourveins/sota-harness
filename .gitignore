@@ -1,0 +1,14 @@
+.venv/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+__pycache__/
+*.py[cod]
+site/
+.claude/settings.local.json
+.env
+.env.*
+*.age
+age.txt
+.DS_Store
+*.cdx.json
