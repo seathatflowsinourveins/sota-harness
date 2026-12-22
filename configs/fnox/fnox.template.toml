@@ -1,17 +1,17 @@
 # Pure-upstream fnox template (age-encrypted secret injection; zero plaintext secrets).
-# Copy to ~/.config/fnox/fnox.toml and bind real age recipients outside git.
+# Copy to ~/.config/fnox/config.toml and bind real age recipients outside git.
 
 [providers.age]
 type = "age"
 recipients = ["REPLACE_WITH_AGE_PUBLIC_RECIPIENT"]
 
+# Lane-2 banked API keys only (0% consumer OAuth, 127.0.0.1 loopback gateway).
 [profiles.banked_api]
-description = "Lane-2 banked API keys only (0% consumer OAuth, 127.0.0.1 loopback gateway)."
 
 [profiles.banked_api.secrets]
 # Example encrypted key entries — populate out-of-band with `fnox set`.
 # OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
-# `just eval-banked` also needs this one set. The gateway does not check its value.
+# Client key that the banked gateway requires from callers. Use a long random value, not a provider key.
 # OMNIROUTE_MASTER_API_KEY = { provider = "age", value = "age-encrypted-..." }

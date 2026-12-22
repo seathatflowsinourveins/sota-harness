@@ -41,14 +41,35 @@ eval-promptfoo:
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 
-# --validate-only does not write to the config file. The key values are placeholders.
+# Refuses to run an agentgateway binary whose SHA-256 is not the one pinned in UPSTREAM_MANIFEST.toml.
+# Validates temporary copies with placeholder keys, so the tracked configs are never written to.
 gateway-validate:
-    agentgateway --validate-only -f configs/gateway/agentgateway.yaml
-    OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder agentgateway --validate-only -f configs/gateway/agentgateway.banked.yaml
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) platform=darwin_arm64 ;;
+      Linux-x86_64) platform=linux_amd64 ;;
+      *) echo "No agentgateway SHA-256 is pinned for $(uname -sm)" >&2; exit 1 ;;
+    esac
+    bin="$(command -v agentgateway)" || { echo "agentgateway is not installed" >&2; exit 1; }
+    want="$(yq -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
+    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
+    got="${got%% *}"
+    if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$got" != "$want" ]]; then
+      echo "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
+    "$bin" --validate-only -f "$tmp/agentgateway.yaml"
+    OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+      "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
-# Calls a real model with banked keys. Needs the banked gateway running from a runtime copy.
+# Calls a real model through the running banked gateway. Promptfoo gets the client key and no provider key.
+# DOTENV_PATH stops it from loading provider keys back from a local .env file.
 eval-banked:
-    fnox exec --profile banked_api -- env PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u ANTHROPIC_API_KEY_2 -u ANTHROPIC_API_KEY_3 -u ANTHROPIC_API_KEY_4 DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
 # OpenAI review for changes authored by another model family.
 review-codex:

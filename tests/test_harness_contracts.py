@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -125,6 +128,8 @@ BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
+# agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
+GATEWAY_KEY_LINE_RE = re.compile(r'^ +(?:- key|apiKey): "\$[A-Z][A-Z0-9_]*"$')
 EXPECTED_EFFORT_TASKS = {
     "low": "routine hygiene and checks",
     "medium": "straightforward edits and PRs",
@@ -158,16 +163,51 @@ EXPECTED_BASE_GATEWAY = {
 }
 EXPECTED_BANKED_LLM = {
     "gateways": ["banked-api-loopback"],
+    "policies": {
+        "apiKey": {"mode": "strict", "keys": [{"key": "$OMNIROUTE_MASTER_API_KEY"}]},
+        "authorization": {
+            "rules": [
+                {
+                    "allow": 'request.method == "POST" && request.path in '
+                    '["/v1/chat/completions", "/v1/messages", "/v1/responses"]'
+                },
+                {"allow": 'request.method == "GET" && request.path == "/v1/models"'},
+                {"require": 'apiKey.key.unredacted().trim() != ""'},
+            ]
+        },
+    },
     "models": [
         {
-            "name": f"{family}/*",
-            "provider": family,
-            "params": {"apiKey": f"${family.upper()}_API_KEY"},
-            "transformation": {"model": f'llmRequest.model.stripPrefix("{family}/")'},
+            "name": f"{provider}/{model}",
+            "provider": provider,
+            "params": {"apiKey": f"${provider.upper()}_API_KEY"},
+            "transformation": {"model": f'llmRequest.model.stripPrefix("{provider}/")'},
         }
-        for family in ("openai", "anthropic", "gemini")
+        for provider, model in (
+            ("openai", "gpt-6.3-astra"),
+            ("anthropic", "claude-opus-5-6"),
+            ("anthropic", "claude-sonnet-5-6"),
+            ("gemini", "gemini-4-neon"),
+            ("gemini", "gemini-4-carbon"),
+            ("gemini", "gemini-4-hydrogen"),
+        )
     ],
 }
+PROVIDER_KEY_NAMES = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "ANTHROPIC_API_KEY_2",
+    "ANTHROPIC_API_KEY_3",
+    "ANTHROPIC_API_KEY_4",
+)
+EVAL_BANKED_COMMAND = (
+    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- env "
+    + " ".join(f"-u {name}" for name in PROVIDER_KEY_NAMES)
+    + " DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval"
+    + f" --config {BANKED_EVAL} --no-write --no-cache --no-share"
+)
 EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
@@ -307,15 +347,6 @@ def _load_yaml_mapping(rel: str) -> dict[Any, Any]:
     return loaded
 
 
-def _values_for_key(node: object, key: str) -> list[object]:
-    if isinstance(node, dict):
-        found = [v for k, v in node.items() if k == key]
-        return found + [hit for v in node.values() for hit in _values_for_key(v, key)]
-    if isinstance(node, list):
-        return [hit for item in node for hit in _values_for_key(item, key)]
-    return []
-
-
 def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     gw = _load_yaml_mapping(rel)
     assert gw.get("binds") is None, f"Legacy binds[] omits bindAddress in {rel}; use gateways[]"
@@ -330,13 +361,42 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     return {host for host, _ in pairs}, {port for _, port in pairs}
 
 
-def _banked_eval_models() -> list[str]:
-    models: list[str] = []
-    for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
-        match = re.fullmatch(r"openai:chat:(?:openai|anthropic|gemini)/(\S+)", provider["id"])
-        assert match is not None, f"Unexpected banked eval provider: {provider['id']!r}"
-        models.append(match.group(1))
-    return models
+def _banked_gateway_pairs() -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for entry in _load_yaml_mapping(BANKED_GATEWAY)["llm"]["models"]:
+        provider, _, model = entry["name"].partition("/")
+        assert "*" not in entry["name"], f"Wildcard model route: {entry['name']!r}"
+        assert provider == entry["provider"], f"Provider mismatch: {entry['name']!r}"
+        pairs.append((provider, model))
+    return pairs
+
+
+def _banked_eval_pairs() -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for entry in _load_yaml_mapping(BANKED_EVAL)["providers"]:
+        match = re.fullmatch(r"openai:chat:([^/\s]+)/(\S+)", entry["id"])
+        assert match is not None, f"Unexpected banked eval provider: {entry['id']!r}"
+        pairs.append((match.group(1), match.group(2)))
+    return pairs
+
+
+def _run_just_with_stubs(
+    recipe: str, stub_dir: Path, stubs: dict[str, str], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    for name, body in stubs.items():
+        (stub_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (stub_dir / name).chmod(0o755)
+    path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
+    return subprocess.run(
+        [just, recipe],
+        cwd=REPO_ROOT,
+        env={**os.environ, **env, "PATH": path},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 def _validate_claude_settings(cfg: object, label: str) -> None:
@@ -694,22 +754,41 @@ def test_task_matched_effort_routing() -> None:
     assert routing["claude_agents"] == EXPECTED_CLAUDE_AGENT_EFFORT
     assert routing["codex_profiles"] == EXPECTED_CODEX_PROFILES
 
+    fm = manifest["frontier_models"]
+    assert template["model"] == fm["openai_primary"]
+    assert template["agents"]["default_subagent_model"] == fm["openai_primary"]
+    assert template["model_reasoning_effort"] == fm["openai_reasoning_effort"]
+    assert template["service_tier"] == fm["openai_service_tier"] == "default"
+    assert template["features"]["fast_mode"] is False
+    assert fm["openai_fast_mode"] is False
+    assert routing["default"] == fm["openai_reasoning_effort"]
+    claude = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert claude["effortLevel"] == routing["default"]
 
-def test_banked_gateway_and_eval_use_env_references_only() -> None:
+
+def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY}),
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
         assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
+    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
+        for number, line in enumerate(
+            (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines(), 1
+        ):
+            if "$" in line and not GATEWAY_KEY_LINE_RE.fullmatch(line):
+                pytest.fail(f"Only key lines may contain $ in {rel}:{number}", pytrace=False)
     if _load_yaml_mapping(BASE_GATEWAY) != EXPECTED_BASE_GATEWAY:
         pytest.fail(f"Unexpected structure in {BASE_GATEWAY}", pytrace=False)
     banked = _load_yaml_mapping(BANKED_GATEWAY)
-    keys = _values_for_key(banked, "apiKey")
-    assert len(keys) == 3
+    client_auth = banked["llm"]["policies"]["apiKey"]
+    assert client_auth["mode"] == "strict", "Only strict mode rejects requests without a key"
+    keys = [entry["key"] for entry in client_auth["keys"]]
+    keys += [entry["params"]["apiKey"] for entry in banked["llm"]["models"]]
     for key in keys:
         if not isinstance(key, str) or not ENV_REFERENCE_RE.fullmatch(key):
-            pytest.fail(f"apiKey must be a $ENV_VAR reference in {BANKED_GATEWAY}", pytrace=False)
+            pytest.fail(f"Keys must be $ENV_VAR references in {BANKED_GATEWAY}", pytrace=False)
     if banked != {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}:
         pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
@@ -717,13 +796,87 @@ def test_banked_gateway_and_eval_use_env_references_only() -> None:
     assert manifest["layers"]["L5"]["gateway_admin_addrs"] == admin
     assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
 
-    assert _banked_eval_models(), f"{BANKED_EVAL} must name at least one provider"
+    fm = manifest["frontier_models"]
+    approved = {
+        ("openai", fm["openai_primary"]),
+        ("anthropic", fm["anthropic_primary"]),
+        ("anthropic", fm["anthropic_companion"]),
+        ("gemini", fm["google_primary"]),
+        ("gemini", fm["google_long_horizon"]),
+        ("gemini", fm["google_fast"]),
+    }
+    routed = _banked_gateway_pairs()
+    assert len(routed) == len(approved)
+    assert set(routed) == approved
+    evaluated = _banked_eval_pairs()
+    assert evaluated, f"{BANKED_EVAL} must name at least one provider"
+    assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
     for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
-        config = provider["config"]
-        if set(config) != {"apiBaseUrl", "apiKeyEnvar"}:
-            pytest.fail(f"Unexpected provider config keys in {BANKED_EVAL}", pytrace=False)
-        assert config["apiBaseUrl"] == "http://127.0.0.1:20128/v1"
-        assert ENV_REFERENCE_RE.fullmatch(f"${config['apiKeyEnvar']}")
+        if set(provider) != {"id", "config"} or provider["config"] != {
+            "apiBaseUrl": "http://127.0.0.1:20128/v1",
+            "apiKeyEnvar": "OMNIROUTE_MASTER_API_KEY",
+        }:
+            pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
+
+
+def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:
+    marker = tmp_path / "executed"
+    res = _run_just_with_stubs(
+        "gateway-validate", tmp_path, {"agentgateway": f"touch '{marker}'"}, {}
+    )
+    assert res.returncode != 0
+    assert "agentgateway SHA-256 mismatch" in res.stderr
+    assert not marker.exists(), "An unpinned agentgateway binary was executed"
+
+
+def test_gateway_validate_runs_the_pinned_binary_on_temporary_copies(tmp_path: Path) -> None:
+    log = tmp_path / "calls"
+    gateway = (
+        f"printf '%s\\n' \"$*\" >> '{log}'\n"
+        'cmp "$3" "configs/gateway/$(basename "$3")" || exit 1\n'
+        'case "$3" in *banked*) [ "$OMNIROUTE_MASTER_API_KEY" = placeholder ] ;; esac'
+    )
+    digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
+    key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
+    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
+    yq = f"[ \"$*\" = '{query}' ] && echo {digest} || echo null"
+    res = _run_just_with_stubs(
+        "gateway-validate", tmp_path, {"agentgateway": gateway, "yq": yq}, {}
+    )
+    assert res.returncode == 0, res.stderr
+    calls = [line.split(" ") for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [call[:2] for call in calls] == [["--validate-only", "-f"]] * 2
+    copies = [Path(call[2]) for call in calls]
+    assert [copy.name for copy in copies] == [Path(BASE_GATEWAY).name, Path(BANKED_GATEWAY).name]
+    for copy in copies:
+        assert not copy.resolve().is_relative_to(REPO_ROOT.resolve())
+        assert not copy.exists(), "The temporary copy was left behind"
+
+
+def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    recipe = json.loads(dump)["recipes"]["eval-banked"]
+    assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
+    assert recipe["dependencies"] == []
+    received = tmp_path / "received"
+    checked = "|".join((*PROVIDER_KEY_NAMES, "OMNIROUTE_MASTER_API_KEY", "DOTENV_PATH"))
+    res = _run_just_with_stubs(
+        "eval-banked",
+        tmp_path,
+        {
+            "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+            'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
+            "promptfoo": f"env | grep -E '^({checked})=' > '{received}'",
+        },
+        dict.fromkeys(PROVIDER_KEY_NAMES, "placeholder"),
+    )
+    assert res.returncode == 0, res.stderr
+    assert set(received.read_text(encoding="utf-8").splitlines()) == {
+        "OMNIROUTE_MASTER_API_KEY=placeholder",
+        "DOTENV_PATH=/dev/null",
+    }
 
 
 def test_agentgateway_sha256_digests_pinned() -> None:
@@ -884,7 +1037,8 @@ def test_opa_live_policy_allows_repo() -> None:
             codex["model"],
             codex["agents"]["default_subagent_model"],
             *profile_models,
-            *_banked_eval_models(),
+            *(model for _, model in _banked_gateway_pairs()),
+            *(model for _, model in _banked_eval_pairs()),
             fleet["lead"]["model"],
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],

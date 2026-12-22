@@ -1,6 +1,6 @@
 # Promptfoo eval that calls a real model through the loopback banked-key gateway.
-# Start configs/gateway/agentgateway.banked.yaml from a runtime copy first, then run `just eval-banked`.
-# Promptfoo needs the apiKeyEnvar variable to be set; the gateway does not check its value.
+# Start the gateway as described in configs/gateway/agentgateway.banked.yaml, then run `just eval-banked`.
+# Promptfoo receives only the gateway's client key, never a provider key.
 description: "sota-harness Frontier Triad check through the banked gateway"
 
 providers:
