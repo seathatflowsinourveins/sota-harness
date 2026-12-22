@@ -10,6 +10,12 @@ layer: L6
 
 Agents waste context window tokens re-reading entire repositories when structural code graphs and hybrid semantic search are unavailable. Non-OSI context plugins violate strict licensing hygiene.
 
+## Considered Options
+
+- **`codebase-memory-mcp` (`MIT`) + `xerj` (`Apache-2.0`) over local stdio MCP** — Chosen for structural call-graph indexing and hybrid search under clean OSI licenses.
+- **Non-OSI context plugins (`mksglu/context-mode`, `Elastic-2.0`)** — Excluded under strict OSI licensing policy.
+- **Raw full-file reads without indexing** — Rejected due to high token waste and slow cross-file navigation.
+
 ## Decision Outcome
 
 - **Adopted:**

@@ -10,6 +10,12 @@ layer: L9
 
 Custom HTML status dashboards and relaxed documentation builds drift rapidly and create visual maintenance debt.
 
+## Considered Options
+
+- **OpenTelemetry (`1.46.1`) + `mlflow` (`3.18.1`) + `grafana` (loopback `127.0.0.1`) + `zensical --strict` (`0.1.6`)** — Chosen for standards-based telemetry and zero-drift documentation.
+- **Custom HTML/JS status portals (`streamlit`, `dash`, hand-rolled viewers)** — Rejected due to maintenance debt and XSS/exposure surface.
+- **Legacy `mkdocs` / `mkdocs-material`** — Superseded by `zensical`.
+
 ## Decision Outcome
 
 - **Telemetry & Experiment Tracking:** OpenTelemetry Python SDK (`opentelemetry-api`, `opentelemetry-sdk`) + `mlflow` (`>=3.18.1`) + `grafana/grafana` strictly bound to `127.0.0.1`.

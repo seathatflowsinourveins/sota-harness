@@ -10,6 +10,12 @@ layer: L1
 
 Multi-model agentic governance requires current frontier models across three independent provider families plus fast local embeddings, without carrying superseded model aliases or local chat bloat.
 
+## Considered Options
+
+- **Independent three-family Frontier Triad (`claude-opus-5-6` / `claude-sonnet-5-6`, `gpt-6.3-astra`, `gemini-4-neon`/`carbon`/`hydrogen`) + local embeddings only (`embeddinggemma-2:740m`)** — Chosen for top coding quality and unbiased cross-family review.
+- **Single-vendor model routing** — Rejected because it eliminates opposite-family blind review.
+- **Local quantized chat models on workstation GPU** — Rejected because they lag frontier quality while consuming disk and memory needed for embeddings.
+
 ## Decision Outcome
 
 Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTREAM_MANIFEST.toml`):

@@ -10,6 +10,12 @@ layer: L2
 
 Interactive agent CLIs auto-update independently of lockfile cooldowns, and fragmented bot rosters create routing confusion and stale profile drift.
 
+## Considered Options
+
+- **Upstream-stable per-machine interactive harnesses (`orca`, `claude`, `codex`, `agy`) + `13`-bot consolidated fleet + clean `Read`/`Edit` denies** — Chosen to stop profile drift and modal friction while keeping live auto-updates decoupled from lockfile cooldowns.
+- **Lockfile-freezing interactive CLIs on a 7-day lag** — Rejected because desktop/CLI harnesses update independently and create false-red drift.
+- **Nested Seatbelt sandbox wrappers over SSH workflows** — Rejected because they broke legitimate remote SSH and GitHub CLI operations.
+
 ## Decision Outcome
 
 - Classify interactive harnesses as **upstream-stable per machine** (distinct from 7-day-cooled lockfiles):

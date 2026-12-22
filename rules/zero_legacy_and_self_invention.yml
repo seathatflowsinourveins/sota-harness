@@ -4,10 +4,8 @@ severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
 rule:
   any:
-    - { kind: import_statement, regex: '\b(?:litellm|langchain|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|streamlit|dash|ccxt)\b' }
-    - { kind: import_from_statement, regex: '^from\s+(?:litellm|langchain|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|streamlit|dash|ccxt)\b' }
-ignores:
-  - tests/**
+    - { kind: import_statement, regex: '\b(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
+    - { kind: import_from_statement, regex: '^from\s+(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
 ---
 id: ban-wildcard-bind
 language: yaml

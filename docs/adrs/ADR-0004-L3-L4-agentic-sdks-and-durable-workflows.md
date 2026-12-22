@@ -10,6 +10,12 @@ layer: L3-L4
 
 Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, supply-chain risk, or non-OSI licensing constraints compared to typed Python SDKs and Postgres/SQLite-backed durable execution.
 
+## Considered Options
+
+- **`pydantic-ai-slim` (`MIT`) + `dbos-transact-py` (`MIT`)** — Chosen for typed structured calls, lightweight durable steps, and clean OSI licensing.
+- **Heavier multi-agent frameworks (`langchain`, `langgraph`, `crewai`, `autogen`, `semantic-kernel`)** — Rejected due to abstraction bloat, churn, or supply-chain history.
+- **Non-OSI durable engines (`restatedev/restate`, `BUSL-1.1`)** — Rejected under strict OSI license hygiene; `temporalio/temporal` (`MIT`) remains tracked as a future candidate.
+
 ## Decision Outcome
 
 - **Adopted (`agents` group):**

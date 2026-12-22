@@ -24,8 +24,8 @@ local_chat_models_permitted = false
 [layers.L0]
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
-winners = ["mise", "uv", "fnox", "age", "prek", "just"]
-pins = { mise = "2026.12.14", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0" }
+winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
+pins = { mise = "2026.12.4", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
 [layers.L1]
@@ -46,6 +46,7 @@ fleet_active_bots = 13
 name = "Agentic SDKs & Durable Workflows"
 adr = "ADR-0004"
 winners = ["pydantic/pydantic-ai", "dbos-inc/dbos-transact-py"]
+pins = { pydantic_ai_slim = "2.81.0", dbos = "3.7.0" }
 candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "aaif-goose/goose", "OpenHands/OpenHands", "openai/symphony"]
 rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "restatedev/restate"]
 
@@ -53,7 +54,9 @@ rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "r
 name = "Protocols, MCP & Loopback Gateways"
 adr = "ADR-0005"
 winners = ["modelcontextprotocol/python-sdk", "modelcontextprotocol/typescript-sdk", "agentgateway/agentgateway"]
+pins = { mcp = "2.3.0" }
 gateway_bind = "127.0.0.1:20128"
+gateway_admin_addrs = ["127.0.0.1:15000", "127.0.0.1:15020", "127.0.0.1:15021"]
 oauth_on_gateway_permitted = false
 rejected = ["litellm", "tensorzero", "Portkey-AI/gateway", "CLIProxyAPI"]
 
@@ -70,6 +73,7 @@ name = "Policy, Formal Verification & Supply Chain"
 adr = "ADR-0007"
 winners = ["open-policy-agent/opa", "informalsystems/quint", "ast-grep/ast-grep", "astral-sh/ruff", "astral-sh/ty", "gitleaks/gitleaks", "zizmorcore/zizmor", "rhysd/actionlint", "google/osv-scanner", "aquasecurity/trivy", "anchore/syft"]
 pins = { opa = "1.23.3", quint = "0.35.0", ast_grep = "0.51.4", ruff = "0.17.7", ty = "1.4.0", gitleaks = "8.30.1", zizmor = "1.33.1", actionlint = "1.7.12", osv_scanner = "2.7.1", trivy = "0.77.0", syft = "1.57.2" }
+quint_ci_scope = "pinned_for_L11_domain_specs_not_run_in_L0_L10_ci"
 candidates_not_adopted = ["cedar-policy/cedar", "github/gh-aw", "sigstore/cosign", "anchore/grype"]
 security_holds = ["github/gh-aw"]
 rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
@@ -78,14 +82,14 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.297", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.170.32" }
+pins = { inspect_ai = "0.3.297", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.173.3" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]
 name = "Observability & Strict Docs"
 adr = "ADR-0009"
 winners = ["opentelemetry-python", "mlflow/mlflow", "grafana/grafana", "zensical/zensical"]
-pins = { zensical = "0.1.6", mlflow = "3.18.1" }
+pins = { opentelemetry_api = "1.46.1", opentelemetry_sdk = "1.46.1", mlflow = "3.18.1", zensical = "0.1.6" }
 rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards"]
 
 [layers.L10_L11]

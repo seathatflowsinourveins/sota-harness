@@ -13,26 +13,37 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-LEGACY_PATTERN = re.compile(
-    r"(?i)\b(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
-    r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?6[._-]2|"
-    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack)\b"
-)
+ALLOWED_ACTIVE_MODELS = {
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "gpt-6.3-astra",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "embeddinggemma-2:740m",
+}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
+REQUIRED_MADR_SECTIONS = (
+    "## Context and Problem Statement",
+    "## Considered Options",
+    "## Decision Outcome",
+    "## Consequences",
+)
+
+
+def _git_tracked_files() -> list[str]:
+    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT).decode()
+    return [p for p in out.split("\0") if p]
+
+
+def _split_host_port(addr: str) -> tuple[str, int]:
+    host, port_s = addr.rsplit(":", 1)
+    return host, int(port_s)
 
 
 def test_zero_non_test_python_files() -> None:
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT).decode()
-    all_files = [p for p in tracked.split("\0") if p] if tracked else []
-    if not all_files:
-        all_files = [
-            str(p.relative_to(REPO_ROOT))
-            for p in REPO_ROOT.rglob("*.py")
-            if ".venv" not in p.parts and ".git" not in p.parts
-        ]
-    non_test = [p for p in all_files if p.endswith(".py") and not p.startswith("tests/")]
+    non_test = [p for p in _git_tracked_files() if p.endswith(".py") and not p.startswith("tests/")]
     assert non_test == [], f"Unexpected non-test Python files: {non_test}"
 
 
@@ -44,6 +55,11 @@ def test_bounded_ten_madr_adrs() -> None:
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
         assert text.startswith("---\n"), f"Missing YAML frontmatter in {adr.name}"
+        assert "\nstatus: accepted\n" in text, f"Missing accepted status in {adr.name}"
+        assert "\ndate: " in text, f"Missing date frontmatter in {adr.name}"
+        assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
+        for section in REQUIRED_MADR_SECTIONS:
+            assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
         assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
 
 
@@ -56,7 +72,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     claude = json.loads(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
-    assert claude["model"] == "claude-opus-5-6"
+    assert claude["model"] in ALLOWED_ACTIVE_MODELS
+    assert claude["advisorModel"] in ALLOWED_ACTIVE_MODELS
     assert claude["fastMode"] is False
     assert "sandbox" not in claude
     deny = claude["permissions"]["deny"]
@@ -66,7 +83,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
     )
-    assert codex["model"] == "gpt-6.3-astra"
+    assert codex["model"] in ALLOWED_ACTIVE_MODELS
+    assert codex["agents"]["default_subagent_model"] in ALLOWED_ACTIVE_MODELS
     assert codex["model_reasoning_effort"] == "high"
     assert codex["service_tier"] == "default"
     assert codex["features"]["fast_mode"] is False
@@ -79,13 +97,30 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     )
     assert fleet["active_bot_cap"] == 13
     assert fleet["mac_broker_ports"] == 0
+    assert fleet["lead"]["model"] in ALLOWED_ACTIVE_MODELS
+    assert fleet["local_embeddings"]["model"] in ALLOWED_ACTIVE_MODELS
+    for pool_name in ("mac", "wsl"):
+        for model in fleet["pools"][pool_name]["primary_models"]:
+            assert model in ALLOWED_ACTIVE_MODELS
 
     gw = yaml.safe_load(
         (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
     )
+    cfg = gw["config"]
+    assert cfg["enableIpv6"] is False
+    for key in ("adminAddr", "statsAddr", "readinessAddr"):
+        host, port = _split_host_port(cfg[key])
+        assert host in ALLOWED_HOSTS
+        assert port not in FORBIDDEN_PORTS
     for bind in gw["binds"]:
-        assert bind["address"] in ALLOWED_HOSTS
+        assert "address" not in bind, "binds[].address is invalid in agentgateway v1.8.1 schema"
         assert int(bind["port"]) not in FORBIDDEN_PORTS
+        for listener in bind["listeners"]:
+            for route in listener["routes"]:
+                for backend in route.get("backends", []):
+                    bhost, bport = _split_host_port(backend["host"])
+                    assert bhost in ALLOWED_HOSTS
+                    assert bport not in FORBIDDEN_PORTS
 
     pf = yaml.safe_load(
         (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8")
@@ -93,94 +128,138 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert pf["tests"]
 
 
-def test_zero_legacy_references_in_active_surface() -> None:
-    targets = [
-        REPO_ROOT / "README.md",
-        REPO_ROOT / "AGENTS.md",
-        REPO_ROOT / "CLAUDE.md",
-        REPO_ROOT / "REVIEW.md",
-        REPO_ROOT / "HANDOFF_BOOTSTRAP.md",
-        REPO_ROOT / "UPSTREAM_MANIFEST.toml",
-        REPO_ROOT / "mise.toml",
-        REPO_ROOT / "pyproject.toml",
-        REPO_ROOT / "zensical.toml",
-        *sorted((REPO_ROOT / "docs").rglob("*.md")),
-        *sorted((REPO_ROOT / "configs").rglob("*")),
-    ]
-    hits: list[str] = []
-    for path in targets:
-        if not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8")
-        for match in LEGACY_PATTERN.finditer(text):
-            hits.append(f"{path.relative_to(REPO_ROOT)}:{match.group(0)}")
-    assert hits == [], f"Legacy references found in active surface: {hits}"
-
-
-def test_zero_personal_home_literals() -> None:
+def test_zero_personal_home_literals_tracked_only() -> None:
     bad_home = "/Us" + "ers/"
-    skip_dirs = {".git", ".venv", "site", ".pytest_cache", ".ruff_cache", ".hypothesis"}
     hits: list[str] = []
-    for path in REPO_ROOT.rglob("*"):
-        if not path.is_file() or any(part in skip_dirs for part in path.parts):
+    for rel in _git_tracked_files():
+        if rel == "tests/test_harness_contracts.py":
             continue
-        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py"}:
-            if path.name == "test_harness_contracts.py":
-                continue
-            if bad_home in path.read_text(encoding="utf-8"):
-                hits.append(str(path.relative_to(REPO_ROOT)))
+        path = REPO_ROOT / rel
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py"} and (
+            bad_home in path.read_text(encoding="utf-8")
+        ):
+            hits.append(rel)
     assert hits == [], f"Personal home path literal found: {hits}"
+
+
+def test_zero_legacy_prose_in_tracked_surface() -> None:
+    legacy_re = re.compile(
+        r"(?i)\b(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
+        r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
+        r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
+        r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack)\b"
+    )
+    hits: list[str] = []
+    for rel in _git_tracked_files():
+        if rel.startswith(("tests/", "policy/", "rules/")) or rel == "uv.lock":
+            continue
+        path = REPO_ROOT / rel
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json"}:
+            text = path.read_text(encoding="utf-8")
+            for match in legacy_re.finditer(text):
+                hits.append(f"{rel}:{match.group(0)}")
+    assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def test_manifest_matches_locked_uv_versions() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {pkg["name"]: pkg["version"] for pkg in lock["package"]}
+    expected_map = {
+        "pydantic-ai-slim": manifest["layers"]["L3_L4"]["pins"]["pydantic_ai_slim"],
+        "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
+        "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
+        "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
+        "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
+        "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
+        "opentelemetry-api": manifest["layers"]["L9"]["pins"]["opentelemetry_api"],
+        "opentelemetry-sdk": manifest["layers"]["L9"]["pins"]["opentelemetry_sdk"],
+        "mlflow": manifest["layers"]["L9"]["pins"]["mlflow"],
+        "zensical": manifest["layers"]["L9"]["pins"]["zensical"],
+        "ruff": manifest["layers"]["L7"]["pins"]["ruff"],
+        "ty": manifest["layers"]["L7"]["pins"]["ty"],
+    }
+    mismatches = {
+        pkg: (want, locked.get(pkg))
+        for pkg, want in expected_map.items()
+        if locked.get(pkg) != want
+    }
+    assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
 
 
 def test_opa_live_policy_allows_repo() -> None:
     opa = shutil.which("opa")
-    if opa is None:
-        return
+    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
+    tracked = _git_tracked_files()
+    non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    deps = sorted(
-        {
-            re.split(r"[<>=!~ ]", item, maxsplit=1)[0]
-            for grp in pyproj.get("dependency-groups", {}).values()
-            for item in grp
-            if isinstance(item, str)
-        }
+    raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
+    for grp in pyproj.get("dependency-groups", {}).values():
+        raw_deps.extend(i for i in grp if isinstance(i, str))
+    deps = sorted({re.split(r"[<>=!~ ]", item, maxsplit=1)[0] for item in raw_deps})
+
+    gw = yaml.safe_load(
+        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
     )
+    hosts: set[str] = set()
+    ports: set[int] = set()
+    for key in ("adminAddr", "statsAddr", "readinessAddr"):
+        host, port = _split_host_port(gw["config"][key])
+        hosts.add(host)
+        ports.add(port)
+    for bind in gw["binds"]:
+        ports.add(int(bind["port"]))
+        for listener in bind["listeners"]:
+            for route in listener["routes"]:
+                for backend in route.get("backends", []):
+                    bhost, bport = _split_host_port(backend["host"])
+                    hosts.add(bhost)
+                    ports.add(bport)
+
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]
-    models = [
-        v
-        for v in fm.values()
-        if isinstance(v, str) and not v.startswith("http") and v not in {"high", "default"}
-    ]
+    claude = json.loads(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
+    codex = tomllib.loads(
+        (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
+    )
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    models = sorted(
+        {
+            fm["anthropic_primary"],
+            fm["anthropic_companion"],
+            fm["openai_primary"],
+            fm["google_primary"],
+            fm["google_long_horizon"],
+            fm["google_fast"],
+            fm["local_embedding_only"],
+            claude["model"],
+            claude["advisorModel"],
+            *claude["fallbackModel"],
+            *claude["availableModels"],
+            *claude["env"].values(),
+            codex["model"],
+            codex["agents"]["default_subagent_model"],
+            fleet["lead"]["model"],
+            *fleet["pools"]["mac"]["primary_models"],
+            *fleet["pools"]["wsl"]["primary_models"],
+            fleet["local_embeddings"]["model"],
+        }
+    )
+
     payload = {
-        "non_test_py_files": [],
+        "non_test_py_files": non_test_py,
         "dependencies": deps,
-        "bind_hosts": ["127.0.0.1"],
-        "bound_ports": [11434, 20128],
+        "bind_hosts": sorted(hosts),
+        "bound_ports": sorted(ports),
         "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
         "active_models": models,
     }
     res = subprocess.run(
-        [
-            opa,
-            "eval",
-            "--fail-defined",
-            "--format",
-            "raw",
-            "-d",
-            str(REPO_ROOT / "policy" / "sota_harness.rego"),
-            "-I",
-            "data.sota.harness.deny",
-        ],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert res.returncode == 1 or res.stdout.strip() == "[]", (
-        f"OPA denied live repo: stdout={res.stdout} stderr={res.stderr}"
-    )
-    allow_res = subprocess.run(
         [
             opa,
             "eval",
@@ -196,4 +275,4 @@ def test_opa_live_policy_allows_repo() -> None:
         capture_output=True,
         check=True,
     )
-    assert allow_res.stdout.strip() == "true", f"OPA allow was {allow_res.stdout!r}"
+    assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"

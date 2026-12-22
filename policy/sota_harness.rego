@@ -20,15 +20,91 @@ banned_packages := {
 	"ccxt",
 }
 
+allowed_active_models := {
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
+	"gpt-6.3-astra",
+	"gemini-4-neon",
+	"gemini-4-carbon",
+	"gemini-4-hydrogen",
+	"embeddinggemma-2:740m",
+}
+
 forbidden_ports := {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 
 allowed_hosts := {"127.0.0.1", "::1"}
 
 default allow := false
 
+normalize_pkg(name) := regex.replace(lower(name), `[-_.]+`, "-")
+
 allow if {
-	count(deny) == 0
+	is_array(input.non_test_py_files)
+	is_array(input.dependencies)
+	count(input.dependencies) > 0
+	is_array(input.bind_hosts)
+	count(input.bind_hosts) > 0
+	is_array(input.bound_ports)
+	count(input.bound_ports) > 0
+	is_array(input.active_models)
+	count(input.active_models) > 0
+	is_number(input.adr_count)
 	input.adr_count == 10
+	count(deny) == 0
+}
+
+deny contains msg if {
+	not is_array(object.get(input, "non_test_py_files", null))
+	msg := "missing required array field: non_test_py_files"
+}
+
+deny contains msg if {
+	not is_array(object.get(input, "dependencies", null))
+	msg := "missing required array field: dependencies"
+}
+
+deny contains msg if {
+	is_array(input.dependencies)
+	count(input.dependencies) == 0
+	msg := "dependencies array must be non-empty"
+}
+
+deny contains msg if {
+	not is_array(object.get(input, "bind_hosts", null))
+	msg := "missing required array field: bind_hosts"
+}
+
+deny contains msg if {
+	is_array(input.bind_hosts)
+	count(input.bind_hosts) == 0
+	msg := "bind_hosts array must be non-empty"
+}
+
+deny contains msg if {
+	not is_array(object.get(input, "bound_ports", null))
+	msg := "missing required array field: bound_ports"
+}
+
+deny contains msg if {
+	is_array(input.bound_ports)
+	count(input.bound_ports) == 0
+	msg := "bound_ports array must be non-empty"
+}
+
+deny contains msg if {
+	not is_array(object.get(input, "active_models", null))
+	msg := "missing required array field: active_models"
+}
+
+deny contains msg if {
+	is_array(input.active_models)
+	count(input.active_models) == 0
+	msg := "active_models array must be non-empty"
+}
+
+deny contains msg if {
+	not is_number(object.get(input, "adr_count", null))
+	msg := "missing required numeric field: adr_count"
 }
 
 deny contains msg if {
@@ -38,7 +114,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some dep in input.dependencies
-	lower(dep) in banned_packages
+	normalize_pkg(dep) in banned_packages
 	msg := sprintf("banned package in dependencies: %s", [dep])
 }
 
@@ -55,12 +131,13 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	is_number(input.adr_count)
 	input.adr_count != 10
 	msg := sprintf("bounded ADR count must equal 10, got %d", [input.adr_count])
 }
 
 deny contains msg if {
 	some model in input.active_models
-	regex.match(`(?i)(opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|gemini[-_ ]?(2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(5|6[._-]2))`, model)
-	msg := sprintf("legacy model forbidden in active config: %s", [model])
+	not (lower(model) in allowed_active_models)
+	msg := sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 }

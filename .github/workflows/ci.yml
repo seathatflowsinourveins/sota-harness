@@ -47,17 +47,27 @@ jobs:
       - name: Sync locked dev environment
         run: uv sync --locked --group dev --no-progress
 
+      - name: Set up pinned upstream CLIs via mise
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          version: "2026.12.4"
+          install_args: "just ast-grep actionlint osv-scanner syft gitleaks yq"
+
+      - name: Install SHA-256 verified OPA v1.23.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /usr/local/bin/opa \
+            https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static
+          echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  /usr/local/bin/opa" | sha256sum -c -
+          chmod +x /usr/local/bin/opa
+          opa version
+
       - name: Lint, format, and type check (ruff, ty)
         run: |
           uv run --no-sync ruff format --check tests
           uv run --no-sync ruff check tests
           uv run --no-sync ty check tests
-
-      - name: Set up pinned upstream CLIs via mise
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          version: "2026.12.4"
-          install_args: "just ast-grep actionlint osv-scanner syft gitleaks"
 
       - name: Structural AST guard & workflow lint
         run: |
@@ -74,45 +84,34 @@ jobs:
       - name: Run parallel contract test suite (pytest-xdist)
         run: uv run --no-sync pytest -n auto --dist worksteal -q
 
-      - name: OPA Rego v1 policy tests & live repo evaluation (SHA-256 pinned v1.23.3)
+      - name: OPA Rego v1 policy tests & live repo evaluation (pure yq/jq/opa, zero Python)
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/opa \
-            https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static
-          echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  /tmp/opa" | sha256sum -c -
-          chmod +x /tmp/opa
-          /tmp/opa test --fail-on-empty policy -v
-          uv run --no-sync python - <<'PY' > /tmp/opa-input.json
-          import json, pathlib, re, subprocess, tomllib
-          from packaging.requirements import Requirement
-          root = pathlib.Path(".")
-          tracked = [p for p in subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0") if p]
-          non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
-          pyproj = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-          raw = list(pyproj.get("project", {}).get("dependencies", []))
-          for grp in pyproj.get("dependency-groups", {}).values():
-              raw.extend(i for i in grp if isinstance(i, str))
-          deps = sorted({Requirement(s).name for s in raw})
-          adrs = sorted(p.name for p in (root / "docs" / "adrs").glob("ADR-*.md"))
-          manifest = tomllib.loads((root / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-          fm = manifest["frontier_models"]
-          models = [v for v in fm.values() if isinstance(v, str) and not v.startswith("http") and v not in {"high", "default"}]
-          gw = (root / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
-          hosts = sorted(set(re.findall(r'address:\s*"([^"]+)"', gw)))
-          ports = sorted({int(p) for p in re.findall(r'port:\s*(\d+)', gw)})
-          print(json.dumps({
-              "non_test_py_files": non_test_py,
-              "dependencies": deps,
-              "bind_hosts": hosts,
-              "bound_ports": ports,
-              "adr_count": len(adrs),
-              "active_models": models,
-          }))
-          PY
-          ALLOW="$(/tmp/opa eval --format raw -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.allow')"
+          opa test --fail-on-empty policy -v
+          NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
+          DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("[<>=!~\\s].*$"; "")) | unique')"
+          GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml)"
+          HOSTS="$(jq -c '[(.config.adminAddr | split(":")[0]), (.config.statsAddr | split(":")[0]), (.config.readinessAddr | split(":")[0]), (.binds[].listeners[].routes[].backends[]?.host | split(":")[0])] | unique' <<<"$GW_JSON")"
+          PORTS="$(jq -c '[(.config.adminAddr | split(":")[1] | tonumber), (.config.statsAddr | split(":")[1] | tonumber), (.config.readinessAddr | split(":")[1] | tonumber), (.binds[].port), (.binds[].listeners[].routes[].backends[]?.host | split(":")[1] | tonumber)] | unique' <<<"$GW_JSON")"
+          ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
+          MODELS="$(jq -sc 'add | unique' \
+            <(yq -o=json UPSTREAM_MANIFEST.toml | jq -c '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only]') \
+            <(jq -c '[.model, .advisorModel, (.fallbackModel // [])[], (.availableModels // [])[], .env.CLAUDE_CODE_SUBAGENT_MODEL, .env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL, .env.ANTHROPIC_DEFAULT_HAIKU_MODEL]' configs/claude/settings.template.json) \
+            <(yq -o=json configs/codex/config.template.toml | jq -c '[.model, .agents.default_subagent_model]') \
+            <(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml | jq -c '[.lead.model, (.pools.mac.primary_models // [])[], (.pools.wsl.primary_models // [])[], .local_embeddings.model]'))"
+          jq -n \
+            --argjson non_test_py_files "$NON_TEST_PY" \
+            --argjson dependencies "$DEPS" \
+            --argjson bind_hosts "$HOSTS" \
+            --argjson bound_ports "$PORTS" \
+            --argjson adr_count "$ADR_COUNT" \
+            --argjson active_models "$MODELS" \
+            '{non_test_py_files: $non_test_py_files, dependencies: $dependencies, bind_hosts: $bind_hosts, bound_ports: $bound_ports, adr_count: $adr_count, active_models: $active_models}' \
+            > /tmp/opa-input.json
+          ALLOW="$(opa eval --format raw -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.allow')"
           if [ "$ALLOW" != "true" ]; then
-            /tmp/opa eval -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.deny' >&2
+            opa eval -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.deny' >&2
             exit 1
           fi
 
@@ -122,6 +121,14 @@ jobs:
           set -euo pipefail
           osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
           syft dir:. --exclude './.venv/**' -o "cyclonedx-json=${RUNNER_TEMP}/sota-harness-sbom.cdx.json"
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sota-harness-sbom-cdx
+          path: ${{ runner.temp }}/sota-harness-sbom.cdx.json
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Scan git history and working tree with Gitleaks
         shell: bash
@@ -181,6 +188,12 @@ jobs:
 
       - name: Sync locked dev environment (darwin/arm64)
         run: uv sync --locked --group dev --no-progress
+
+      - name: Set up pinned OPA via mise (macos-arm64)
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          version: "2026.12.4"
+          install_args: "opa"
 
       - name: Lint, type check, docs & parallel pytest on macOS ARM64
         run: |

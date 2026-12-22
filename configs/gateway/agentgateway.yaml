@@ -1,8 +1,15 @@
-# Loopback-only API-key agentgateway template (0% consumer OAuth permitted).
-# Binds strictly to 127.0.0.1:20128.
+# Loopback-only API-key agentgateway v1.8.1 template (0% consumer OAuth permitted).
+# Explicit 127.0.0.1 binds close wildcard defaults on statsAddr and readinessAddr.
+# Note: binds[].port has no host field in agentgateway v1.8.1; enforce loopback
+# socket isolation at the OS/container firewall layer when running in production.
+config:
+  enableIpv6: false
+  adminAddr: "127.0.0.1:15000"
+  statsAddr: "127.0.0.1:15020"
+  readinessAddr: "127.0.0.1:15021"
+
 binds:
-  - address: "127.0.0.1"
-    port: 20128
+  - port: 20128
     listeners:
       - name: banked-api-loopback
         protocol: HTTP
