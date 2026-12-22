@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import tomllib
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -21,7 +22,10 @@ from urllib.parse import urlparse
 import pytest
 import yaml
 import yaml.resolver
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -670,6 +674,21 @@ def test_governance_docs_enforce_evidence_and_script_ban() -> None:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         text = text.replace("`", "").replace("rimary-source", "rimary source").lower()
         for phrase in (*script_ban, *evidence):
+            assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
+
+
+def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    rule = (
+        "install, integrate, and reference verified OSI SOTA upstream frameworks directly "
+        f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
+    )
+    exceptions = ("license_exceptions", "CC0-1.0", "xerj prebuilt binary")
+    for rel in ("AGENTS.md", "REVIEW.md", "HANDOFF_BOOTSTRAP.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
+        for phrase in (rule, *exceptions):
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
 
 
@@ -1967,6 +1986,133 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
             assert algorithm == "sha256" and SHA256_HEX_RE.fullmatch(digest), (
                 f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
             )
+
+
+def test_ci_mise_version_matches_manifest_pin() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    pin = manifest["layers"]["L0"]["pins"]["mise"]
+    versions = {
+        job_name: [
+            step["with"]["version"]
+            for step in job["steps"]
+            if step.get("uses", "").startswith("jdx/mise-action@")
+        ]
+        for job_name, job in _load_yaml_mapping(".github/workflows/ci.yml")["jobs"].items()
+    }
+    assert len(versions) == 2, f"Expected the Linux and macOS jobs, got {sorted(versions)}"
+    for job_name, found in versions.items():
+        assert found == [pin], f"mise pin drift in {job_name}: {found} != [{pin!r}]"
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
+    assert f"https://github.com/jdx/mise/releases/tag/v{pin}" in adr
+
+
+def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
+    """Evaluate the live policy package on a compliant input with the given fields replaced."""
+    opa = shutil.which("opa")
+    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
+    payload = {
+        "non_test_script_files": [],
+        "dependencies": ["pytest"],
+        "bind_hosts": ["127.0.0.1"],
+        "bound_ports": [20128],
+        "adr_count": 10,
+        "active_models": ["claude-opus-5-6"],
+        **fields,
+    }
+    policy = str(REPO_ROOT / "policy" / "sota_harness.rego")
+    res = subprocess.run(
+        [opa, "eval", "--format", "raw", "-d", policy, "-I", "data.sota.harness"],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(res.stdout)
+
+
+def _banned_names() -> list[str]:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    return manifest["banned_packages"]["names"]
+
+
+def _requirement_lines() -> st.SearchStrategy[str]:
+    """Respelled banned names, near misses such as `x-dash` and `talib`, and arbitrary names."""
+    banned = "|".join(_banned_names()).replace("-", "[-_.]{0,3}")
+    respelled = re.compile(rf"(?:x[-_.]?)?(?:{banned})(?:[-_.]x)?", re.IGNORECASE | re.ASCII)
+    arbitrary = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,9}[A-Za-z0-9])?"
+    tails = (
+        "",
+        " ",
+        "[openai]",
+        "[a,b]>=1,<2",
+        "(>=1)",
+        " == 1.0",
+        "~=1.2",
+        "!=1.3",
+        "; python_version >= '3.13'",
+        "@https://example.org/x-1.0-py3-none-any.whl",
+    )
+    names = st.from_regex(respelled, fullmatch=True) | st.from_regex(arbitrary, fullmatch=True)
+    return st.builds("{}{}".format, names, st.sampled_from(tails))
+
+
+@settings(max_examples=25, deadline=None, database=None, derandomize=True)
+@given(deps=st.lists(st.deferred(_requirement_lines), min_size=1, max_size=8))
+@example(deps=["LangChain_.Core[openai]>=1", "TA_Lib"])
+@example(deps=["langchain-community", "talib", "dash-x"])
+def test_opa_bans_exactly_the_manifest_packages_however_spelled(deps: list[str]) -> None:
+    names = set(_banned_names())
+    # PyPA's own parser and normalizer decide what each requirement line refers to.
+    banned = {dep for dep in deps if canonicalize_name(Requirement(dep).name) in names}
+    verdict = _opa_verdict(dependencies=deps)
+    assert set(verdict["banned_packages"]) == names
+    assert set(verdict["deny"]) == {f"banned package in dependencies: {dep}" for dep in banned}
+    assert verdict["allow"] is (not banned)
+
+
+def _forbidden_ports() -> list[int]:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    return manifest["layers"]["L10_L11"]["forbidden_ports"]
+
+
+LOOPBACK_V4, LOOPBACK_V6 = IPv4Address("127.0.0.1"), IPv6Address("::1")
+WILDCARD_V4, WILDCARD_V6 = IPv4Address(0), IPv6Address(0)
+
+
+@settings(max_examples=25, deadline=None, database=None, derandomize=True)
+@given(
+    binds=st.lists(
+        st.tuples(
+            st.sampled_from([LOOPBACK_V4, LOOPBACK_V6, WILDCARD_V4, WILDCARD_V6])
+            | st.ip_addresses(network="127.0.0.0/8")
+            | st.ip_addresses(),
+            st.deferred(lambda: st.sampled_from(_forbidden_ports())) | st.integers(1, 65535),
+        ),
+        min_size=1,
+        max_size=4,
+    )
+)
+@example(binds=[(LOOPBACK_V4, 20128), (LOOPBACK_V6, 15020)])
+@example(binds=[(WILDCARD_V4, 20128), (WILDCARD_V6, 15020)])
+@example(binds=[(LOOPBACK_V4, port) for port in sorted(FORBIDDEN_PORTS)])
+def test_opa_allows_only_loopback_binds_on_permitted_ports(
+    binds: list[tuple[IPv4Address | IPv6Address, int]],
+) -> None:
+    forbidden = set(_forbidden_ports())
+    # Addresses go through the same parser as the tracked gateway configs.
+    pairs = [_split_host_port(f"[{ip}]:{p}" if ip.version == 6 else f"{ip}:{p}") for ip, p in binds]
+    assert pairs == [(str(ip), port) for ip, port in binds]
+    hosts, ports = [host for host, _ in pairs], [port for _, port in pairs]
+    verdict = _opa_verdict(bind_hosts=hosts, bound_ports=ports)
+    assert set(verdict["allowed_hosts"]) == ALLOWED_HOSTS
+    assert set(verdict["forbidden_ports"]) == forbidden == FORBIDDEN_PORTS
+    assert set(verdict["deny"]) == {
+        *(f"non-loopback bind host forbidden: {host}" for host in set(hosts) - ALLOWED_HOSTS),
+        *(f"forbidden broker/CDP port bound: {port}" for port in forbidden.intersection(ports)),
+    }
+    assert verdict["allow"] is all(
+        ip in (LOOPBACK_V4, LOOPBACK_V6) and port not in forbidden for ip, port in binds
+    )
 
 
 def test_opa_live_policy_allows_repo() -> None:

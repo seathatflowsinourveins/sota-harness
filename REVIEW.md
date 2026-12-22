@@ -10,6 +10,7 @@ Every pull request merging into `main` must pass:
    - Exit criterion: `P0 = 0 AND P1 = 0`.
 3. **Hard 2-Round Fix Circuit Breaker:** If a PR fails review or CI twice on the same blocker, record the blocker honestly and escalate rather than looping.
 4. **Adversarial Focus Checklist:**
+   - Install, integrate, and reference verified OSI SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`, `air_gapped_personal`). The only license exceptions are the two named below.
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
    - Zero legacy model slugs, retired bot names, or non-OSI dependencies introduced, apart from the two bounded personal-workspace `license_exceptions` recorded in `UPSTREAM_MANIFEST.toml` (`just` `CC0-1.0`, `xerj` prebuilt binary).
    - Zero secret, token, email, or host-specific home-path literals.
