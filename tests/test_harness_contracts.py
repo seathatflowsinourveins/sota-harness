@@ -137,12 +137,24 @@ HIDDEN_MARKDOWN_RE = re.compile(
     r"|<!--.*?(?:-->|\Z)",
     re.DOTALL | re.MULTILINE,
 )
-# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional numeric port. It
-# must then end at a path, query, fragment, delimiter, or sentence punctuation before a delimiter.
+# Readers never see a link reference definition, so all are dropped and citations must be inline.
+# One may sit in a list item or quote, and may wrap its destination or title onto the next line.
+# Text after the destination that is not a single title makes the line visible prose instead.
+LINK_TITLE = r"(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))"
+WRAPPED_LINE = r"[ \t]*\n[ \t]*(?:>[ \t]*)*"
+REFERENCE_DEFINITION_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+>]|[0-9]{1,9}[.)])[ \t]*)*\[[^\]]+\]:"
+    rf"(?:{WRAPPED_LINE}|[ \t]*)(?:<[^<>\n]*>|[^\s<]\S*)"
+    rf"(?:(?:{WRAPPED_LINE}|[ \t]+){LINK_TITLE})?[ \t]*$",
+    re.MULTILINE,
+)
+# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. It
+# must then end at a path, query, fragment, whitespace, EOF, or closing delimiter with no userinfo.
 EVIDENCE_CITATION_RE = re.compile(
     r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\d+)?"
-    r"(?=[/?#]|[.,;:!]*(?:[\s()<>\[\]\"'`|*]|\Z))"
+    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::[0-9]{1,5})?"
+    r"(?=[/?#]|[.,;:!]*(?:\s|\Z|[)\]>\"'`|*](?![^\s/?#]*@)))",
+    re.ASCII,
 )
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
@@ -177,7 +189,8 @@ def _extract_evidence_section(text: str) -> str:
         return ""
     body = visible[heading.end() :]
     following = ATX_HEADING_RE.search(body)
-    return body[: following.start()] if following else body
+    section = body[: following.start()] if following else body
+    return REFERENCE_DEFINITION_RE.sub(" ", section)
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -345,6 +358,13 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "citation after a closed comment": f"{heading}\n\n<!-- note -->\n{link}\n",
         "numeric port": f"{heading}\n\nhttps://example.org:8443/x\n",
         "citation at end of file": f"{heading}\n\nhttps://example.org",
+        "visible link after a definition": f"{heading}\n\n[unused]: {link}\n[mise]({link})\n",
+        "visible link before a definition": f"{heading}\n\n[mise]({link})\n\n[unused]: {link}\n",
+        "bold link without a path": f"{heading}\n\n**[x](https://example.org)** is pinned.\n",
+        "compact table cell": f"{heading}\n\n|[x](https://example.org)|MIT|\n",
+        "italic bare link": f"{heading}\n\n*https://example.org*\n",
+        "bold bare link": f"{heading}\n\n**https://example.org**\n",
+        "prose after a label": f"{heading}\n\n[Source]: see [mise](https://example.org/docs)\n",
     }
     for ending in (")", ".", ",", ";", "]", ").", "],"):
         accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
@@ -365,6 +385,16 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "under an indented heading": f"{heading}\n   ## Other\n{link}\n",
         "backtick fence with a mixed closer": f"{heading}\n\n```\n```~\n{link}\n```\n",
         "tilde fence with a mixed closer": f"{heading}\n\n~~~\n~~~`\n{link}\n~~~\n",
+        "only in a definition": f"{heading}\n\n[unused]: https://example.org/docs\n",
+        "only in an indented definition": f"{heading}\n\n   [unused]: <{link}>\n",
+        "only in a list item definition": f"{heading}\n\n- [unused]: {link}\n1. [other]: {link}\n",
+        "only in a quoted definition": f"{heading}\n\n> [unused]: {link}\n",
+        "definition with a wrapped destination": f"{heading}\n\n[unused]:\n  {link}\n",
+        "wrapped destination and title": f'{heading}\n\n[unused]:\n  {link} "Docs"\n',
+        "wrapped quoted definition": f"{heading}\n\n> [unused]:\n>   https://example.org/docs\n",
+        "wrapped trailing space": f"{heading}\n\n[unused]:\n  https://example.org/docs   \n",
+        "definition with a title": f'{heading}\n\n[unused]: {link} "Docs"  \n',
+        "definition with a wrapped title": f'{heading}\n\n[unused]: /docs\n  "See {link}"\n',
     }
     for authority in (
         "127.0.0.1",
@@ -375,6 +405,11 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "example.org:bad",
         "example.org:80bad",
         "example.org.123",
+        "example.org*info@127.0.0.1",
+        "example.org(foo)@localhost",
+        "example.org)@localhost",
+        "example.org:\uff11\uff12\uff13",
+        "example.org:123456",
     ):
         rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
         rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
