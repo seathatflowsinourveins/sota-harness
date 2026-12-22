@@ -10,6 +10,7 @@ valid:
       std::string
 invalid:
   - 'bind: 0.0.0.0'
+  - 'bind: 00.0.0.0'
   - 'bind: "0.0.0.0:20128"'
   - "bind: '0.0.0.0'"
   - 'bind: "::"'

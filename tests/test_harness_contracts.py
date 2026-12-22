@@ -396,6 +396,26 @@ LEGACY_PROSE_RE = re.compile(
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
+MISE_TOOL_REPOSITORIES = {
+    "actionlint": "rhysd/actionlint",
+    "age": "FiloSottile/age",
+    "ast-grep": "ast-grep/ast-grep",
+    "fnox": "jdx/fnox",
+    "github:quint-co/quint": "quint-co/quint",
+    "gitleaks": "gitleaks/gitleaks",
+    "just": "casey/just",
+    "opa": "open-policy-agent/opa",
+    "osv-scanner": "google/osv-scanner",
+    "prek": "j178/prek",
+    "python": "astral-sh/python-build-standalone",
+    "ruff": "astral-sh/ruff",
+    "syft": "anchore/syft",
+    "trivy": "aquasecurity/trivy",
+    "ty": "astral-sh/ty",
+    "uv": "astral-sh/uv",
+    "yq": "mikefarah/yq",
+    "zizmor": "zizmorcore/zizmor",
+}
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
@@ -1254,16 +1274,26 @@ TRACKED_FILE_PATTERNS = (
         "REVIEW.md",
     ),
     *("UPSTREAM_MANIFEST.toml", "justfile", "mise.lock", "mise.toml", "pyproject.toml", "uv.lock"),
-    *("sgconfig.yml", "zensical.toml", ".claude/settings.json", ".claude/agents/*.md"),
-    *(".claude/skills/*/SKILL.md", ".github/dependabot.yml", ".github/osv-scanner.toml"),
-    *(".github/workflows/ci.yml", ".github/workflows/pages.yml", "configs/*/*.*", "docs/*.md"),
-    *("docs/adrs/*.md", "policy/*.rego", "rules/*.yml", "tests/ast-grep/*-test.yml"),
+    *("sgconfig.yml", "zensical.toml", ".claude/settings.json", ".claude/agents/[!.]*.md"),
+    *(".claude/skills/[!.]*/SKILL.md", ".github/dependabot.yml", ".github/osv-scanner.toml"),
+    *(
+        ".github/workflows/ci.yml",
+        ".github/workflows/pages.yml",
+        "configs/[!.]*/[!.]*.*",
+        "docs/[!.]*.md",
+    ),
+    *(
+        "docs/adrs/[!.]*.md",
+        "policy/[!.]*.rego",
+        "rules/[!.]*.yml",
+        "tests/ast-grep/[!.]*-test.yml",
+    ),
     *("tests/eval_*.py", "tests/test_*.py"),
 )
 
 
 def test_no_file_or_comment_silences_a_scanner() -> None:
-    """No tracked file may hide a finding, apart from the reviewed settings compared here."""
+    """Refuse the known ways for a tracked file to hide a finding."""
     tracked = _git_tracked_files()
     unexpected = [
         rel
@@ -1275,9 +1305,10 @@ def test_no_file_or_comment_silences_a_scanner() -> None:
     assert unexpected == [], f"Files that match no pattern in TRACKED_FILE_PATTERNS: {unexpected}"
     # Joined from parts, so that this file does not contain the comments it looks for.
     comments = ("ast-grep" + "-ignore", "zizmor" + r":\s*ignore", "trivy" + ":ignore")
-    # For ruff and ty, only the forms that silence a whole file.
-    comments += (r"^\s*#\s*(?:ruff|flake8)" + r":\s*noqa", r"^\s*#\s*(?:ty|type)" + r":\s*ignore")
-    comment = re.compile("|".join(comments), re.MULTILINE)
+    # For ruff and ty, only the forms that silence more than one line.
+    comments += (r"#\s*(?:ruff|flake8)\s*" + r":\s*(?:noqa|file-ignore|disable)",)
+    comments += (r"^\s*#.*\b(?:ty|type)\s*" + r":\s*ignore",)
+    comment = re.compile("|".join(comments), re.MULTILINE | re.IGNORECASE)
     for rel in tracked:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
         assert not comment.search(text), f"{rel} has a comment that silences a scanner"
@@ -2549,6 +2580,10 @@ def test_manifest_matches_locked_uv_versions() -> None:
         if locked.get(pkg) != want
     }
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
+    # `exclude-newer` does not apply to a direct URL, so such a source would skip the cooldown.
+    pypi = {"registry": "https://pypi.org/simple"}
+    other = {pkg["name"] for pkg in lock["package"] if pkg["source"] != pypi}
+    assert other == {"sota-harness"}, f"Packages from another source than PyPI: {other}"
     # Dependabot can't edit the manifest, so a grouped PR with one of these would fail above.
     updates = _load_yaml_mapping(".github/dependabot.yml")["updates"]
     group = next(u["groups"]["uv-lock"] for u in updates if u["package-ecosystem"] == "uv")
@@ -2558,7 +2593,6 @@ def test_manifest_matches_locked_uv_versions() -> None:
 def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     mise = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     pins = {**manifest["layers"]["L0"]["pins"], **manifest["layers"]["L7"]["pins"]}
     # mise can't install itself, and the manifest records Python only as a patch exemption.
     del pins["mise"]
@@ -2570,14 +2604,15 @@ def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
     assert tools == pins, (
         f"UPSTREAM_MANIFEST.toml / mise.toml pin drift: {tools.items() ^ pins.items()}"
     )
-    # mise-action exports an [env] table to every later step, where it can turn a gate off.
+    # mise-action exports an [env] table to every later step, where it can turn a gate off. A table
+    # for Python could run a `postinstall` command.
     assert set(mise) == {"settings", "tools"}
+    assert mise["tools"]["python"] == "3.13"
     assert mise["settings"] == {
         "lockfile_platforms": ["linux-x64", "macos-arm64"],
         "minimum_release_age": "7d",
     }
     assert manifest["lockfile_cooldown_days"] == 7
-    assert pyproject["tool"]["uv"]["exclude-newer"] == "7 days"
 
     # CI names some versions itself instead of taking them from mise.toml.
     inputs = {"setup-uv": "uv", "zizmor-action": "zizmor", "trivy-action": "trivy"}
@@ -2601,10 +2636,17 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     assert set(locked) == set(tools), (
         f"mise.lock / mise.toml tool drift: {sorted(set(locked) ^ set(tools))}"
     )
+    assert set(tools) == set(MISE_TOOL_REPOSITORIES), "Name the repository of each mise tool"
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
+        repository = MISE_TOOL_REPOSITORIES[tool]
+        backend = entries[0]["backend"]
+        assert backend == "core:python" or re.search(rf"[:/]{repository}$", backend), backend
         for platform in MISE_LOCK_PLATFORMS:
-            checksum = entries[0].get(f"platforms.{platform}", {}).get("checksum", "")
+            artifact = entries[0].get(f"platforms.{platform}", {})
+            url = artifact.get("url", "")
+            assert url.startswith(f"https://github.com/{repository}/releases/download/"), url
+            checksum = artifact.get("checksum", "")
             algorithm, _, digest = checksum.partition(":")
             assert algorithm == "sha256" and SHA256_HEX_RE.fullmatch(digest), (
                 f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
@@ -2661,8 +2703,8 @@ REQUIRED_GATES = {
 # Fingerprints of the gate definitions. Whoever changes a gate must also change its fingerprint
 # here, so a reviewer sees it. A test that tries to recognize every weaker form always misses some.
 GATE_SHA256 = {
-    "ci.yml": "1ae9ae364ddea6224034b48bbe5e33796e8de36d09e2300e7656619272a7163c",
-    "just check": "27e82b5d8b2d5c2bde50a3064033576edc83053e6699d193fecdc657e204ffe5",
+    "ci.yml": "c9c19d8781454974ce6793a03f9c5d3512ce8e1947525929c87c3fdf6d5d47d3",
+    "justfile": "f8cd6e3877d421d0062786a970e812e886fe2b6d96a5bcc14722265615fbe40c",
 }
 
 
@@ -2680,32 +2722,14 @@ def _ci_gates() -> dict[str, Any]:
     return workflow
 
 
-def _just_check_gates() -> dict[str, Any]:
-    """Return the `set` lines, the variables, and every recipe that `just check` runs."""
+def test_gates_change_only_together_with_this_file() -> None:
     just = shutil.which("just")
     assert just is not None, "just is required"
-    command = [just, "--justfile", "justfile", "--dump", "--dump-format", "json"]
-    dump = json.loads(subprocess.check_output(command, cwd=REPO_ROOT, text=True))
-    recipes: dict[str, Any] = {}
-    pending = ["check"]
-    while pending:
-        name = pending.pop()
-        recipe = dump["recipes"][name]
-        recipes[name] = {key: value for key, value in recipe.items() if key != "doc"}
-        pending += [dep["recipe"] for dep in recipe["dependencies"] if dep["recipe"] not in recipes]
-    # The dump also lists default settings, which change with the version of just.
-    source = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-    settings = re.findall(r"^set\b.*$", source, re.MULTILINE)
-    return {"recipes": recipes, "assignments": dump["assignments"], "settings": settings}
-
-
-def test_gates_change_only_together_with_this_file() -> None:
-    ci, just_check = _ci_gates(), _just_check_gates()
-    commands = {
-        JUST_CHECK: [
-            "".join(line).strip() for r in just_check["recipes"].values() for line in r["body"]
-        ]
-    }
+    # A dry run prints the commands of `just check` and runs none of them.
+    command = [just, "--justfile", "justfile", "--dry-run", "check"]
+    dry_run = subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True, check=True)
+    commands = {JUST_CHECK: dry_run.stderr.splitlines()}
+    ci = _ci_gates()
     for job in ci["jobs"].values():
         lines = [line.strip() for s in job["steps"] for line in s.get("run", "").splitlines()]
         actions = [f"uses: {step['uses']}" for step in job["steps"] if "uses" in step]
@@ -2719,9 +2743,10 @@ def test_gates_change_only_together_with_this_file() -> None:
         if not any(re.match(setting + re.escape(gate) + end, line) for line in commands[place])
     ]
     assert missing == [], "Required gates are gone"
+    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     found = {
-        name: hashlib.sha256(json.dumps(gates, sort_keys=True).encode()).hexdigest()
-        for name, gates in (("ci.yml", ci), ("just check", just_check))
+        name: hashlib.sha256(text.encode()).hexdigest()
+        for name, text in (("ci.yml", json.dumps(ci, sort_keys=True)), ("justfile", justfile))
     }
     assert found == GATE_SHA256, (
         f"A gate changed. If none got weaker, set GATE_SHA256 to {found} and explain it in the PR"
@@ -2730,7 +2755,7 @@ def test_gates_change_only_together_with_this_file() -> None:
 
 def test_tool_settings_that_can_weaken_a_gate() -> None:
     tool = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]
-    assert {name: tool[name] for name in ("ruff", "ty", "pytest")} == {
+    assert tool == {
         "ruff": {
             "line-length": 100,
             "src": ["tests"],
@@ -2741,6 +2766,16 @@ def test_tool_settings_that_can_weaken_a_gate() -> None:
         },
         "ty": {"src": {"include": ["tests"]}},
         "pytest": {"ini_options": {"testpaths": ["tests"], "addopts": "-ra"}},
+        # A per-package exception such as `exclude-newer-package` would undo the cooldown.
+        "uv": {
+            "default-groups": ["dev", "agents", "evals"],
+            "exclude-newer": "7 days",
+            "python-preference": "system",
+            "environments": [
+                "sys_platform == 'darwin' and platform_machine == 'arm64'",
+                "sys_platform == 'linux' and platform_machine == 'x86_64'",
+            ],
+        },
     }
 
 

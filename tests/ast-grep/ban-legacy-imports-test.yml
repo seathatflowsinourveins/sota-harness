@@ -5,6 +5,9 @@ valid:
   - from dashboards import langgraph
 invalid:
   - import litellm
+  - import os, litellm
+  - import litellm.utils
+  - import litellm as x
   - import autogen_agentchat
   - from autogen_core import Agent
   - import autogen_ext
