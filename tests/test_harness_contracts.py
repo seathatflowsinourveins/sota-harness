@@ -27,12 +27,70 @@ CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
-EXPECTED_CLAUDE_AGENTS = {
-    "sota-architect",
-    "adversarial-verifier",
-    "upstream-researcher",
+EXPECTED_CLAUDE_AGENT_PATHS = {
+    ".claude/agents/sota-architect.md",
+    ".claude/agents/adversarial-verifier.md",
+    ".claude/agents/upstream-researcher.md",
 }
-EXPECTED_MCP_SERVERS = {"codebase-memory-mcp", "xerj"}
+EXPECTED_CLAUDE_AGENT_TOOLS = {
+    "sota-architect": (["Read", "Grep", "Glob", "Bash", "Edit", "Write"], set()),
+    "adversarial-verifier": (
+        ["Read", "Grep", "Glob"],
+        {"Edit", "Write", "NotebookEdit", "Bash"},
+    ),
+    "upstream-researcher": (
+        ["Read", "Grep", "Glob", "WebSearch", "WebFetch"],
+        {"Edit", "Write", "NotebookEdit", "Bash"},
+    ),
+}
+REQUIRED_SECRET_DENY_RULES = {
+    "Read(.env)",
+    "Read(.env.*)",
+    "Read(.env*)",
+    "Read(**/.env)",
+    "Read(**/.env.*)",
+    "Read(**/.env*)",
+    "Read(//**/.env)",
+    "Read(//**/.env.*)",
+    "Read(//**/.env*)",
+    "Read(**/age.txt)",
+    "Read(//**/age.txt)",
+    "Read(**/live-age.txt)",
+    "Read(//**/live-age.txt)",
+    "Read(~/.ssh/id_*)",
+    "Edit(.env)",
+    "Edit(.env.*)",
+    "Edit(.env*)",
+    "Edit(**/.env)",
+    "Edit(**/.env.*)",
+    "Edit(**/.env*)",
+    "Edit(//**/.env)",
+    "Edit(//**/.env.*)",
+    "Edit(//**/.env*)",
+    "Edit(**/age.txt)",
+    "Edit(//**/age.txt)",
+    "Edit(**/live-age.txt)",
+    "Edit(//**/live-age.txt)",
+    "Edit(~/.ssh/id_*)",
+}
+EXPECTED_MCP_CONFIG = {
+    "codebase-memory-mcp": {
+        "type": "stdio",
+        "command": "codebase-memory-mcp",
+        "args": [],
+    },
+    "xerj": {
+        "type": "stdio",
+        "command": "xerj",
+        "args": ["mcp", "--no-autostart", "--disable-feedback"],
+        "env": {"XERJ_URL": "http://127.0.0.1:9200"},
+    },
+}
+EXPECTED_AGENTGATEWAY_SHA256 = {
+    "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
+    "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
+}
+CLAUDE_AGENT_PATH_RE = re.compile(r"(?:^|/)\.claude/agents/.*\.md$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
@@ -109,7 +167,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert "sandbox" not in claude
     deny = claude["permissions"]["deny"]
     assert not any(rule.startswith("Write(") for rule in deny)
-    assert "Edit(//**/.env)" in deny
+    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
 
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
@@ -163,16 +221,17 @@ def test_configs_parse_and_stay_loopback_only() -> None:
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
-    bad_home = "/Us" + "ers/"
+    bad_homes = ("/Us" + "ers/", "/ho" + "me/")
     hits: list[str] = []
     for rel in _git_tracked_files():
         if rel == "tests/test_harness_contracts.py":
             continue
         path = REPO_ROOT / rel
-        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py"} and (
-            bad_home in path.read_text(encoding="utf-8")
-        ):
-            hits.append(rel)
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py", ""}:
+            text = path.read_text(encoding="utf-8")
+            for bad_home in bad_homes:
+                if bad_home in text:
+                    hits.append(f"{rel}:{bad_home}")
     assert hits == [], f"Personal home path literal found: {hits}"
 
 
@@ -197,33 +256,32 @@ def test_project_claude_settings_and_agents() -> None:
     assert "sandbox" not in project
     deny = project["permissions"]["deny"]
     assert not any(rule.startswith("Write(") for rule in deny)
+    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
     assert deny == template["permissions"]["deny"]
     assert project == template
 
-    agent_files = sorted((REPO_ROOT / ".claude" / "agents").glob("*.md"))
-    assert {p.stem for p in agent_files} == EXPECTED_CLAUDE_AGENTS
-    for agent_path in agent_files:
+    tracked_agents = {p for p in _git_tracked_files() if CLAUDE_AGENT_PATH_RE.search(p)}
+    assert tracked_agents == EXPECTED_CLAUDE_AGENT_PATHS, (
+        f"Unexpected tracked Claude agents: {sorted(tracked_agents)}"
+    )
+    for rel in sorted(tracked_agents):
+        agent_path = REPO_ROOT / rel
         text = agent_path.read_text(encoding="utf-8")
         match = FRONTMATTER_RE.match(text)
-        assert match is not None, f"Invalid YAML frontmatter in {agent_path.name}"
+        assert match is not None, f"Invalid YAML frontmatter in {rel}"
         meta = yaml.safe_load(match.group(1))
         body = match.group(2)
-        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {agent_path.name}"
+        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
         assert meta.get("name") == agent_path.stem
         assert isinstance(meta.get("description"), str) and meta["description"].strip()
         assert meta.get("model") == "claude-opus-5-6"
-        tools = meta.get("tools")
-        assert isinstance(tools, list) and tools and all(isinstance(t, str) for t in tools)
-        if agent_path.stem in {"adversarial-verifier", "upstream-researcher"}:
-            disallowed = meta.get("disallowedTools")
-            assert isinstance(disallowed, list)
-            assert {"Edit", "Write"} <= set(disallowed)
-            assert not ({"Edit", "Write"} & set(tools))
-            if agent_path.stem == "upstream-researcher":
-                assert "Bash" in disallowed
-                assert "Bash" not in tools
+        expected_tools, expected_disallowed = EXPECTED_CLAUDE_AGENT_TOOLS[agent_path.stem]
+        assert meta.get("tools") == expected_tools, f"Unexpected tools in {rel}"
+        disallowed = meta.get("disallowedTools", [])
+        assert isinstance(disallowed, list) and all(isinstance(t, str) for t in disallowed)
+        assert set(disallowed) == expected_disallowed, f"Unexpected disallowedTools in {rel}"
         for ref in ("AGENTS.md", "REVIEW.md", "UPSTREAM_MANIFEST.toml"):
-            assert ref in body, f"Missing {ref} reference in {agent_path.name}"
+            assert ref in body, f"Missing {ref} reference in {rel}"
 
 
 def test_project_mcp_json_strict_stdio_allowlist() -> None:
@@ -232,25 +290,13 @@ def test_project_mcp_json_strict_stdio_allowlist() -> None:
     servers = raw["mcpServers"]
     assert isinstance(servers, dict)
     assert len(servers) <= 3
-    assert set(servers.keys()) == EXPECTED_MCP_SERVERS
-    for name, cfg in servers.items():
-        assert isinstance(cfg, dict), f"MCP server {name} must be an object"
-        assert cfg.get("type") == "stdio", f"MCP server {name} must use stdio transport"
-        assert "url" not in cfg, f"Remote URL forbidden for stdio server {name}"
-        cmd = cfg.get("command")
-        assert isinstance(cmd, str) and cmd and "/" not in cmd and "\\" not in cmd
-        args = cfg.get("args", [])
-        assert isinstance(args, list) and all(isinstance(a, str) for a in args)
-        env = cfg.get("env", {})
-        assert isinstance(env, dict) and all(
-            isinstance(k, str) and isinstance(v, str) for k, v in env.items()
-        )
-    xerj_cfg = servers["xerj"]
-    assert {"mcp", "--no-autostart", "--disable-feedback"} <= set(xerj_cfg["args"])
-    xerj_url = urlparse(xerj_cfg["env"]["XERJ_URL"])
+    assert set(servers.keys()) == set(EXPECTED_MCP_CONFIG.keys())
+    assert servers == EXPECTED_MCP_CONFIG
+    xerj_url = urlparse(servers["xerj"]["env"]["XERJ_URL"])
     assert xerj_url.scheme == "http"
     assert xerj_url.hostname in ALLOWED_HOSTS
-    assert xerj_url.port is not None and xerj_url.port not in FORBIDDEN_PORTS
+    assert xerj_url.port == 9200
+    assert xerj_url.port not in FORBIDDEN_PORTS
 
 
 def test_agentgateway_sha256_digests_pinned() -> None:
@@ -258,7 +304,7 @@ def test_agentgateway_sha256_digests_pinned() -> None:
     l5 = manifest["layers"]["L5"]
     assert l5["agentgateway_version"] == "1.8.1"
     digests = l5["agentgateway_sha256"]
-    assert set(digests.keys()) == {"darwin_arm64", "linux_amd64"}
+    assert digests == EXPECTED_AGENTGATEWAY_SHA256
     adr5 = (
         REPO_ROOT / "docs" / "adrs" / "ADR-0005-L5-protocols-mcp-and-loopback-gateways.md"
     ).read_text(encoding="utf-8")
@@ -266,23 +312,26 @@ def test_agentgateway_sha256_digests_pinned() -> None:
         assert isinstance(digest, str) and SHA256_HEX_RE.match(digest), (
             f"Invalid SHA-256 hex digest for {arch}: {digest!r}"
         )
-        assert digest in adr5, f"ADR-0005 missing pinned {arch} digest {digest}"
+        arch_label = arch.replace("_", "-")
+        assert f"`{arch_label}`: `{digest}`" in adr5, (
+            f"ADR-0005 missing exact {arch_label} digest mapping for {digest}"
+        )
 
 
 def test_zero_legacy_prose_in_tracked_surface() -> None:
     legacy_re = re.compile(
-        r"(?i)\b(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
+        r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
         r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
         r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
         r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
-        r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)\b"
+        r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
     )
     hits: list[str] = []
     for rel in _git_tracked_files():
         if rel.startswith(("tests/", "policy/", "rules/")) or rel == "uv.lock":
             continue
         path = REPO_ROOT / rel
-        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json"}:
+        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ""}:
             text = path.read_text(encoding="utf-8")
             for match in legacy_re.finditer(text):
                 hits.append(f"{rel}:{match.group(0)}")
@@ -357,8 +406,10 @@ def test_opa_live_policy_allows_repo() -> None:
         (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
     )
     agent_models: list[str] = []
-    for agent_path in sorted((REPO_ROOT / ".claude" / "agents").glob("*.md")):
-        match = FRONTMATTER_RE.match(agent_path.read_text(encoding="utf-8"))
+    tracked_agents = sorted(p for p in tracked if CLAUDE_AGENT_PATH_RE.search(p))
+    assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
+    for rel in tracked_agents:
+        match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
         assert match is not None
         meta = yaml.safe_load(match.group(1))
         agent_models.append(meta["model"])

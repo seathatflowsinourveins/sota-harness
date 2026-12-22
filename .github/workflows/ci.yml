@@ -96,14 +96,34 @@ jobs:
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
-          AGENT_MODELS="$(for f in .claude/agents/*.md; do test -f "$f"; yq --front-matter=extract -o=json "$f" | jq -ec '.model'; done | jq -sc .)"
-          MODELS="$(jq -sc 'add | unique' \
-            <(yq -o=json UPSTREAM_MANIFEST.toml | jq -c '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only]') \
-            <(jq -c '[.model, .advisorModel, (.fallbackModel // [])[], (.availableModels // [])[], .env.CLAUDE_CODE_SUBAGENT_MODEL, .env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL, .env.ANTHROPIC_DEFAULT_HAIKU_MODEL]' configs/claude/settings.template.json) \
-            <(jq -c '[.model, .advisorModel, (.fallbackModel // [])[], (.availableModels // [])[], (.env // {})[]]' .claude/settings.json) \
-            <(printf '%s\n' "$AGENT_MODELS") \
-            <(yq -o=json configs/codex/config.template.toml | jq -c '[.model, .agents.default_subagent_model]') \
-            <(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml | jq -c '[.lead.model, (.pools.mac.primary_models // [])[], (.pools.wsl.primary_models // [])[], .local_embeddings.model]'))"
+          AGENT_FILES="$(git ls-files | grep -E '(^|/)\.claude/agents/.*\.md$' | LC_ALL=C sort)"
+          EXPECTED_AGENTS="$(printf '%s\n' \
+            '.claude/agents/adversarial-verifier.md' \
+            '.claude/agents/sota-architect.md' \
+            '.claude/agents/upstream-researcher.md')"
+          test "$AGENT_FILES" = "$EXPECTED_AGENTS"
+          AGENT_MODELS='[]'
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            m="$(yq --front-matter=extract -o=json "$f" | jq -ec 'if (.model | type) == "string" and (.model | length) > 0 then .model else error("missing/empty model in frontmatter") end')"
+            AGENT_MODELS="$(jq -c --argjson m "$m" '. + [$m]' <<<"$AGENT_MODELS")"
+          done <<<"$AGENT_FILES"
+          MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
+          MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
+          TEMPLATE_CLAUDE_MODELS="$(jq -ec '[.model, .advisorModel, ((.fallbackModel // []) | if type == "array" and length > 0 then .[] else error("invalid fallbackModel") end), ((.availableModels // []) | if type == "array" and length > 0 then .[] else error("invalid availableModels") end), ((.env // {}) | if type == "object" and length > 0 then .[] else error("invalid env") end)] | if all(type == "string" and length > 0) then . else error("invalid template claude model") end' configs/claude/settings.template.json)"
+          PROJECT_CLAUDE_MODELS="$(jq -ec '[.model, .advisorModel, ((.fallbackModel // []) | if type == "array" and length > 0 then .[] else error("invalid fallbackModel") end), ((.availableModels // []) | if type == "array" and length > 0 then .[] else error("invalid availableModels") end), ((.env // {}) | if type == "object" and length > 0 then .[] else error("invalid env") end)] | if all(type == "string" and length > 0) then . else error("invalid project claude model") end' .claude/settings.json)"
+          CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
+          CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
+          FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
+          FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"
+          MODELS="$(jq -n -c \
+            --argjson a "$MANIFEST_MODELS" \
+            --argjson b "$TEMPLATE_CLAUDE_MODELS" \
+            --argjson c "$PROJECT_CLAUDE_MODELS" \
+            --argjson d "$AGENT_MODELS" \
+            --argjson e "$CODEX_MODELS" \
+            --argjson f "$FLEET_MODELS" \
+            '($a + $b + $c + $d + $e + $f) | unique')"
           jq -n \
             --argjson non_test_py_files "$NON_TEST_PY" \
             --argjson dependencies "$DEPS" \

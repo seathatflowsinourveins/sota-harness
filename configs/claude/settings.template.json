@@ -14,10 +14,13 @@
     "deny": [
       "Read(.env)",
       "Read(.env.*)",
+      "Read(.env*)",
       "Read(**/.env)",
       "Read(**/.env.*)",
+      "Read(**/.env*)",
       "Read(//**/.env)",
       "Read(//**/.env.*)",
+      "Read(//**/.env*)",
       "Read(**/age.txt)",
       "Read(//**/age.txt)",
       "Read(**/live-age.txt)",
@@ -25,14 +28,18 @@
       "Read(~/.ssh/id_*)",
       "Edit(.env)",
       "Edit(.env.*)",
+      "Edit(.env*)",
       "Edit(**/.env)",
       "Edit(**/.env.*)",
+      "Edit(**/.env*)",
       "Edit(//**/.env)",
       "Edit(//**/.env.*)",
+      "Edit(//**/.env*)",
       "Edit(**/age.txt)",
       "Edit(//**/age.txt)",
       "Edit(**/live-age.txt)",
-      "Edit(//**/live-age.txt)"
+      "Edit(//**/live-age.txt)",
+      "Edit(~/.ssh/id_*)"
     ]
   }
 }
