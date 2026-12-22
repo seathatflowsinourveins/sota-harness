@@ -16,7 +16,7 @@ ExecStartPre=/usr/bin/rm -f %t/sota-agentgateway/agentgateway %t/sota-agentgatew
 ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway %t/sota-agentgateway/agentgateway
 ExecStartPre=/usr/bin/install -m 0400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml %t/sota-agentgateway/agentgateway.banked.yaml
 ExecStartPre=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h %h/.local/share/mise/installs/just/1.59.0/just --justfile %h/sota-harness/justfile --working-directory %h/sota-harness gateway-validate-runtime %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml %h/.local/share/mise/installs/yq/4.55.1/yq
-ExecStart=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 %h/.local/share/mise/installs/fnox/1.52.0/fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- %t/sota-agentgateway/agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml
+ExecStart=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 %h/.local/share/mise/installs/fnox/1.53.0/fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- %t/sota-agentgateway/agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml
 ExecStopPost=-/usr/bin/rm -f %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml
 Restart=on-failure
 RestartSec=5s
