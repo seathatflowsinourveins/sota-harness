@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -1239,8 +1240,9 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
 
 
 def test_no_file_or_comment_silences_a_scanner() -> None:
-    """A change must not be able to switch off the finding that it causes."""
+    """No tracked file may hide a finding, apart from the reviewed settings compared here."""
     files = {
+        *(".ignore", "ruff.toml", ".ruff.toml", "ty.toml"),
         *(
             ".gitleaksignore",
             ".trivyignore",
@@ -1258,22 +1260,42 @@ def test_no_file_or_comment_silences_a_scanner() -> None:
         "|".join(("ast-grep" + "-ignore", "zizmor" + r":\s*ignore", "trivy" + ":ignore"))
     )
     for rel in tracked:
-        if PurePosixPath(rel).suffix.lower() in {".py", ".yml", ".yaml"}:
-            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            assert not comment.search(text), f"{rel} has a comment that silences a scanner"
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        assert not comment.search(text), f"{rel} has a comment that silences a scanner"
+    # ast-grep, zizmor and ruff skip what .gitignore matches, even when the file is tracked.
+    command = ["git", "ls-files", "-ci", "--exclude-per-directory=.gitignore"]
+    hidden = subprocess.check_output(command, cwd=REPO_ROOT, env=_clean_git_env(), text=True)
+    assert hidden == "", f"Tracked files that .gitignore hides from scanners: {hidden}"
+    osv = tomllib.loads((REPO_ROOT / ".github/osv-scanner.toml").read_text(encoding="utf-8"))
+    assert set(osv) == {"IgnoredVulns"}
+    assert [(entry["id"], entry["effectiveUntil"]) for entry in osv["IgnoredVulns"]] == [
+        ("GHSA-rr9w-vmjp-9cg9", datetime.date(2027, 1, 15))
+    ]
 
 
 def test_ast_grep_rules_block_and_have_rule_tests() -> None:
     # `ast-grep test` runs in `just check` and CI. It ignores the severity, and a rule below
     # `error` does not fail the scan.
     text = (REPO_ROOT / "rules" / "zero_legacy_and_self_invention.yml").read_text(encoding="utf-8")
-    severity = {rule["id"]: rule["severity"] for rule in yaml.safe_load_all(text)}
-    assert severity == {"ban-legacy-imports": "error", "ban-wildcard-bind": "error"}
+    rules = {rule.pop("id"): rule for rule in yaml.safe_load_all(text)}
+    settings = {
+        name: {key: rule[key] for key in rule.keys() - {"message", "rule"}}
+        for name, rule in rules.items()
+    }
+    # `files` or a wider `ignores` would narrow a rule without failing its rule tests.
+    assert settings == {
+        "ban-legacy-imports": {"language": "python", "severity": "error"},
+        "ban-wildcard-bind": {
+            "language": "yaml",
+            "severity": "error",
+            "ignores": [".github/**", "rules/**", "tests/ast-grep/**"],
+        },
+    }
     assert _load_yaml_mapping("sgconfig.yml") == {
         "ruleDirs": ["rules"],
         "testConfigs": [{"testDir": "tests/ast-grep"}],
     }
-    for rule in severity:
+    for rule in rules:
         cases = _load_yaml_mapping(f"tests/ast-grep/{rule}-test.yml")
         assert cases["id"] == rule and cases["valid"] and cases["invalid"], f"No cases for {rule}"
 
@@ -1386,7 +1408,7 @@ def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
     header = "| Mistake in the copy | Must fail | Expected diagnostic |\n| :--- | :--- | :--- |\n"
     assert f"\n\n{header}" in text.partition(pointer)[2], "No table with a Must fail column below"
     # `mise trust` writes an entry to the user's state that outlives the throwaway clone.
-    assert not re.search(r"^ *mise\b.*\btrust$", text, re.MULTILINE)
+    assert not re.search(r"^[^#\n]*\bmise\b[^#\n]*\btrust\b", text, re.MULTILINE)
     assert 'export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo"' in text
     assert "the right column" not in text, "The table has three columns, so name the one meant"
 
@@ -2503,6 +2525,10 @@ def test_manifest_matches_locked_uv_versions() -> None:
         if locked.get(pkg) != want
     }
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
+    # Dependabot can't edit the manifest, so a grouped PR with one of these would fail above.
+    updates = _load_yaml_mapping(".github/dependabot.yml")["updates"]
+    group = next(u["groups"]["uv-lock"] for u in updates if u["package-ecosystem"] == "uv")
+    assert sorted(group["exclude-patterns"]) == sorted(expected_map)
 
 
 def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
@@ -2520,6 +2546,8 @@ def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
     assert tools == pins, (
         f"UPSTREAM_MANIFEST.toml / mise.toml pin drift: {tools.items() ^ pins.items()}"
     )
+    # mise-action exports an [env] table to every later step, where it can turn a gate off.
+    assert set(mise) == {"settings", "tools"}
     assert manifest["lockfile_cooldown_days"] == 7
     assert mise["settings"]["minimum_release_age"] == "7d"
     assert pyproject["tool"]["uv"]["exclude-newer"] == "7 days"
@@ -2592,7 +2620,8 @@ REQUIRED_GATES = {
     "uv run --no-sync ruff check tests": EVERYWHERE,
     "uv run --no-sync ty check tests": EVERYWHERE,
     "uv run --no-sync zensical build --clean --strict": EVERYWHERE,
-    "uv run --no-sync pytest -n auto --dist worksteal": EVERYWHERE,
+    "uv run --no-sync pytest -n auto --dist worksteal": {JUST_CHECK, MACOS_JOB},
+    "uv run --no-sync pytest -n auto --dist worksteal --junitxml=tmp/pytest.xml": {LINUX_JOB},
     "ast-grep scan --config sgconfig.yml --no-ignore hidden": CHECK_AND_LINUX,
     "ast-grep test --config sgconfig.yml --skip-snapshot-tests": CHECK_AND_LINUX,
     "actionlint": CHECK_AND_LINUX,
@@ -2633,12 +2662,21 @@ REQUIRED_ACTIONS = {
 FREE_ACTION_SETTINGS = {"version", "name", "path"}
 # The Linux policy step repeats assertions of this file in yq, jq and opa. This counts the places
 # where it can fail, so whoever removes one must also lower the number, where a reviewer sees it.
-POLICY_STEP_CHECKS = 57
-POLICY_CHECK_RE = re.compile(r">/dev/null$|^(?:grep -F|test -n)[^|]*$|\bexit 1$|\berror\(")
-# Every stubbed tool succeeds, except that the command matching $GATE fails with exit code 97.
+POLICY_STEP_CHECKS = 66
+POLICY_CHECK_RE = re.compile(r"\b[jy]q -[A-Za-z]*e|^(?:grep -F|test -n)[^|]*$|\bexit 1$|\berror\(")
+# Every stubbed tool succeeds, except that the command matching $GATE fails with exit code 97. It
+# succeeds too if it gets a variable that is not listed here, such as PYTEST_ADDOPTS, because a
+# variable can turn a gate off without changing its command.
 GATE_STUBS = """\
 gate() {
-  local arg args=()
+  local arg name args=()
+  for name in $(compgen -e); do
+    case $name in
+      PATH | HOME | PWD | OLDPWD | SHLVL | _ | BASH_ENV | GATE | RUNNER_TEMP) ;;
+      MISE_* | __MISE_* | ZIZMOR_OFFLINE | __CF_USER_TEXT_ENCODING) ;;
+      *) return 0 ;;
+    esac
+  done
   for arg; do case $arg in -v | -q | --no-banner | --no-color) ;; *) args+=("$arg") ;; esac; done
   [[ ${args[*]} != $GATE ]] || return 97
 }
@@ -2653,10 +2691,12 @@ def test_required_gates_run_and_block(tmp_path: Path) -> None:
     assert just is not None and bash is not None, "just and bash must be installed"
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")
     assert "defaults" not in workflow, "A default shell could ignore failures"
-    # A variable can turn a gate off without changing its command, such as PYTEST_ADDOPTS.
     assert workflow["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+    source = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert not re.search("GITHUB_(ENV|PATH)", source), "A step could change every later step"
     commands: dict[str, list[list[str]]] = {JUST_CHECK: [[just, "check"]]}
     actions: dict[str, dict[str, object]] = {}
+    action_env: dict[str, object] = {}
     for name, job in workflow["jobs"].items():
         # GitHub reports a skipped job as successful, so its required status check would still pass.
         switches = job.keys() & {"if", "needs", "continue-on-error", "defaults", "env"}
@@ -2669,12 +2709,17 @@ def test_required_gates_run_and_block(tmp_path: Path) -> None:
         ]
         if job["runs-on"] == LINUX_JOB:
             actions = {s["uses"].split("@")[0]: s.get("with", {}) for s in steps if "uses" in s}
+            action_env = {
+                s["uses"].split("@")[0]: s["env"] for s in steps if {"uses", "env"} <= s.keys()
+            }
 
     # PATH holds only bash, so no real tool can run. bash reads the stubs from BASH_ENV.
     (tmp_path / "bash").symlink_to(bash)
     stubs = "".join(f'{tool}() {{ gate {tool} "$@"; }}\n' for tool in sorted(STUBBED_TOOLS))
     (tmp_path / "stubs").write_text(GATE_STUBS + stubs, encoding="utf-8")
-    env = {**os.environ, "PATH": str(tmp_path), "BASH_ENV": str(tmp_path / "stubs")}
+    # A mise shim of `just` needs HOME and the MISE_* settings.
+    env = {k: v for k, v in os.environ.items() if k == "HOME" or k.startswith("MISE_")}
+    env |= {"PATH": str(tmp_path), "BASH_ENV": str(tmp_path / "stubs")}
     env["RUNNER_TEMP"] = "tmp"
 
     def blocks(command: list[str], gate: str) -> bool:
@@ -2689,6 +2734,7 @@ def test_required_gates_run_and_block(tmp_path: Path) -> None:
         if not any(blocks(command, gate) for command in commands.get(place, []))
     ]
     assert ignored == [], "These gates do not run, or their failure is ignored"
+    assert action_env == {"zizmorcore/zizmor-action": {"ZIZMOR_OFFLINE": "true"}}
     for action, expected in REQUIRED_ACTIONS.items():
         settings = actions.get(action, {}).items()
         found = {key: value for key, value in settings if key not in FREE_ACTION_SETTINGS}
@@ -2697,7 +2743,9 @@ def test_required_gates_run_and_block(tmp_path: Path) -> None:
     scripts = [c[-1] for c in commands[LINUX_JOB] if "data.sota.harness.allow" in c[-1]]
     assert len(scripts) == 1, "The Linux job must evaluate the OPA policy in one step"
     code = [line for line in scripts[0].splitlines() if not line.lstrip().startswith("#")]
-    assert not re.search(r"\bexit 0\b|\bset \+", "\n".join(code)), "The policy step can stop early"
+    ignored_failure = re.search(r"\bexit 0\b|\bset \+|\|\| *(?:true|:)", "\n".join(code))
+    assert not ignored_failure, "The policy step can stop early or ignore a failure"
+    assert 'if [ "$ALLOW" != "true" ]; then' in [line.strip() for line in code]
     checks = sum(len(POLICY_CHECK_RE.findall(line)) for line in code)
     assert checks == POLICY_STEP_CHECKS, "The Linux policy step gained or lost a check"
 

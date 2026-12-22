@@ -6,7 +6,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Advisories appear after a merge too, so main is scanned again every day.
+  # Advisories appear after a merge too, so main is scanned again every day. GitHub turns this off after 60
+  # days without activity in the repository.
   schedule:
     - cron: "23 9 * * *"
   workflow_dispatch:
@@ -96,16 +97,16 @@ jobs:
           rm -rf site
 
       - name: Run parallel contract test suite (pytest-xdist)
-        run: uv run --no-sync pytest -n auto --dist worksteal -q
+        run: uv run --no-sync pytest -n auto --dist worksteal -q --junitxml="${RUNNER_TEMP}/pytest.xml"
 
       - name: OPA Rego v1 policy tests & live repo evaluation (pure yq/jq/opa, zero Python)
         shell: bash
         run: |
           set -euo pipefail
           opa test --fail-on-empty policy -v
-          # tests/ checks that the other gates run, so this checks that both jobs run tests/ with its usual settings.
-          yq -o=json .github/workflows/ci.yml | jq -e '(.env == {PYTHONDONTWRITEBYTECODE: "1"}) and ([.jobs[] | (has("if") or has("env") or has("defaults") or has("continue-on-error") | not) and any(.steps[]; (keys == ["name","run"]) and (.run | test("(^|\n)uv run --no-sync pytest -n auto --dist worksteal -q(\n|$)")))] == [true, true])' >/dev/null
-          yq -o=json pyproject.toml | jq -e '.tool.pytest.ini_options == {testpaths: ["tests"], addopts: "-ra"}' >/dev/null
+          # The contract tests check the other gates, so this checks that they really ran and passed. It reads their
+          # report, because many settings can make pytest exit 0 without running a test.
+          yq -p=xml -o=json "${RUNNER_TEMP}/pytest.xml" | jq -e '[.testsuites.testsuite.testcase[] | select(has("skipped") or has("failure") or has("error") | not) | .["+@name"]] | (length >= 131) and (index("test_required_gates_run_and_block") != null)' >/dev/null
           # Reads the git index, not the working tree, so a symlink cannot hide a script. NUL-safe and fail-closed.
           INDEX_LIST_FILE="$(mktemp)"
           git ls-files -s -z > "$INDEX_LIST_FILE"

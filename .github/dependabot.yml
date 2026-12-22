@@ -18,6 +18,22 @@ updates:
     groups:
       uv-lock:
         patterns: ["*"]
+        # UPSTREAM_MANIFEST.toml pins these too, and Dependabot can't edit it. Each gets its own PR.
+        exclude-patterns:
+          - "dbos"
+          - "hypothesis"
+          - "inspect-ai"
+          - "mcp"
+          - "mlflow"
+          - "openai"
+          - "opentelemetry-api"
+          - "opentelemetry-sdk"
+          - "pydantic-ai-slim"
+          - "pytest"
+          - "pytest-xdist"
+          - "ruff"
+          - "ty"
+          - "zensical"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5

@@ -6,6 +6,7 @@ __pycache__/
 *.py[cod]
 site/
 .claude/settings.local.json
+.claude/worktrees/
 .env*
 auth.json
 *.age
