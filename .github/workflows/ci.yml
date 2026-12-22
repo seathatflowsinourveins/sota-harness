@@ -91,6 +91,11 @@ jobs:
           opa test --fail-on-empty policy -v
           NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
           DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
+          # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
+          if grep -nE '^[[:space:]]*<<:' configs/gateway/agentgateway.yaml .claude/agents/*.md; then
+            echo "YAML merge key forbidden" >&2
+            exit 1
+          fi
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml)"
           jq -e '((.binds // null) == null) and ((.gateways // {}) | length > 0)' <<<"$GW_JSON" >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
@@ -122,11 +127,6 @@ jobs:
           done < "$AGENT_LIST_FILE"
           EXPECTED_AGENTS='[".claude/agents/adversarial-verifier.md",".claude/agents/sota-architect.md",".claude/agents/upstream-researcher.md"]'
           jq -en --argjson got "$AGENT_FILES" --argjson want "$EXPECTED_AGENTS" '($got | sort) == $want' >/dev/null
-          # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
-          if grep -nE '^[[:space:]]*<<:' configs/gateway/agentgateway.yaml .claude/agents/*.md; then
-            echo "YAML merge key forbidden" >&2
-            exit 1
-          fi
           AGENT_MODELS='[]'
           for f in \
             '.claude/agents/adversarial-verifier.md' \
