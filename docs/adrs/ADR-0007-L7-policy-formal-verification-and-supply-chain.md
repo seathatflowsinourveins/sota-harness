@@ -29,3 +29,29 @@ Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `
 ## Consequences
 
 - Zero custom validator scripts; every PR produces verifiable SBOM, policy, AST, secret, and workflow-security proof.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [open-policy-agent/opa](https://github.com/open-policy-agent/opa/releases/tag/v1.23.3) | Apache-2.0 | `1.23.3` | Published 2026-12-16T19:21:58Z. `linux-x64` `sha256:eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c`; `macos-arm64` `sha256:25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1`. |
+| [quint-co/quint](https://github.com/quint-co/quint/releases/tag/v0.35.0) | Apache-2.0 | `0.35.0` | Released 2026-11-27. `mise.lock` digests match GitHub's for both platforms. `informalsystems/quint` redirects here. |
+| [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/releases/tag/0.51.4) | MIT | `0.51.4` | Released 2026-12-12. `mise.lock` digests match GitHub's for both platforms. |
+| [astral-sh/ruff](https://github.com/astral-sh/ruff/releases/tag/0.17.7) | MIT | `0.17.7` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |
+| [astral-sh/ty](https://github.com/astral-sh/ty/releases/tag/1.4.0) | MIT | `1.4.0` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |
+| [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1) | MIT | `8.30.1` | Released 2026-03-21. Upstream is feature complete and will ship security patches only. `mise.lock` digests match GitHub's for both platforms. |
+| [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1) | MIT | `1.33.1` | Released 2026-11-22. `mise.lock` digests match GitHub's for both platforms. |
+| [rhysd/actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12) | MIT | `1.7.12` | Released 2026-03-30. `mise.lock` digests match GitHub's for both platforms. |
+| [google/osv-scanner](https://github.com/google/osv-scanner/releases/tag/v2.7.1) | Apache-2.0 | `2.7.1` | Released 2026-11-09. `mise.lock` digests match GitHub's for both platforms. |
+| [aquasecurity/trivy](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0) | Apache-2.0 | `0.77.0` | Released 2026-12-01. Pinned in CI, not in `mise.lock`. |
+| [anchore/syft](https://github.com/anchore/syft/releases/tag/v1.57.2) | Apache-2.0 | `1.57.2` | Released 2026-11-16. `mise.lock` digests match GitHub's for both platforms. |
+| [github/gh-aw](https://github.com/github/gh-aw) | MIT | — | Held. [GHSA-x3gj-fvw8-g4j9](https://github.com/github/gh-aw/security/advisories/GHSA-x3gj-fvw8-g4j9) (high, published 2026-12-07) lists no patched version. |
+| [cedar-policy/cedar](https://github.com/cedar-policy/cedar), [sigstore/cosign](https://github.com/sigstore/cosign), [anchore/grype](https://github.com/anchore/grype) | Apache-2.0 | — | Candidates, not adopted. |
+| [psf/black](https://github.com/psf/black), [PyCQA/isort](https://github.com/PyCQA/isort), [pre-commit/pre-commit](https://github.com/pre-commit/pre-commit) | MIT | — | Rejected as overlapping with `ruff` and `prek`. Not a license finding. |
+| [PyCQA/flake8](https://github.com/PyCQA/flake8), [microsoft/pyright](https://github.com/microsoft/pyright) | MIT | — | Rejected as overlapping with `ruff` and `ty`. Identifier taken from their license files. |
+| [python/mypy](https://github.com/python/mypy) | MIT, with PSF-licensed portions | — | Rejected as overlapping with `ty`. Terms taken from its `LICENSE` file. |
+
+- OPA `1.23.3` fixes these advisories: [GHSA-5g9p-48c5-fv9h](https://github.com/open-policy-agent/opa/security/advisories/GHSA-5g9p-48c5-fv9h) (medium), [GHSA-7f3v-xhx9-r8wj](https://github.com/open-policy-agent/opa/security/advisories/GHSA-7f3v-xhx9-r8wj) (high), [GHSA-3vxw-p2w9-mgrj](https://github.com/open-policy-agent/opa/security/advisories/GHSA-3vxw-p2w9-mgrj) (medium), [GHSA-j899-53v3-qr3r](https://github.com/open-policy-agent/opa/security/advisories/GHSA-j899-53v3-qr3r) (medium), [GHSA-23v7-jj5x-3vqm](https://github.com/open-policy-agent/opa/security/advisories/GHSA-23v7-jj5x-3vqm) (high), [GHSA-9fg8-2894-vcxm](https://github.com/open-policy-agent/opa/security/advisories/GHSA-9fg8-2894-vcxm) (high), [GHSA-vr2q-gvqr-8546](https://github.com/open-policy-agent/opa/security/advisories/GHSA-vr2q-gvqr-8546) (high).
+- One vulnerability exception is active until 2027-01-15 in `.github/osv-scanner.toml`: [GHSA-rr9w-vmjp-9cg9](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9) in `pillow` `13.0.0`, which has no patched release.

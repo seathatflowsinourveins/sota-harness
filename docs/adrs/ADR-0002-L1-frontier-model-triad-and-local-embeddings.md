@@ -29,3 +29,17 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 
 - `policy/sota_harness.rego` rejects any superseded model slug from active configuration.
 - Independent cross-family blind reviews remain guaranteed across Anthropic, OpenAI, and Google.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [Anthropic models](https://platform.claude.com/docs/en/models/overview) | Proprietary API | `claude-opus-5-6`, `claude-sonnet-5-6` | Both identifiers are listed on the vendor page. |
+| [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | Proprietary API | `gpt-6.3-astra` | The identifier has its own vendor page. |
+| [Gemini models](https://ai.google.dev/gemini-api/docs/models) | Proprietary API | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` | All three identifiers are listed on the vendor page. |
+| [ollama/ollama](https://github.com/ollama/ollama) | MIT | — | Active, not archived. Serves embeddings on loopback only. |
+| [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m) | Apache-2.0 | `embeddinggemma-2:740m` | The tag exists in the Ollama library. License from the [publisher's model card](https://huggingface.co/google/embeddinggemma-2), which also requires following the Gemma Prohibited Use Policy. |
+
+- The hosted models are proprietary services, so no OSI license applies to them.

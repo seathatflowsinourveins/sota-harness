@@ -33,3 +33,18 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns, and frag
 ## Consequences
 
 - Minimal startup modal friction (Claude Code may still prompt once for first-use project `.mcp.json` approval per native client rules), zero stale bot references, and a version-controlled secret-deny baseline ready to propagate to Mac and WSL Claude profiles.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [stablyai/orca](https://github.com/stablyai/orca/releases/tag/v1.4.315) | MIT | `1.4.315` | Released 2026-12-19. |
+| [anthropics/claude-code](https://github.com/anthropics/claude-code/releases/tag/v2.1.354) | Not OSI: [Anthropic Commercial Terms](https://www.anthropic.com/legal/commercial-terms), per its `LICENSE.md` | `2.1.354` | Released 2026-12-21. First-party vendor CLI. |
+| [openai/codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0) | Apache-2.0 | `0.179.0` | Released 2026-12-17. |
+| [google-antigravity/antigravity-cli](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.1) | None declared on GitHub | `1.6.1` | Released 2026-12-18. First-party vendor CLI. |
+| [Claude Code permissions](https://code.claude.com/docs/en/permissions) | Vendor docs | — | States that file rules do not cover a subprocess that opens files itself. The vendor's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off by default, is not enabled here, and is described there as not being a security boundary. The subprocess gap stays open at repository level. |
+
+- Versions are the Mac observations in `[layers.L2].observed_mac`, not lockfile pins.
+- `Claude Code` and `Antigravity` are not OSI-licensed. They are used as first-party vendor harnesses for their own model families.

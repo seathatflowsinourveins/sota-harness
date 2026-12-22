@@ -28,3 +28,23 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 
 - Zero framework lock-in and zero unmaintained orchestration wrappers.
 - Every durable workflow choice remains strictly OSI-licensed and verified under `uv.lock` + `osv-scanner`.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai/releases/tag/v2.81.0) | MIT | `2.81.0` | Released 2026-12-11. `pydantic-ai-slim` is locked in `uv.lock`. |
+| [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.7.0) | MIT | `3.7.0` | Released 2026-11-24. Locked in `uv.lock`. |
+| [google/adk-python](https://github.com/google/adk-python) | Apache-2.0 | — | Candidate, not adopted. |
+| [temporalio/temporal](https://github.com/temporalio/temporal) | MIT | — | Candidate, not adopted. |
+| [aaif-goose/goose](https://github.com/aaif-goose/goose) | Apache-2.0 | — | Candidate, not adopted. |
+| [OpenHands/OpenHands](https://github.com/OpenHands/OpenHands) | MIT | — | Candidate, not adopted. |
+| [openai/symphony](https://github.com/openai/symphony) | Apache-2.0 | — | Candidate, not adopted. Latest release 2026-09-15. |
+| [langchain-ai/langchain](https://github.com/langchain-ai/langchain), [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph), [crewAIInc/crewAI](https://github.com/crewAIInc/crewAI) | MIT | — | Rejected as heavier abstractions. None is archived; this is a design choice, not a license finding. |
+| [microsoft/semantic-kernel](https://github.com/microsoft/semantic-kernel) | MIT | — | Rejected. Not archived, but its README names Microsoft Agent Framework as the successor. |
+| [microsoft/autogen](https://github.com/microsoft/autogen) | CC-BY-4.0 (docs), MIT (code) | — | Rejected. The repository is archived. |
+| [restatedev/restate](https://github.com/restatedev/restate) | BUSL-1.1 | — | Rejected. Not OSI-approved; identifier taken from its `LICENSE` file. |
+
+- This table supports the abstraction, archival and license reasons above. It cites no source for the churn or supply-chain reasons.

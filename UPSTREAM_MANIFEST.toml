@@ -26,7 +26,7 @@ name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
 pins = { mise = "2026.12.8", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
-python_security_patch_exemption = { version = "3.13.18", artifact_tag = "20261215", published_utc = "2026-12-15T21:46:23Z", cooldown_complete_utc = "2026-12-22T21:47:00Z", rationale = "expedited upstream security release (python.org/downloads/release/python-31318/)" }
+python_security_patch_exemption = { version = "3.13.18", artifact_tag = "20261215", published_utc = "2026-12-15T21:46:23Z", cooldown_complete_utc = "2026-12-22T21:47:00Z", rationale = "For the floating python = 3.13 request, mise's python backend resolves the latest upstream build tag regardless of minimum_release_age (python.compile unset), so mise lock selected 20261215 over already-cooled 20261211. It delivers Python 3.13.18 (2026-10-25 expedited security release, python.org/downloads/release/python-31318/) with 2026-12-15 packaging fixes, not a new Python 3.13 CVE patch. 7d cooldown clears 2026-12-22T21:46:23Z." }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
 [layers.L1]
