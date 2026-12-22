@@ -14,6 +14,7 @@ policy:
     opa test --fail-on-empty policy -v
 
 security:
+    MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64
     ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
