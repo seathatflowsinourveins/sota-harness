@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from urllib.parse import quote
 
 
 def _run_isolated(code: str, *args: str) -> None:
@@ -71,7 +72,11 @@ def test_l4_dbos_sqlite_workflow_is_durable(tmp_path: Path) -> None:
         assert stored == (workflow_id, app_name, "SUCCESS", {"doubled": 42})
         assert [step["output"] for step in steps] == [42]
     """
-    _run_isolated(code, f"sqlite:///{tmp_path / 'dbos.sqlite'}")
+    # Unquoted, the "?" would start the URL query and SQLite would open `tmp_path / "dir"` instead.
+    db_path = tmp_path / "dir?q" / "dbos.sqlite"
+    db_path.parent.mkdir()
+    _run_isolated(code, f"sqlite:///{quote(str(db_path), safe='/')}")
+    assert db_path.is_file()
 
 
 def test_l5_mcp_types_json_round_trip() -> None:
@@ -87,7 +92,9 @@ def test_l5_mcp_types_json_round_trip() -> None:
             except ValidationError as exc:
                 [error] = exc.errors()
                 return error["type"], error["loc"]
-            assert json.loads(parsed.model_dump_json(by_alias=True, exclude_none=True)) == wire
+            dumped = json.loads(parsed.model_dump_json(by_alias=True, exclude_none=True))
+            # Compared as JSON text, because Python dicts treat True == 1 and False == 0.
+            assert json.dumps(dumped, sort_keys=True) == json.dumps(wire, sort_keys=True)
             return parsed
 
         hints, caps = {"readOnlyHint": True}, {"tools": {"listChanged": False}}
