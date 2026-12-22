@@ -33,6 +33,12 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
   - **Limit:** This does not stop a process running as the same user, which can change the copy's permissions or read the client key. The gateway checks only a request's top-level model, not models used by a provider's server-side tools.
   - **Least privilege:** `just eval-banked` resolves only `OMNIROUTE_MASTER_API_KEY` and unsets the provider key variables. `DOTENV_PATH=/dev/null` keeps promptfoo from loading them back from a local `.env` (tested with promptfoo `0.128.0`).
   - **Verified binary:** `just gateway-validate` compares the installed binary with the digest above for its platform before running it, then validates temporary copies of both files with placeholder keys.
+- Run the banked gateway on the Linux host as the systemd user unit `configs/systemd/sota-agentgateway.service`:
+  - **Staged copies:** Each start copies the binary (`0500`) and the banked config (`0400`) to `%t/sota-agentgateway/`, a `0700` directory. `ExecStopPost` deletes both.
+  - **Checked before start:** `just gateway-validate-runtime` refuses links, other modes, a config that differs from the tracked file, and a binary whose digest is not the one above. Only then does it run the staged binary with `--validate-only`, using `env -i` and placeholder keys. It returns the binary's exit code, so a failure stops that start attempt. systemd retries every 5 seconds until the cause is fixed or the unit is stopped.
+  - **Pinned tools:** The unit calls `just`, `yq`, and `fnox` by their full `mise` install paths, not through shims. Contract tests and CI compare those versions with `UPSTREAM_MANIFEST.toml` `[layers.L0]`.
+  - **Environment:** `UnsetEnvironment=` drops inherited proxy settings and `ADMIN_ADDR`, `STATS_ADDR`, and `READINESS_ADDR`.
+  - **Keys:** `fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY` resolves only those four keys. The unit file holds none.
 - **Rejected:** `litellm` (supply-chain/OSV risk), archived `tensorzero`, stale `Portkey-AI/gateway`, and OAuth-proxying `CLIProxyAPI`.
 
 ## Consequences

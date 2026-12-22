@@ -141,6 +141,7 @@ EXPECTED_CODEX_PROFILES = {
 BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
+GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
@@ -234,6 +235,13 @@ HOSTILE_EVAL_ENV = {
     "ALL_PROXY": "socks5://proxy.invalid:1080",
     "http_proxy": "http://proxy.invalid:8080",
     "UNEXPECTED_SECRET": "leaked",
+}
+VALIDATE_RUNTIME_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "OMNIROUTE_MASTER_API_KEY": "placeholder",
+    "OPENAI_API_KEY": "placeholder",
+    "ANTHROPIC_API_KEY": "placeholder",
+    "GEMINI_API_KEY": "placeholder",
 }
 # A /bin/sh stub may set these for itself; `env -i` passes none of them.
 SHELL_OWN_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
@@ -513,7 +521,7 @@ def _banked_eval_pairs() -> list[tuple[str, str]]:
 
 
 def _run_just_with_stubs(
-    recipe: str, stub_dir: Path, stubs: dict[str, str], env: dict[str, str]
+    recipe: str, stub_dir: Path, stubs: dict[str, str], env: dict[str, str], *args: str
 ) -> subprocess.CompletedProcess[str]:
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
@@ -522,7 +530,7 @@ def _run_just_with_stubs(
         (stub_dir / name).chmod(0o755)
     path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
     return subprocess.run(
-        [just, recipe],
+        [just, recipe, *args],
         cwd=REPO_ROOT,
         env={**os.environ, **env, "PATH": path},
         text=True,
@@ -1188,6 +1196,142 @@ def test_gateway_validate_runs_the_pinned_binary_on_temporary_copies(tmp_path: P
     for copy in copies:
         assert not copy.resolve().is_relative_to(REPO_ROOT.resolve())
         assert not copy.exists(), "The temporary copy was left behind"
+
+
+def _run_gateway_validate_runtime(
+    tmp_path: Path, exit_code: int = 0, case: str = "valid"
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """Run the recipe on staged copies. The fake gateway records its arguments and environment."""
+    calls = tmp_path / "calls"
+    calls.mkdir()
+    runtime = tmp_path / "run time"
+    runtime.mkdir()
+    gateway, config = runtime / "agentgateway", runtime / Path(BANKED_GATEWAY).name
+    # Values are recorded only for the fixed names, so a regression cannot write secrets to disk.
+    fixed = "|".join(VALIDATE_RUNTIME_ENV)
+    gateway.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{calls}/args'\n"
+        f"env | cut -d= -f1 > '{calls}/names'\n"
+        f"env | grep -E '^({fixed})=' > '{calls}/values'\nexit {exit_code}\n",
+        encoding="utf-8",
+    )
+    digest = hashlib.sha256(gateway.read_bytes()).hexdigest()
+    shutil.copyfile(REPO_ROOT / BANKED_GATEWAY, config)
+    if case == "digest":
+        digest = "0" * 64
+    elif case == "drift":
+        config.write_text(config.read_text(encoding="utf-8") + "# drift\n", encoding="utf-8")
+    gateway.chmod(0o755 if case == "bin-mode" else 0o500)
+    config.chmod(0o644 if case == "config-mode" else 0o400)
+    if case in {"bin-link", "config-link"}:
+        path = gateway if case == "bin-link" else config
+        path.symlink_to(path.rename(tmp_path / "target"))
+    key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
+    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
+    # The recipe must use the yq passed to it, not the first one in PATH.
+    stubs = {"yq": "exit 1", "pinned yq": f"[ \"$*\" = '{query}' ] && echo {digest}"}
+    hostile = dict.fromkeys(VALIDATE_RUNTIME_ENV.keys() - {"PATH"}, "inherited")
+    env = {**HOSTILE_EVAL_ENV, **hostile, "ADMIN_ADDR": "192.0.2.1:15000"}
+    binary = os.path.relpath(gateway, REPO_ROOT) if case == "relative" else str(gateway)
+    args = (binary, str(config), str(tmp_path / "pinned yq"))
+    res = _run_just_with_stubs("gateway-validate-runtime", tmp_path, stubs, env, *args)
+    return res, calls, config
+
+
+def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> None:
+    res, calls, config = _run_gateway_validate_runtime(tmp_path)
+    assert res.returncode == 0, res.stderr
+    args = (calls / "args").read_text(encoding="utf-8").splitlines()
+    assert args == ["--validate-only", "-f", str(config)]
+    names = set((calls / "names").read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert names == set(VALIDATE_RUNTIME_ENV)
+    assert set((calls / "values").read_text(encoding="utf-8").splitlines()) == {
+        f"{name}={value}" for name, value in VALIDATE_RUNTIME_ENV.items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("bin-mode", "binary mode must be 500, got 755"),
+        ("config-mode", "config mode must be 400, got 644"),
+        ("bin-link", "binary is a link"),
+        ("config-link", "config is a link"),
+        ("digest", "agentgateway SHA-256 mismatch"),
+        ("drift", "config differs from the tracked banked config"),
+        ("relative", "binary path must be absolute"),
+    ],
+)
+def test_gateway_validate_runtime_refuses_before_running(
+    tmp_path: Path, case: str, reason: str
+) -> None:
+    res, calls, _ = _run_gateway_validate_runtime(tmp_path, case=case)
+    assert res.returncode != 0
+    assert reason in res.stderr
+    assert list(calls.iterdir()) == [], "The gateway binary ran before every check passed"
+
+
+def test_gateway_validate_runtime_keeps_the_exit_code(tmp_path: Path) -> None:
+    res, calls, _ = _run_gateway_validate_runtime(tmp_path, exit_code=7)
+    assert res.returncode == 7, res.stderr
+    assert (calls / "args").exists()
+
+
+def test_systemd_gateway_unit_contract() -> None:
+    tracked = {p for p in _git_tracked_files() if p.startswith("configs/systemd/")}
+    assert tracked == {GATEWAY_UNIT}
+    text = (REPO_ROOT / GATEWAY_UNIT).read_text(encoding="utf-8")
+    assert "0.0.0.0" not in text  # noqa: S104
+    assert "$" not in text, "Keys must come from fnox, not from the unit"
+    assert FORBIDDEN_PORTS.isdisjoint(int(number) for number in re.findall(r"\d+", text))
+
+    sections: dict[str, list[str]] = {}
+    for line in filter(None, text.splitlines()):
+        if line.startswith("["):
+            assert line not in sections, f"Duplicate section {line} in {GATEWAY_UNIT}"
+            sections[line] = []
+        else:
+            sections[next(reversed(sections))].append(line)
+    assert list(sections) == ["[Unit]", "[Service]", "[Install]"]
+
+    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "layers"
+    ]
+    version = layers["L5"]["agentgateway_version"]
+    description, *unit = sections["[Unit]"]
+    assert description.startswith("Description=") and f"(agentgateway v{version}, " in description
+    assert unit == ["After=network.target"]
+    assert sections["[Install]"] == ["WantedBy=default.target"]
+    just, yq, fnox = (
+        f"%h/.local/share/mise/installs/{tool}/{layers['L0']['pins'][tool]}/{tool}"
+        for tool in ("just", "yq", "fnox")
+    )
+    repo, runtime = "%h/sota-harness", "%t/sota-agentgateway"
+    binary, config = f"{runtime}/agentgateway", f"{runtime}/agentgateway.banked.yaml"
+    keys = "OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY"
+    # Comparing the whole section also rejects an added directive and a changed order.
+    assert sections["[Service]"] == [
+        "Type=simple",
+        f"WorkingDirectory={repo}",
+        "RuntimeDirectory=sota-agentgateway",
+        "RuntimeDirectoryMode=0700",
+        "UMask=0077",
+        "Environment=PATH=/usr/local/bin:/usr/bin:/bin",
+        "Environment=NO_PROXY=127.0.0.1",
+        "Environment=no_proxy=127.0.0.1",
+        "UnsetEnvironment=ADMIN_ADDR STATS_ADDR READINESS_ADDR "
+        "HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy",
+        f"ExecStartPre=/usr/bin/rm -f {binary} {config}",
+        f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway {binary}",
+        f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
+        f"ExecStartPre={just} --justfile {repo}/justfile --working-directory {repo} "
+        f"gateway-validate-runtime {binary} {config} {yq}",
+        f"ExecStart={fnox} --no-defaults --profile banked_api exec --only {keys} "
+        f"-- {binary} -f {config}",
+        f"ExecStopPost=-/usr/bin/rm -f {binary} {config}",
+        "Restart=on-failure",
+        "RestartSec=5s",
+    ]
 
 
 def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
