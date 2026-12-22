@@ -38,6 +38,50 @@ sbom:
 eval-promptfoo:
     env PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share
 
+install-hooks:
+    prek install
+
+sync-codex-profiles:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${CODEX_HOME:-$HOME/.codex}"
+    files=(configs/codex/{fast,standard,deep,adversarial}.config.toml)
+    if [[ -L "$dir" || -L "$dir/config.toml" ]]; then
+      echo "Refusing a linked Codex directory or config.toml" >&2
+      exit 1
+    fi
+    for file in "${files[@]}"; do
+      dest="$dir/${file##*/}"
+      if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) || "$dest" -ef "$dir/config.toml" ]]; then
+        echo "Unsafe profile destination for ${file##*/}" >&2
+        exit 1
+      fi
+    done
+    mkdir -p -- "$dir"
+    install -m 0600 -- "${files[@]}" "$dir/"
+
+doctor: gateway-validate prek-validate
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for file in configs/codex/{fast,standard,deep,adversarial}.config.toml; do
+      dest="${CODEX_HOME:-$HOME/.codex}/${file##*/}"
+      if [[ ! -f "$dest" || -L "$dest" ]] || ! cmp -s "$file" "$dest"; then
+        echo "Missing or different Codex profile ${file##*/}" >&2
+        exit 1
+      fi
+    done
+    jq -se --slurpfile template configs/claude/settings.template.json '
+      length == 1 and (.[0] |
+        (has("sandbox") | not) and
+        ($template[0].permissions.deny - .permissions.deny == []) and
+        (.permissions | all((.deny[], .allow[]?, .ask[]?); startswith("Write(") | not)))
+    ' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" >/dev/null 2>&1 || {
+      echo "Cannot verify Claude settings against the template" >&2
+      exit 1
+    }
+    echo "Validated gateway and prek configs. Codex profile and Claude rule comparison passed. This does not prove security." \
+      "Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams, Ollama, strict parsing and file races."
+
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 

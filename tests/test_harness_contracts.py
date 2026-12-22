@@ -970,6 +970,96 @@ def test_banked_gateway_and_eval_contract() -> None:
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
 
 
+def test_install_hooks(tmp_path: Path) -> None:
+    stub = 'echo "$*" >> "$HOME/calls"'
+    res = _run_just_with_stubs("install-hooks", tmp_path, {"prek": stub}, {"HOME": str(tmp_path)})
+    assert res.returncode == 0, res.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == ["install"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "dangling", "dir", "config", "hardlink", "home"])
+def test_sync_preflight(tmp_path: Path, kind: str) -> None:
+    dest = tmp_path / "profiles"
+    dest.mkdir()
+    config, last = dest / "config.toml", dest / "adversarial.config.toml"
+    target = tmp_path / "target"
+    target.write_text("original")
+    if kind == "config":
+        config.symlink_to(last)
+    elif kind == "home":
+        (tmp_path / "alias").symlink_to(dest)
+    elif kind == "dir":
+        last.mkdir()
+    elif kind == "hardlink":
+        config.write_text("unchanged")
+        last.hardlink_to(config)
+    else:
+        last.symlink_to(target if kind == "symlink" else dest / "missing")
+    before = set(dest.iterdir())
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / "alias" if kind == "home" else dest)}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode != 0
+    assert "Refusing" in res.stderr or "Unsafe profile" in res.stderr
+    assert target.read_text() == "original"
+    assert set(dest.iterdir()) == before
+    assert last.is_symlink() == (kind in {"symlink", "dangling"})
+
+
+@pytest.mark.parametrize(
+    "case",
+    list(EXPECTED_CODEX_PROFILES)
+    + ["good", "link", "missing", "allow", "ask", "deny", "sandbox", "bad", "multi"],
+)
+def test_host_doctor(tmp_path: Path, case: str) -> None:
+    env = {"HOME": str(tmp_path), "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}
+    dest = tmp_path / (".codex" if case == "good" else "other")
+    profile = dest / "fast.config.toml"
+    if case != "good":
+        env["CODEX_HOME"] = str(dest)
+        dest.mkdir()
+        profile.write_text("old")
+        (dest / "config.toml").write_text("keep")
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode == 0, res.stderr
+    if case != "good":
+        assert (dest / "config.toml").read_text() == "keep"
+    for name in EXPECTED_CODEX_PROFILES:
+        path = dest / f"{name}.config.toml"
+        assert path.read_bytes() == (REPO_ROOT / "configs/codex" / path.name).read_bytes()
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    marker = "fake-marker"
+    cfg = json.loads((REPO_ROOT / "configs/claude/settings.template.json").read_text())
+    cfg["env"]["SAMPLE"] = marker
+    rules = cfg["permissions"]
+    rules["deny"].append("Read(extra)")
+    if case in EXPECTED_CODEX_PROFILES:
+        (dest / f"{case}.config.toml").write_text("drift")
+    elif case == "link":
+        profile.rename(tmp_path / "same")
+        profile.symlink_to(tmp_path / "same")
+    elif case == "missing":
+        rules["deny"].pop(0)
+    elif case in {"allow", "ask", "deny"}:
+        rules.setdefault(case, []).append("Write(example)")
+    elif case == "sandbox":
+        cfg["sandbox"] = None
+    elif case == "bad":
+        rules["deny"] = marker
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
+    gateway = "echo gateway-called"
+    digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
+    stubs = {"agentgateway": gateway, "yq": f"echo {digest}", "prek": 'echo "prek-called $*"'}
+    res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
+    assert marker not in res.stdout + res.stderr
+    assert res.stdout.count("gateway-called") == 2
+    assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
+    assert (res.returncode == 0) == (case == "good"), res.stderr
+    if case == "good":
+        assert re.search(r"comparison.*security.*Skipped hook", res.stdout.splitlines()[-1])
+
+
 def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:
     marker = tmp_path / "executed"
     res = _run_just_with_stubs(
