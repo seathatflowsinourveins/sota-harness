@@ -20,7 +20,7 @@ def banked_gateway_hydrogen_smoke() -> Task:
         ],
         solver=generate(),
         scorer=pattern(
-            r"^\s*(claude-opus-5-6 gpt-6\.3-astra gemini-4-neon)\s*$",
+            r"\A(claude-opus-5-6 gpt-6\.3-astra gemini-4-neon)\Z",
             ignore_case=False,
         ),
     )

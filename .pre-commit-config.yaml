@@ -45,6 +45,6 @@ repos:
         pass_filenames: false
       - id: zero-self-invention-files
         name: reject custom non-test scripts
-        entry: bash -euo pipefail -c 'bad="$(git ls-files -z -- "*.py" "*.sh" "*.bash" "*.zsh" "*.js" "*.mjs" "*.cjs" "*.ts" "*.rb" "*.pl" ":!tests/" | tr "\0" "\n")"; if [ -n "$bad" ]; then printf "zero self-invention violation:\n%s\n" "$bad" >&2; exit 1; fi'
+        entry: bash -euo pipefail -c 'bad="$(git ls-files -z -- "*.py" "*.sh" "*.bash" "*.zsh" "*.js" "*.mjs" "*.cjs" "*.ts" "*.rb" "*.pl" ":!tests/" | tr "\0" "\n")"; sb="$(git ls-files -z -- ":!tests/" | while IFS= read -r -d "" f; do if [ -f "$f" ] && [ "$(LC_ALL=C head -c 2 -- "$f" | od -An -tx1 | tr -d " \n")" = "2321" ]; then printf "%s\n" "$f"; fi; done)"; if [ -n "$bad$sb" ]; then printf "zero self-invention violation:\n%s\n%s\n" "$bad" "$sb" >&2; exit 1; fi'
         language: system
         pass_filenames: false

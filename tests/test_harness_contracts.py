@@ -205,13 +205,42 @@ EXPECTED_BANKED_LLM = {
         )
     ],
 }
-EVAL_BANKED_COMMAND = (
-    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '"
-    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    'OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null '
-    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share'"
-)
+EVAL_BANKED_BODY = [
+    ["#!/usr/bin/env bash"],
+    ["set -euo pipefail"],
+    ['mise_bin="$(command -v mise || true)"'],
+    ["resolve_real() {"],
+    ['  local name="$1" p'],
+    ['  p="$(command -v "$name")" || { echo "$name is not installed" >&2; exit 1; }'],
+    ['  if [[ -n "$mise_bin" && "$p" -ef "$mise_bin" ]]; then p="$(mise which "$name")"; fi'],
+    [
+        '  if [[ -n "$mise_bin" && "$p" -ef "$mise_bin" ]]; then '
+        'echo "refusing mise shim for $name: $p" >&2; exit 1; fi'
+    ],
+    ["  printf '%s\\n' \"$p\""],
+    ["}"],
+    ['fnox_bin="$(resolve_real fnox)"'],
+    ['promptfoo_bin="$(resolve_real promptfoo)"'],
+    ['node_bin="$(resolve_real node)"'],
+    ["env_args=("],
+    ['  "PATH=$(dirname "$node_bin"):/usr/local/bin:/usr/bin:/bin"'],
+    ['  "HOME=$HOME"'],
+    ['  "TMPDIR=${TMPDIR:-/tmp}"'],
+    ['  "DOTENV_PATH=/dev/null"'],
+    ['  "NO_PROXY=127.0.0.1"'],
+    ['  "no_proxy=127.0.0.1"'],
+    ['  "PROMPTFOO_DISABLE_TELEMETRY=true"'],
+    [")"],
+    ['if [[ -n "${FNOX_CONFIG_DIR:-}" ]]; then'],
+    ['  env_args+=("FNOX_CONFIG_DIR=$FNOX_CONFIG_DIR")'],
+    ["fi"],
+    ['exec env -i "${env_args[@]}" \\'],
+    ['  "$fnox_bin" --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- \\'],
+    [
+        '  "$promptfoo_bin" eval --config configs/evals/promptfooconfig.banked.yaml '
+        "--no-write --no-cache --no-share"
+    ],
+]
 EVAL_BANKED_FIXED_ENV = {
     "OMNIROUTE_MASTER_API_KEY": "placeholder",
     "DOTENV_PATH": "/dev/null",
@@ -223,18 +252,23 @@ EVAL_INSPECT_BODY = [
     ["#!/usr/bin/env bash"],
     ["set -euo pipefail"],
     ['repo="$PWD"'],
+    ['inspect_bin="$repo/.venv/bin/inspect"'],
+    [
+        '[[ -x "$inspect_bin" ]] || '
+        '{ echo "missing locked $inspect_bin; run just sync" >&2; exit 1; }'
+    ],
+    ['mise_bin="$(command -v mise || true)"'],
     ["resolve_real() {"],
     ['  local name="$1" p'],
     ['  p="$(command -v "$name")" || { echo "$name is not installed" >&2; exit 1; }'],
-    ['  if [[ "$p" == */mise/shims/* ]]; then p="$(mise which "$name")"; fi'],
+    ['  if [[ -n "$mise_bin" && "$p" -ef "$mise_bin" ]]; then p="$(mise which "$name")"; fi'],
     [
-        '  if [[ "$p" == */mise/shims/* ]]; then '
+        '  if [[ -n "$mise_bin" && "$p" -ef "$mise_bin" ]]; then '
         'echo "refusing mise shim for $name: $p" >&2; exit 1; fi'
     ],
     ["  printf '%s\\n' \"$p\""],
     ["}"],
     ['fnox_bin="$(resolve_real fnox)"'],
-    ['uv_bin="$(resolve_real uv)"'],
     ['jq_bin="$(resolve_real jq)"'],
     ['tmp="$(mktemp -d)"'],
     ["trap 'rm -rf \"$tmp\"' EXIT"],
@@ -259,11 +293,10 @@ EVAL_INSPECT_BODY = [
     ["    export OPENAI_BASE_URL=http://127.0.0.1:20128/v1"],
     ['    cd "$1"'],
     [
-        '    exec "$3" --project "$2" run --no-sync inspect eval '
-        '"$2/tests/eval_inspect_banked.py" --model openai/gemini/gemini-4-hydrogen '
-        "--log-format json --display plain"
+        '    exec "$3" eval "$2/tests/eval_inspect_banked.py" '
+        "--model openai/gemini/gemini-4-hydrogen --log-format json --display plain"
     ],
-    ['  \' _ "$tmp" "$repo" "$uv_bin"'],
+    ['  \' _ "$tmp" "$repo" "$inspect_bin"'],
     ["shopt -s nullglob"],
     ['logs=("$tmp/logs"/*.json)'],
     [
@@ -271,9 +304,8 @@ EVAL_INSPECT_BODY = [
         '{ echo "expected exactly 1 inspect json log, got ${#logs[@]}" >&2; exit 1; }'
     ],
     [
-        '"$jq_bin" -e '
-        "'.status == \"success\" and (.results.scores[0].metrics.accuracy.value == 1.0)' "
-        '"${logs[0]}" >/dev/null'
+        '"$jq_bin" -se \'length == 1 and .[0].status == "success" and '
+        '(.[0].results.scores[0].metrics.accuracy.value == 1.0)\' "${logs[0]}" >/dev/null'
     ],
 ]
 EVAL_INSPECT_FIXED_ENV = {
@@ -645,13 +677,35 @@ def test_zero_non_test_python_files() -> None:
     assert non_test == [], f"Unexpected non-test Python files: {non_test}"
 
 
+def _non_test_shebang_files() -> list[str]:
+    res = subprocess.run(
+        ["git", "ls-files", "-z", "--", ":!tests/"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+    )
+    hits: list[str] = []
+    for rel in res.stdout.decode("utf-8").split("\0"):
+        if not rel:
+            continue
+        path = REPO_ROOT / rel
+        if path.is_file():
+            with path.open("rb") as fh:
+                if fh.read(2) == b"#!":
+                    hits.append(rel)
+    return hits
+
+
 def test_zero_non_test_script_files() -> None:
     non_test = [
         p
         for p in _git_tracked_files()
         if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
     ]
-    assert non_test == [], f"Unexpected non-test script files: {non_test}"
+    shebangs = _non_test_shebang_files()
+    assert non_test == [] and shebangs == [], (
+        f"Unexpected non-test script files: {sorted(set(non_test + shebangs))}"
+    )
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1199,24 +1253,49 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     assert just is not None, "just CLI must be installed"
     dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
     recipe = json.loads(dump)["recipes"]["eval-banked"]
-    assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
+    assert recipe["body"] == EVAL_BANKED_BODY
     assert recipe["dependencies"] == []
-    # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
+    assert recipe["shebang"] is True
+    fnox_args, fnox_names = tmp_path / "fnox_args", tmp_path / "fnox_names"
     names, values = tmp_path / "names", tmp_path / "values"
     fixed = "|".join(EVAL_BANKED_FIXED_ENV)
     res = _run_just_with_stubs(
         "eval-banked",
         tmp_path,
         {
-            "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+            "fnox": f"printf '%s\\n' \"$@\" > '{fnox_args}'\n"
+            f"env | cut -d= -f1 > '{fnox_names}'\n"
+            'while [ "$1" != "--" ]; do shift; done; shift\n'
             'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
             "promptfoo": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
+            "node": "exit 0",
         },
-        HOSTILE_EVAL_ENV,
+        {**HOSTILE_EVAL_ENV, "TMPDIR": str(tmp_path), "FNOX_CONFIG_DIR": str(tmp_path / "fnox")},
     )
     assert res.returncode == 0, res.stderr
+    assert fnox_args.read_text(encoding="utf-8").splitlines()[:7] == [
+        "--no-defaults",
+        "--profile",
+        "banked_api",
+        "exec",
+        "--only",
+        "OMNIROUTE_MASTER_API_KEY",
+        "--",
+    ]
+    assert "placeholder" not in fnox_args.read_text(encoding="utf-8")
+    fnox_received = set(fnox_names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert fnox_received == {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "DOTENV_PATH",
+        "NO_PROXY",
+        "no_proxy",
+        "PROMPTFOO_DISABLE_TELEMETRY",
+        "FNOX_CONFIG_DIR",
+    }
     received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
-    assert received == {"PATH", "HOME", "TMPDIR", *EVAL_BANKED_FIXED_ENV}
+    assert received == {"PATH", "HOME", "TMPDIR", "FNOX_CONFIG_DIR", *EVAL_BANKED_FIXED_ENV}
     assert set(values.read_text(encoding="utf-8").splitlines()) == {
         f"{name}={value}" for name, value in EVAL_BANKED_FIXED_ENV.items()
     }
@@ -1249,8 +1328,29 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
     assert recipe["body"] == EVAL_INSPECT_BODY
     assert recipe["dependencies"] == []
     assert recipe["shebang"] is True
+
+    # Missing locked .venv/bin/inspect must fail closed even if another inspect exists on PATH.
+    bare_repo = tmp_path / "bare"
+    bare_repo.mkdir()
+    shutil.copyfile(REPO_ROOT / "justfile", bare_repo / "justfile")
+    ext_bin = tmp_path / "ext"
+    ext_bin.mkdir()
+    ext_marker = tmp_path / "ext_called"
+    (ext_bin / "inspect").write_text(f"#!/bin/sh\ntouch '{ext_marker}'\n", encoding="utf-8")
+    (ext_bin / "inspect").chmod(0o755)
+    res_missing = subprocess.run(
+        [just, "eval-inspect"],
+        cwd=bare_repo,
+        env={**os.environ, "PATH": f"{ext_bin}{os.pathsep}{os.environ['PATH']}"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res_missing.returncode != 0
+    assert not ext_marker.exists(), "External inspect binary was executed"
+
     fnox_args, fnox_names = tmp_path / "fnox_args", tmp_path / "fnox_names"
-    uv_args, uv_cwd, uv_env_info = tmp_path / "uv_args", tmp_path / "uv_cwd", tmp_path / "uv_env"
+    insp_args, insp_cwd, insp_env = tmp_path / "insp_args", tmp_path / "insp_cwd", tmp_path / "ie"
     names, values = tmp_path / "names", tmp_path / "values"
     fixed = "|".join(EVAL_INSPECT_FIXED_ENV)
     pass_json = json.dumps(
@@ -1259,34 +1359,54 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
     fail_json = json.dumps(
         {"status": "success", "results": {"scores": [{"metrics": {"accuracy": {"value": 0.0}}}]}}
     )
+    multi_json = f'{{"status":"error"}}\n{pass_json}'
     for label, payload, expect_rc in (
         ("pass", pass_json, 0),
         ("bad_score", fail_json, 1),
         ("bad_status", json.dumps({"status": "error"}), 1),
+        ("multi_doc", multi_json, 1),
     ):
         case_dir = tmp_path / label
-        case_dir.mkdir()
-        res = _run_just_with_stubs(
-            "eval-inspect",
-            case_dir,
-            {
-                "fnox": f"printf '%s\\n' \"$@\" > '{fnox_args}'\n"
-                f"env | cut -d= -f1 > '{fnox_names}'\n"
-                'while [ "$1" != "--" ]; do shift; done; shift\n'
-                'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
-                "uv": f"printf '%s\\n' \"$@\" > '{uv_args}'\n"
-                f"pwd > '{uv_cwd}'\n"
-                f"if [ -f .env ] && [ ! -s .env ]; then "
-                f"stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env; fi > '{uv_env_info}'\n"
-                f"env | cut -d= -f1 > '{names}'\n"
-                f"env | grep -E '^({fixed})=' > '{values}'\n"
-                f"printf '%s' '{payload}' > \"$INSPECT_LOG_DIR/run.json\"",
-            },
-            {
+        case_repo = case_dir / "repo"
+        venv_bin = case_repo / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / "justfile", case_repo / "justfile")
+        insp_stub = venv_bin / "inspect"
+        insp_stub.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" > '{insp_args}'\n"
+            f"pwd > '{insp_cwd}'\n"
+            "if [ -f .env ] && [ ! -s .env ]; then "
+            f"stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env; fi > '{insp_env}'\n"
+            f"env | cut -d= -f1 > '{names}'\n"
+            f"env | grep -E '^({fixed})=' > '{values}'\n"
+            f"printf '%s' '{payload}' > \"$INSPECT_LOG_DIR/run.json\"\n",
+            encoding="utf-8",
+        )
+        insp_stub.chmod(0o755)
+        fnox_stub = case_dir / "fnox"
+        fnox_stub.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" > '{fnox_args}'\n"
+            f"env | cut -d= -f1 > '{fnox_names}'\n"
+            'while [ "$1" != "--" ]; do shift; done; shift\n'
+            'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"\n',
+            encoding="utf-8",
+        )
+        fnox_stub.chmod(0o755)
+        res = subprocess.run(
+            [just, "eval-inspect"],
+            cwd=case_repo,
+            env={
+                **os.environ,
                 **HOSTILE_EVAL_ENV,
+                "PATH": f"{case_dir}{os.pathsep}{os.environ['PATH']}",
                 "TMPDIR": str(case_dir),
                 "FNOX_CONFIG_DIR": str(case_dir / "fnox"),
             },
+            text=True,
+            capture_output=True,
+            check=False,
         )
         assert (res.returncode == 0) == (expect_rc == 0), (label, res.returncode, res.stderr)
         if label == "pass":
@@ -1300,7 +1420,7 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
                 "--",
             ]
             assert "placeholder" not in fnox_args.read_text(encoding="utf-8")
-            assert "placeholder" not in uv_args.read_text(encoding="utf-8")
+            assert "placeholder" not in insp_args.read_text(encoding="utf-8")
             fnox_received = (
                 set(fnox_names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
             )
@@ -1313,8 +1433,8 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
                 "INSPECT_LOG_DIR",
                 "FNOX_CONFIG_DIR",
             }
-            assert uv_env_info.read_text(encoding="utf-8").strip() == "400"
-            assert Path(uv_cwd.read_text(encoding="utf-8").strip()) != REPO_ROOT
+            assert insp_env.read_text(encoding="utf-8").strip() == "400"
+            assert Path(insp_cwd.read_text(encoding="utf-8").strip()) != case_repo
             received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
             assert received == {
                 "HOME",
@@ -1327,6 +1447,37 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
             assert set(values.read_text(encoding="utf-8").splitlines()) == {
                 f"{name}={value}" for name, value in EVAL_INSPECT_FIXED_ENV.items()
             }
+
+
+def test_eval_inspect_rejects_mise_dot_shim(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    repo = tmp_path / "repo"
+    venv_bin = repo / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "justfile", repo / "justfile")
+    (venv_bin / "inspect").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (venv_bin / "inspect").chmod(0o755)
+    shims = tmp_path / "mise-home" / "shims"
+    shims.mkdir(parents=True)
+    fake_mise = tmp_path / "mise-bin"
+    fake_mise.write_text(f"#!/bin/sh\necho '{shims}/fnox'\n", encoding="utf-8")
+    fake_mise.chmod(0o755)
+    os.link(fake_mise, shims / "fnox")
+    os.symlink(fake_mise, tmp_path / "mise")
+    dot_path = (
+        f"{tmp_path}/mise-home/./shims{os.pathsep}{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    )
+    res = subprocess.run(
+        [just, "eval-inspect"],
+        cwd=repo,
+        env={**os.environ, "PATH": dot_path},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "refusing mise shim for fnox" in res.stderr
 
 
 def test_inspect_init_dotenv_blocked_by_empty_cwd_dotenv(
@@ -1350,6 +1501,7 @@ def test_eval_inspect_task_discovers_and_scores_offline(
     for label, output, expected in (
         ("exact", target, 1.0),
         ("extra_text", f"{target} extra", 0.0),
+        ("extra_whitespace", f"\n\n{target}\t\n", 0.0),
         ("malformed_ids", "CLAUDE OPUS 5 6 GPT 6.3 ASTRA GEMINI 4 NEON", 0.0),
     ):
         mock = model_mod.get_model(
@@ -1382,8 +1534,17 @@ def test_sota_upstream_frameworks_importable_and_clean(tmp_path: Path) -> None:
     banned = {name.lower().replace("-", "_") for name in raw_banned} | {"talib"}
     assert not (banned & set(sys.modules)), sorted(banned & set(sys.modules))
     mlflow = importlib.import_module("mlflow")
-    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
-    assert isinstance(mlflow.search_experiments(), list)
+    prev_uri = mlflow.get_tracking_uri()
+    prev_env = os.environ.get("MLFLOW_TRACKING_URI")
+    try:
+        mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+        assert isinstance(mlflow.search_experiments(), list)
+    finally:
+        mlflow.set_tracking_uri(prev_uri)
+        if prev_env is None:
+            os.environ.pop("MLFLOW_TRACKING_URI", None)
+        else:
+            os.environ["MLFLOW_TRACKING_URI"] = prev_env
 
 
 @pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
@@ -1490,9 +1651,16 @@ def test_opa_live_policy_allows_repo() -> None:
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
     tracked = _git_tracked_files()
     non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
-    non_test_scripts = [
-        p for p in tracked if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
-    ]
+    non_test_scripts = sorted(
+        {
+            *(
+                p
+                for p in tracked
+                if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
+            ),
+            *_non_test_shebang_files(),
+        }
+    )
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))

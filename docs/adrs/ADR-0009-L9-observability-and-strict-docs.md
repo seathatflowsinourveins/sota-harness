@@ -33,7 +33,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [open-telemetry/opentelemetry-python](https://github.com/open-telemetry/opentelemetry-python/releases/tag/v1.46.1) | Apache-2.0 | `1.46.1` | Released 2026-12-04. API and SDK are locked in `uv.lock`. |
-| [mlflow/mlflow](https://github.com/mlflow/mlflow/releases/tag/v3.18.1) | Apache-2.0 | `3.18.1` | Released 2026-12-09. Locked in `uv.lock`; `pytest` checks temporary `sqlite:///` offline. Owner-side WSL host endpoint forwarded at `127.0.0.1:15000` returned `/health` `OK` and answered `mlflow.search_experiments()` on 2026-12-22 (not yet tracked in repo config). |
+| [mlflow/mlflow](https://github.com/mlflow/mlflow/releases/tag/v3.18.1) | Apache-2.0 | `3.18.1` | Released 2026-12-09. Locked in `uv.lock`; `pytest` checks temporary `sqlite:///` offline. Owner-reported WSL host endpoint forwarded at `127.0.0.1:15000` returned `/health` `OK` and answered `mlflow.search_experiments()` on 2026-12-22 (not tracked in repo config or reproduced in CI). |
 | [grafana/grafana](https://github.com/grafana/grafana) | AGPL-3.0-only | — | Identifier taken from its `LICENSING.md`. No Grafana config is committed here yet. |
 | [zensical/zensical](https://github.com/zensical/zensical/releases/tag/v0.1.6) | MIT | `0.1.6` | Released 2026-12-08. Locked in `uv.lock` and run with `--strict` in both CI jobs. |
 | [mkdocs/mkdocs](https://github.com/mkdocs/mkdocs) | BSD-2-Clause | — | Rejected. Latest release 2024-08-30. |
