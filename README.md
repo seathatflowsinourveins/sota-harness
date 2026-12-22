@@ -13,7 +13,7 @@ just check
 ```
 
 `just install-hooks` installs the prek Git hook for this repository. `just sync-codex-profiles` copies four profiles to `${CODEX_HOME:-$HOME/.codex}` with mode `0600`. Run it while the directory is idle.
-`just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It needs `curl` and `jq`, which `mise.toml` does not install. It also needs `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in the default `~/.claude`, `~/.codex` and `~/.gemini` folders to be links to `~/.agents/CHARTER.md`, and a running Ollama that has `embeddinggemma-2:740m` and only models with a digest pinned in `UPSTREAM_MANIFEST.toml`. It cannot certify security or confirm that commits run prek.
+`just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It needs `agentgateway`, `curl` and `jq`, which `mise.toml` does not install (`just check` needs `jq` too, for its tests). It also needs `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in the default `~/.claude`, `~/.codex` and `~/.gemini` folders to be links to `~/.agents/CHARTER.md`, and a running Ollama that has `embeddinggemma-2:740m` and only models with a digest pinned in `UPSTREAM_MANIFEST.toml`. It cannot certify security or confirm that commits run prek.
 
 Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start a local XERJ node at `http://127.0.0.1:9200` before using XERJ search tools.
 

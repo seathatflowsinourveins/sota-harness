@@ -1,5 +1,5 @@
 # Declarative Promptfoo offline evaluation (echo provider, no model calls).
-description: "sota-harness zero-legacy & pure-upstream contract check"
+description: "sota-harness offline echo fixture smoke check"
 
 providers:
   - id: echo

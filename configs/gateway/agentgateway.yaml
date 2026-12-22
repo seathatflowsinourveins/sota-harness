@@ -1,4 +1,4 @@
-# Loopback-only API-key agentgateway v1.8.1 template (0% consumer OAuth permitted).
+# Loopback-only key-free base agentgateway v1.8.1 template (0% consumer OAuth permitted).
 # Explicit 127.0.0.1 bindings on the stats, readiness, and gateway listeners close
 # all upstream wildcard defaults (0.0.0.0 / ::).
 config:

@@ -49,3 +49,8 @@ repos:
         language: fail
         files: (?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$
         exclude: ^tests/
+      - id: ban-tracked-symlinks
+        name: ban tracked symlinks
+        entry: "Tracked symlinks are forbidden (pure-upstream policy)."
+        language: fail
+        types: [symlink]
