@@ -22,7 +22,7 @@ Agents waste context window tokens re-reading entire repositories when structura
   - `DeusData/codebase-memory-mcp` (`MIT`, observed `0.13.0`) for AST/symbol call-graph indexing.
   - `xerj-org/xerj` (`Apache-2.0` engine source, observed `1.0.0-rc.107`) for local code/hybrid search over stdio MCP.
 - **License exception for the `xerj` prebuilt binary:** release binaries since `rc.101` bundle proprietary model crates that are not in the public source. The `1.0.0-rc.107` binary is accepted for this personal workspace only, as recorded in `UPSTREAM_MANIFEST.toml` `[layers.L6].license_exceptions`.
-  - The bundled model is off unless a node is started with `--facts-model-dir`. Nothing in this repository sets that flag.
+  - The bundled model is off unless a node is started with the `--facts-model-dir` flag or the `XERJ_FACTS_MODEL_DIR` environment variable. This repository sets neither.
   - **Source-build fallback:** the public source builds without those crates: `git clone https://github.com/xerj-org/xerj`, check out `v1.0.0-rc.107`, then run `cargo build --release -p xerj-server` in `engine/`. This is upstream's documented path and has not been tested here.
 - **Tracked Candidates (Not Adopted Yet):** `gastownhall/beads`, `hindsightai/hindsight`, `lancedb/lancedb`.
 - **Excluded (Non-OSI):** `mksglu/context-mode` (`Elastic-2.0`). Its source is itself under a non-OSI license, so unlike `xerj` it has no OSI-licensed build to fall back to.

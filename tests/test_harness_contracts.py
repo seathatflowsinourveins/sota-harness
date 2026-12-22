@@ -129,16 +129,20 @@ REQUIRED_MADR_SECTIONS = (
     "## Primary-Source Evidence",
 )
 EVIDENCE_HEADING_RE = re.compile(r"^## Primary-Source Evidence[ \t]*$", re.MULTILINE)
-ATX_HEADING_RE = re.compile(r"^#{1,6}\s", re.MULTILINE)
+ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s", re.MULTILINE)
 # Fences and comments share one alternation so whichever opens first wins; unclosed ones run to EOF.
 HIDDEN_MARKDOWN_RE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)|\Z)"
+    r"^ {0,3}(?P<ticks>`{3,})[^`\n]*(?:\n.*?(?:^ {0,3}(?P=ticks)`*[ \t]*$|\Z)|\Z)"
+    r"|^ {0,3}(?P<tildes>~{3,})[^\n]*(?:\n.*?(?:^ {0,3}(?P=tildes)~*[ \t]*$|\Z)|\Z)"
     r"|<!--.*?(?:-->|\Z)",
     re.DOTALL | re.MULTILINE,
 )
+# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional numeric port. It
+# must then end at a path, query, fragment, delimiter, or sentence punctuation before a delimiter.
 EVIDENCE_CITATION_RE = re.compile(
-    r"https://[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?::\d+)?(?:/[^\s)>\]\"']*)?"
+    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::\d+)?"
+    r"(?=[/?#]|[.,;:!]*(?:[\s()<>\[\]\"'`|*]|\Z))"
 )
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
@@ -339,7 +343,11 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "trailing whitespace on heading": f"{heading} \t\n\n{link}\n",
         "citation after a closed fence": f"{heading}\n\n```sh\n# note\n```\n\n{link}\n",
         "citation after a closed comment": f"{heading}\n\n<!-- note -->\n{link}\n",
+        "numeric port": f"{heading}\n\nhttps://example.org:8443/x\n",
+        "citation at end of file": f"{heading}\n\nhttps://example.org",
     }
+    for ending in (")", ".", ",", ";", "]", ").", "],"):
+        accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
     rejected = {
         "missing section": f"# ADR\n\n## Consequences\n\n{link}\n",
         "bare scheme": f"{heading}\n\nhttps://\n",
@@ -354,7 +362,22 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "under an adjacent h2": f"{heading}\n## Other\n{link}\n",
         "under an adjacent h3": f"{heading}\n### Other\n{link}\n",
         "inside an adjacent heading": f"{heading}\n### {link}\n",
+        "under an indented heading": f"{heading}\n   ## Other\n{link}\n",
+        "backtick fence with a mixed closer": f"{heading}\n\n```\n```~\n{link}\n```\n",
+        "tilde fence with a mixed closer": f"{heading}\n\n~~~\n~~~`\n{link}\n~~~\n",
     }
+    for authority in (
+        "127.0.0.1",
+        "999.999.999.999",
+        "example.org@localhost",
+        "example.org:443@localhost",
+        "example.org_bad",
+        "example.org:bad",
+        "example.org:80bad",
+        "example.org.123",
+    ):
+        rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
+        rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
     for label, text in accepted.items():
         assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
     for label, text in rejected.items():
