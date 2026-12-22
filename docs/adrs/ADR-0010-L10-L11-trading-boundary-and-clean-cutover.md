@@ -8,17 +8,17 @@ layer: L10-L11
 
 ## Context and Problem Statement
 
-Live trading execution services run on WSL2 and are protected under an active switch freeze until `2026-12-22 21:00 UTC`. Merging foundation resets into live trading prematurely risks disrupting active 24/5 lossless position protection.
+Live trading execution services run on WSL2 and are protected under an active switch freeze until `2026-12-22 21:00 UTC` at the earliest, ending only with the freeze-lift comment on `seathatflowsinourveins/noesis#622`. Merging foundation resets into live trading prematurely risks disrupting active 24/5 lossless position protection.
 
 ## Considered Options
 
-- **Keep `L11` live trading isolated in `seathatflowsinourveins/noesis` until post-freeze (`> 2026-12-22 21:00 UTC`), then cut over cleanly** — Chosen to protect active 24/5 lossless position supervision while launching `sota-harness` immediately.
+- **Keep `L11` live trading isolated in `seathatflowsinourveins/noesis` until post-freeze (`2026-12-22 21:00 UTC` at the earliest, and only after the freeze-lift comment on `seathatflowsinourveins/noesis#622`), then cut over cleanly** — Chosen to protect active 24/5 lossless position supervision while launching `sota-harness` immediately.
 - **Force immediate repo reset/cutover during active freeze** — Rejected because it risks disrupting live position protection and paper-switch verification.
 - **Retain the 5-container MySQL 8.0 `workspace-local` stack permanently** — Rejected in favor of pure `perspective-dev/perspective` + Grafana + Official TradingView Cloud MCP post-freeze.
 
 ## Decision Outcome
 
-- **Strict Isolation Today:** `sota-harness` remains completely broker-free (`MAC_BROKER_PORTS=0`; forbidden ports `4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`). Live trading custody stays isolated in `seathatflowsinourveins/noesis`, untouched until the freeze is lifted (`2026-12-22 21:00 UTC` at the earliest).
+- **Strict Isolation Today:** `sota-harness` remains completely broker-free (`MAC_BROKER_PORTS=0`; forbidden ports `4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`). Live trading custody stays isolated in `seathatflowsinourveins/noesis`, untouched until the freeze-lift comment on `seathatflowsinourveins/noesis#622` (`2026-12-22 21:00 UTC` at the earliest).
 - **Freeze-End Signal:** The end of the `noesis` freeze is announced by a comment on `seathatflowsinourveins/noesis#622`, not by the clock alone. Passing `2026-12-22 21:00 UTC` without that comment does not lift the freeze.
 - **Visualization Winners:** `perspective-dev/perspective` (`Apache-2.0`) + Grafana + Official TradingView Cloud MCP (`https://mcp.tradingview.com/mcp`, zero CDP `:9223`).
 - **Staged Post-Freeze Cutover Checklist (starts only after the freeze-lift comment on `seathatflowsinourveins/noesis#622`):**

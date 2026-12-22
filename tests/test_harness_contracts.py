@@ -472,7 +472,7 @@ def test_agentgateway_sha256_digests_pinned() -> None:
         REPO_ROOT / "docs" / "adrs" / "ADR-0005-L5-protocols-mcp-and-loopback-gateways.md"
     ).read_text(encoding="utf-8")
     for arch, digest in digests.items():
-        assert isinstance(digest, str) and SHA256_HEX_RE.match(digest), (
+        assert isinstance(digest, str) and SHA256_HEX_RE.fullmatch(digest), (
             f"Invalid SHA-256 hex digest for {arch}: {digest!r}"
         )
         arch_label = arch.replace("_", "-")
@@ -531,16 +531,17 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
     locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
     assert tools, "mise.toml [tools] must be non-empty"
-    for tool in tools:
-        entries = locked.get(tool)
-        assert entries, f"mise.lock has no entry for {tool!r}"
-        for entry in entries:
-            for platform in MISE_LOCK_PLATFORMS:
-                checksum = entry.get(f"platforms.{platform}", {}).get("checksum", "")
-                algorithm, _, digest = checksum.partition(":")
-                assert algorithm == "sha256" and SHA256_HEX_RE.match(digest), (
-                    f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
-                )
+    assert set(locked) == set(tools), (
+        f"mise.lock / mise.toml tool drift: {sorted(set(locked) ^ set(tools))}"
+    )
+    for tool, entries in locked.items():
+        assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
+        for platform in MISE_LOCK_PLATFORMS:
+            checksum = entries[0].get(f"platforms.{platform}", {}).get("checksum", "")
+            algorithm, _, digest = checksum.partition(":")
+            assert algorithm == "sha256" and SHA256_HEX_RE.fullmatch(digest), (
+                f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
+            )
 
 
 def test_opa_live_policy_allows_repo() -> None:
