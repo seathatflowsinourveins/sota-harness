@@ -292,6 +292,11 @@ jobs:
               and ($claude[0].effortLevel == $manifest.effort_routing.default)' >/dev/null
           CODEX_FILES="$(git ls-files configs/codex | jq -R . | jq -sc 'sort')"
           jq -en --argjson got "$CODEX_FILES" '$got == ["configs/codex/adversarial.config.toml","configs/codex/config.template.toml","configs/codex/deep.config.toml","configs/codex/fast.config.toml","configs/codex/standard.config.toml"]' >/dev/null
+          git ls-files configs/systemd | jq -R . | jq -se 'sort == ["configs/systemd/sota-agentgateway.service"]' >/dev/null
+          # The unit calls mise binaries by exact path, so each path must name the version pinned in the manifest.
+          jq -Rse --argjson manifest "$MANIFEST_JSON" '
+            [scan("/mise/installs/([^/\\s]+)/([^/\\s]+)/([^/\\s]+)")] | sort
+              == ($manifest.layers.L0.pins | [["fnox", .fnox, "fnox"], ["just", .just, "just"], ["yq", .yq, "yq"]])' configs/systemd/sota-agentgateway.service >/dev/null
           for p in fast standard deep adversarial; do
             PROFILE_JSON="$(yq -o=json "configs/codex/$p.config.toml")"
             CODEX_MODELS="$(jq -ec --arg p "$p" --argjson want "$EXPECTED_EFFORT" --argjson models "$CODEX_MODELS" '
