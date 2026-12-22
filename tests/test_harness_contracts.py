@@ -190,7 +190,15 @@ EXPECTED_BASE_GATEWAY = {
 EXPECTED_BANKED_LLM = {
     "gateways": ["banked-api-loopback"],
     "policies": {
-        "apiKey": {"mode": "strict", "keys": [{"key": "$OMNIROUTE_MASTER_API_KEY"}]},
+        "apiKey": {
+            "mode": "strict",
+            "keys": [
+                {
+                    "key": "$OMNIROUTE_MASTER_API_KEY",
+                    "metadata": {"client": "banked-master"},
+                }
+            ],
+        },
         "authorization": {
             "rules": [
                 {
@@ -205,6 +213,22 @@ EXPECTED_BANKED_LLM = {
                 },
             ]
         },
+        "localRateLimit": [
+            {
+                "type": "requests",
+                "maxTokens": 60,
+                "tokensPerFill": 60,
+                "fillInterval": "60s",
+                "key": "apiKey.client",
+            },
+            {
+                "type": "tokens",
+                "maxTokens": 200000,
+                "tokensPerFill": 200000,
+                "fillInterval": "1h",
+                "key": 'apiKey.client + "/" + llm.requestModel',
+            },
+        ],
     },
     "models": [
         {
@@ -487,6 +511,24 @@ _StrictSafeLoader.add_constructor(
 )
 
 
+class _GatewaySafeLoader(_StrictSafeLoader):
+    """_StrictSafeLoader that also rejects integers not written as plain unsigned base-10."""
+
+
+def _construct_canonical_int(loader: _GatewaySafeLoader, node: yaml.nodes.Node) -> int:
+    if (
+        isinstance(node, yaml.nodes.ScalarNode)
+        and node.style is None
+        and re.fullmatch(r"0|[1-9][0-9]*", node.value)
+    ):
+        return int(node.value)
+    raise ValueError(f"Non-canonical YAML integer {node.value!r}")
+
+
+# Registered here only, so _StrictSafeLoader keeps the default integers for every other YAML file.
+_GatewaySafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_canonical_int)
+
+
 def _loads_json_strict(text: str, label: str) -> object:
     def _no_dup_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
         obj: dict[str, object] = {}
@@ -504,6 +546,28 @@ def _loads_yaml_strict(text: str, label: str) -> object:
         return yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506
     except ValueError as exc:
         raise ValueError(f"{exc} in {label}") from exc
+
+
+def _loads_gateway_yaml_strict(text: str, label: str) -> object:
+    try:
+        return yaml.load(text, Loader=_GatewaySafeLoader)  # noqa: S506
+    except ValueError as exc:
+        raise ValueError(f"{exc} in {label}") from exc
+
+
+def _exact_type_equal(actual: object, expected: object) -> bool:
+    """Compare nested dicts and lists by value and type, so 60 never equals 60.0 or 1 True."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _exact_type_equal(value, expected[key]) for key, value in actual.items()
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _exact_type_equal(left, right) for left, right in zip(actual, expected, strict=True)
+        )
+    return actual == expected
 
 
 def _load_yaml_mapping(rel: str) -> dict[Any, Any]:
@@ -1060,7 +1124,11 @@ def test_task_matched_effort_routing() -> None:
 def _check_banked_gateway(text: str) -> None:
     """Fail unless `text` is a banked gateway config with exactly the expected structure."""
     expected = {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}
-    if _loads_yaml_strict(text, BANKED_GATEWAY) != expected:
+    try:
+        loaded = _loads_gateway_yaml_strict(text, BANKED_GATEWAY)
+    except ValueError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    if not _exact_type_equal(loaded, expected):
         pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
 
 
@@ -1090,6 +1158,26 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
         _check_banked_gateway(text.replace(old, new))
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("maxTokens: 60\n", "maxTokens: 6000\n"),
+        ("tokensPerFill: 60\n", "tokensPerFill: 60.0\n"),
+        ("maxTokens: 200000\n", "maxTokens: 2.00000e+5\n"),
+        ("maxTokens: 200000\n", "maxTokens: 200_000\n"),
+        ("fillInterval: 1h", "fillInterval: 1s"),
+        ("      - type: tokens\n", "      - type: requests\n"),
+        ('          metadata: { client: "banked-master" }\n', ""),
+        ("        key: 'apiKey.client'\n", ""),
+    ],
+)
+def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str) -> None:
+    text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    with pytest.raises(pytest.fail.Exception):
+        _check_banked_gateway(text.replace(old, new))
+
+
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
@@ -1103,7 +1191,12 @@ def test_banked_gateway_and_eval_contract() -> None:
         ):
             if "$" in line and not GATEWAY_KEY_LINE_RE.fullmatch(line):
                 pytest.fail(f"Only key lines may contain $ in {rel}:{number}", pytrace=False)
-    if _load_yaml_mapping(BASE_GATEWAY) != EXPECTED_BASE_GATEWAY:
+    base_text = (REPO_ROOT / BASE_GATEWAY).read_text(encoding="utf-8")
+    try:
+        base = _loads_gateway_yaml_strict(base_text, BASE_GATEWAY)
+    except ValueError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    if not _exact_type_equal(base, EXPECTED_BASE_GATEWAY):
         pytest.fail(f"Unexpected structure in {BASE_GATEWAY}", pytrace=False)
     banked = _load_yaml_mapping(BANKED_GATEWAY)
     client_auth = banked["llm"]["policies"]["apiKey"]
