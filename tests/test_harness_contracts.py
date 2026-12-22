@@ -234,14 +234,22 @@ EXPECTED_BANKED_LLM = {
         for model in models
     ],
 }
-EVAL_BANKED_COMMAND = (
+EVAL_BANKED_BODY = [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'case "$1" in',
+    "  openai/*) key=GATEWAY_OPENAI_API_KEY ;;",
+    "  anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;",
+    "  gemini/*) key=GATEWAY_GEMINI_API_KEY ;;",
+    '  *) echo "eval-banked: unknown provider in $1" >&2; exit 1 ;;',
+    "esac",
     'exec fnox exec --profile banked_api --only "$key" -- bash -euo pipefail -c '
     '\'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
     'BANKED_EVAL_MODEL="$1" BANKED_EVAL_CLIENT_KEY="${!2}" DOTENV_PATH=/dev/null '
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
     f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share' "
-    'eval-banked "$1" "$key"'
-)
+    'eval-banked "$1" "$key"',
+]
 EVAL_BANKED_FIXED_ENV = {
     "DOTENV_PATH": "/dev/null",
     "NO_PROXY": "127.0.0.1",
@@ -1728,17 +1736,32 @@ def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path)
     }
 
 
-@pytest.mark.parametrize("provider", list(BANKED_PROVIDER_MODELS))
-def test_eval_banked_passes_only_the_client_key_of_the_named_provider(
-    tmp_path: Path, provider: str
-) -> None:
+def test_eval_banked_recipe_is_unchanged() -> None:
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
     dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
     recipe = json.loads(dump)["recipes"]["eval-banked"]
-    assert recipe["body"][-1] == [EVAL_BANKED_COMMAND]
+    # Every line counts: one before the last could swap the model or the key.
+    assert recipe["body"] == [[line] for line in EVAL_BANKED_BODY]
     assert recipe["dependencies"] == []
-    model = f"{provider}/{BANKED_PROVIDER_MODELS[provider][-1]}"
+    (model,) = recipe["parameters"]
+    assert (model["name"], model["kind"], model["default"]) == ("model", "singular", None)
+    argument, positional = recipe["attributes"]
+    assert positional == "positional-arguments"
+    assert {name: value for name, value in argument["arg"].items() if value is not None} == {
+        "name": "model",
+        "pattern": ["(openai|anthropic|gemini)/[a-z0-9.-]+"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "name"),
+    [(provider, name) for provider, names in BANKED_PROVIDER_MODELS.items() for name in names],
+)
+def test_eval_banked_passes_only_the_named_model_and_its_client_key(
+    tmp_path: Path, provider: str, name: str
+) -> None:
+    model = f"{provider}/{name}"
     key = f"GATEWAY_{provider.upper()}_API_KEY"
     expected = {
         **EVAL_BANKED_FIXED_ENV,

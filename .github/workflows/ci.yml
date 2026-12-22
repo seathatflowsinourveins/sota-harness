@@ -163,8 +163,23 @@ jobs:
           jq -e '.llm | (.policies.apiKey.mode == "strict") and ([.policies.apiKey.keys[].key, .models[].params.apiKey] | all(type == "string" and test("^\\$[A-Z][A-Z0-9_]*$")))' <<<"$BANKED_JSON" >/dev/null
           ROUTED_PAIRS="$(jq -ec '[.llm.models[] | (.name | split("/")) as $n | if (.name | contains("*") | not) and ($n | length == 2) and ($n[0] == .provider) then $n else error("invalid banked model route: \(.name)") end] | sort' <<<"$BANKED_JSON")"
           # eval-banked must take its model from the command line and give promptfoo only that provider's client key.
-          EVAL_BANKED="exec fnox exec --profile banked_api --only \"\$key\" -- bash -euo pipefail -c 'exec env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" BANKED_EVAL_MODEL=\"\$1\" BANKED_EVAL_CLIENT_KEY=\"\${!2}\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share' eval-banked \"\$1\" \"\$key\""
-          just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"] | (.body[-1] == [$want]) and (.dependencies == []) and (.parameters | length == 1 and .[0].name == "model" and .[0].default == null)' >/dev/null
+          # Every line of the recipe counts: one before the last could swap the model or the key.
+          IFS= read -r -d '' EVAL_BANKED <<'RECIPE' || true
+          #!/usr/bin/env bash
+          set -euo pipefail
+          case "$1" in
+            openai/*) key=GATEWAY_OPENAI_API_KEY ;;
+            anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;
+            gemini/*) key=GATEWAY_GEMINI_API_KEY ;;
+            *) echo "eval-banked: unknown provider in $1" >&2; exit 1 ;;
+          esac
+          exec fnox exec --profile banked_api --only "$key" -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_MODEL="$1" BANKED_EVAL_CLIENT_KEY="${!2}" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share' eval-banked "$1" "$key"
+          RECIPE
+          just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"]
+            | (.body == ($want | rtrimstr("\n") | split("\n") | map([.]))) and (.dependencies == [])
+              and (.parameters | length == 1 and (.[0] | .name == "model" and .kind == "singular" and .default == null))
+              and (.attributes | map(if type == "object" then .arg |= with_entries(select(.value != null)) else . end)
+                == [{arg: {name: "model", pattern: ["(openai|anthropic|gemini)/[a-z0-9.-]+"]}}, "positional-arguments"])' >/dev/null
           git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
