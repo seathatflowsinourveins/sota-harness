@@ -652,9 +652,15 @@ def test_script_detector_flags_every_banned_kind(
     clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
     for rel, text in (scripts | clean).items():
         (repo / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "update-index", "--chmod=+x", "executable"], cwd=repo, check=True)
+    clean_env = _clean_git_env()
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=clean_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=clean_env, check=True)
+    subprocess.run(
+        ["git", "update-index", "--chmod=+x", "executable"],
+        cwd=repo,
+        env=clean_env,
+        check=True,
+    )
     assert sorted(_non_test_script_files()) == sorted(scripts)
     (repo / "blob-shebang").write_text("x\n", encoding="utf-8")
     (repo / "worktree-shebang").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -2126,25 +2132,29 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
-_GIT_ENV_STRIP = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_COMMON_DIR",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_PREFIX",
-)
-
-
 def _clean_git_env(**extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(extra)
     return env
 
 
 def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
     cfg = _load_yaml_mapping(".pre-commit-config.yaml")
+    assert set(cfg) == {"repos"}, "A top-level files or exclude key would narrow every hook"
+    assert [repo["repo"] for repo in cfg["repos"]] == ["local", "builtin"]
+    assert [h["id"] for h in cfg["repos"][0]["hooks"]] == [
+        "ruff-format",
+        "ruff-check",
+        "ty-check",
+        "ast-grep",
+        "opa-test",
+        "actionlint",
+        "zizmor",
+        "gitleaks",
+        "ban-non-test-scripts",
+        "ban-non-test-executables",
+        "ban-tracked-symlinks",
+    ]
     local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
     assert local_hooks["ban-non-test-scripts"] == {
         "id": "ban-non-test-scripts",
@@ -2168,16 +2178,22 @@ def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
         "types": ["executable"],
         "exclude": "^tests/",
     }
+    assert local_hooks["ban-tracked-symlinks"] == {
+        "id": "ban-tracked-symlinks",
+        "name": "ban tracked symlinks",
+        "entry": "Tracked symlinks are forbidden everywhere, including tests/.",
+        "language": "fail",
+        "types": ["symlink"],
+    }
     assert cfg["repos"][1] == {
         "repo": "builtin",
         "hooks": [{"id": "check-shebang-scripts-are-executable", "exclude": "^tests/"}],
     }
 
 
-@pytest.mark.skipif(shutil.which("prek") is None, reason="prek CLI is not installed")
 def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) -> None:
     prek = shutil.which("prek")
-    assert prek is not None
+    assert prek is not None, "prek CLI is required"
     git_env = _clean_git_env()
 
     repo = tmp_path / "repo"
@@ -2191,14 +2207,10 @@ def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) ->
     (repo / "sym.py").symlink_to("clean.txt")
     (repo / "tests" / "allowed").write_text("#!/bin/sh\n", encoding="utf-8")
     (repo / "tests" / "allowed").chmod(0o755)
+    (repo / "tests" / "sym").symlink_to("allowed")
     subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    # prek reads staged files, so this needs no commit and no Git identity.
     subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=test", "-c", "user.email=fixture", "commit", "-qm", "init"],
-        cwd=repo,
-        env=git_env,
-        check=True,
-    )
     res = subprocess.run(
         [prek, "run", "--all-files", "ban-non-test-scripts"],
         cwd=repo,
@@ -2212,6 +2224,8 @@ def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) ->
     for hook_id, expected_file in (
         ("ban-non-test-executables", "exec-bin"),
         ("check-shebang-scripts-are-executable", "shebang-noexec"),
+        ("ban-tracked-symlinks", "sym.py"),
+        ("ban-tracked-symlinks", "tests/sym"),
     ):
         hook_res = subprocess.run(
             [prek, "run", "--all-files", hook_id],
@@ -2266,22 +2280,32 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
         assert digest in install_run, f"Missing linux-x64 sha256 digest for {tool}"
 
     # Execute the extracted 3-vector guard step directly against clean and hostile synthetic repos.
-    guard_run = next(
-        s["run"] for s in job["steps"] if s["name"] == "Enforce 3-vector zero non-test script guard"
-    )
+    steps = {s["name"]: s["run"] for s in job["steps"] if "run" in s}
+    validate_run = steps["Validate workflow inputs fail-closed"]
+    guard_run = steps["Enforce 3-vector zero non-test script guard"]
 
-    def run_guard(cwd: Path, allowed_prefixes: str = "tests/") -> subprocess.CompletedProcess[str]:
+    def run_guard(
+        cwd: Path, allowed_prefixes: str = "tests/", run: str = guard_run
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "-c", guard_run],
+            ["bash", "-c", run],
             cwd=cwd,
-            env=_clean_git_env(ALLOWED_PREFIXES=allowed_prefixes),
+            env=_clean_git_env(
+                ALLOWED_PREFIXES=allowed_prefixes,
+                RUN_AST_GREP="false",
+                AST_GREP_CONFIG="",
+                RUN_OPA="false",
+                OPA_POLICY_DIR="",
+                GITLEAKS_CONFIG="",
+            ),
             text=True,
             capture_output=True,
             check=False,
         )
 
     clean_env = _clean_git_env()
-    assert run_guard(REPO_ROOT).returncode == 0
+    for run in (validate_run, guard_run):
+        assert run_guard(REPO_ROOT, run=run).returncode == 0
     for bad_prefix in (
         "tests",
         "^tests/",
@@ -2292,10 +2316,36 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
         "/tests/",
         "tests/../src/",
         "tests/\r",
+        # The Round 1 allow_regex bypasses. No regex syntax may come back through this input.
+        "^",
+        "^tests/|tools/",
+        "^[invalid",
+        "^tests/\nfoo",
+        "^.*$",
+        "^(|tests/)",
+        "^(tests/|fixtures/)",
+        "tests/\n^",
     ):
-        assert run_guard(REPO_ROOT, bad_prefix).returncode != 0, (
-            f"Accepted bad prefix: {bad_prefix!r}"
-        )
+        for run in (validate_run, guard_run):
+            res = run_guard(REPO_ROOT, bad_prefix, run)
+            assert res.returncode == 1 and "allowed_prefixes" in res.stderr, (
+                f"Accepted bad prefix: {bad_prefix!r}: {res.stderr}"
+            )
+
+    grouped = tmp_path / "grouped"
+    for rel_path in ("tests/ok.sh", "fixtures/ok.py"):
+        (grouped / rel_path).parent.mkdir(parents=True)
+        (grouped / rel_path).write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=grouped, env=clean_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=grouped, env=clean_env, check=True)
+    for run in (validate_run, guard_run):
+        assert run_guard(grouped, "tests/\nfixtures/", run).returncode == 0
+    (grouped / "src" / "tools").mkdir(parents=True)
+    (grouped / "src" / "tools" / "f.PY").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=grouped, env=clean_env, check=True)
+    # tools/ is allowed only at the root, never as a nested directory.
+    res = run_guard(grouped, "tests/\nfixtures/\ntools/")
+    assert res.returncode == 1 and res.stderr.splitlines()[1:] == ["  src/tools/f.PY"], res.stderr
 
     hostile = tmp_path / "hostile"
     (hostile / "tests").mkdir(parents=True)
@@ -2365,7 +2415,48 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
             capture_output=True,
             check=False,
         )
-        assert gl_res.returncode != 0, "Hostile title-only .gitleaks.toml bypassed Gitleaks"
+        assert gl_res.returncode == 1 and "leaks found" in gl_res.stderr, (
+            f"Hostile title-only .gitleaks.toml bypassed Gitleaks: rc={gl_res.returncode} "
+            f"{gl_res.stderr}"
+        )
+        # Inline gitleaks:allow comment must not suppress the finding.
+        allow_dir = tmp_path / "hostile-gitleaks-allow"
+        allow_dir.mkdir()
+        (allow_dir / "leaked.txt").write_text(
+            f'token = "{fake_tok}"  # gitleaks:allow\n', encoding="utf-8"
+        )
+        subprocess.run(["git", "init", "-q"], cwd=allow_dir, env=clean_env, check=True)
+        subprocess.run(["git", "add", "."], cwd=allow_dir, env=clean_env, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=fixture", "commit", "-qm", "init"],
+            cwd=allow_dir,
+            env=clean_env,
+            check=True,
+        )
+        allow_res = subprocess.run(
+            ["bash", "-c", gl_run],
+            cwd=allow_dir,
+            env=_clean_git_env(GITLEAKS_CONFIG=""),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert allow_res.returncode == 1 and "leaks found" in allow_res.stderr, (
+            f"Inline gitleaks:allow bypassed Gitleaks: rc={allow_res.returncode} {allow_res.stderr}"
+        )
+        # Root .gitleaksignore must fail closed (gitleaks git 8.30.1 auto-loads it).
+        (allow_dir / ".gitleaksignore").write_text("dummy\n", encoding="utf-8")
+        ign_res = subprocess.run(
+            ["bash", "-c", gl_run],
+            cwd=allow_dir,
+            env=_clean_git_env(GITLEAKS_CONFIG=""),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert ign_res.returncode == 1 and ".gitleaksignore" in ign_res.stderr, (
+            f"Root .gitleaksignore was accepted: rc={ign_res.returncode} {ign_res.stderr}"
+        )
 
     if shutil.which("yq") is not None:
         gl_run = next(
@@ -2377,6 +2468,16 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
             ("title-only.toml", 'title = "disabled"\n'),
             ("false.toml", "[extend]\nuseDefault = false\n"),
             ("str-true.toml", '[extend]\nuseDefault = "true"\n'),
+            ("allowlist.toml", '[extend]\nuseDefault = true\n[allowlist]\npaths = [".*"]\n'),
+            ("allowlists.toml", '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*"]\n'),
+            ("disabled.toml", '[extend]\nuseDefault = true\ndisabledRules = ["github-pat"]\n'),
+            ("ext-path.toml", '[extend]\nuseDefault = true\npath = "other.toml"\n'),
+            (
+                "rule-allowlist.toml",
+                '[extend]\nuseDefault = true\n[[rules]]\nid = "r"\n'
+                '[[rules.allowlists]]\nregexes = [".*"]\n',
+            ),
+            ("case-allowlist.toml", '[extend]\nuseDefault = true\n[AllowList]\npaths = [".*"]\n'),
         ):
             bad_cfg = tmp_path / bad_name
             bad_cfg.write_text(bad_body, encoding="utf-8")
@@ -2388,7 +2489,9 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
                 capture_output=True,
                 check=False,
             )
-            assert bad_res.returncode != 0, f"Accepted bad gitleaks config: {bad_name}"
+            assert bad_res.returncode == 1 and "Error:" in bad_res.stderr, (
+                f"Accepted bad gitleaks config {bad_name}: rc={bad_res.returncode} {bad_res.stderr}"
+            )
 
     if shutil.which("yq") is not None and shutil.which("ast-grep") is not None:
         sg_run = next(
@@ -2405,16 +2508,19 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
             ).returncode
             == 0
         )
-        for sg_name, sg_body, mk_rules in (
-            ("empty-dir", "ruleDirs:\n  - rules\n", True),
-            ("dot-self", "ruleDirs:\n  - .\n", False),
-            ("bad-type", "ruleDirs:\n  - 123\n", False),
-            ("empty-seq", "ruleDirs: []\n", False),
+        for sg_name, sg_body, mk_rules, hidden_file in (
+            ("empty-dir", "ruleDirs:\n  - rules\n", True, False),
+            ("hidden-rule", "ruleDirs:\n  - rules\n", True, True),
+            ("dot-self", "ruleDirs:\n  - .\n", False, False),
+            ("bad-type", "ruleDirs:\n  - 123\n", False, False),
+            ("empty-seq", "ruleDirs: []\n", False, False),
         ):
             sg_dir = tmp_path / sg_name
             sg_dir.mkdir()
             if mk_rules:
                 (sg_dir / "rules").mkdir()
+            if hidden_file:
+                (sg_dir / "rules" / ".hidden.yml").write_text("id: hidden\n", encoding="utf-8")
             (sg_dir / "sgconfig.yml").write_text(sg_body, encoding="utf-8")
             sg_res = subprocess.run(
                 ["bash", "-c", sg_run],
@@ -2424,4 +2530,6 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
                 capture_output=True,
                 check=False,
             )
-            assert sg_res.returncode != 0, f"ast-grep guard accepted {sg_name}"
+            assert sg_res.returncode == 1, (
+                f"ast-grep guard accepted {sg_name}: rc={sg_res.returncode} {sg_res.stderr}"
+            )

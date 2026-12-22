@@ -297,7 +297,7 @@ jobs:
               printf 'Missing or symlinked ast-grep ruleDir: %q\n' "$full" >&2
               exit 1
             fi
-            count="$(find "$full" -type f \( -name '*.yml' -o -name '*.yaml' \) ! -samefile "$AST_GREP_CONFIG" | wc -l | tr -d ' ')"
+            count="$(find "$full" -mindepth 1 \( -name '.*' -prune \) -o -type f \( -name '*.yml' -o -name '*.yaml' \) ! -samefile "$AST_GREP_CONFIG" -print | wc -l | tr -d ' ')"
             rule_files=$(( rule_files + count ))
           done < <(yq -r '.ruleDirs[]' "$AST_GREP_CONFIG")
           if (( rule_files == 0 )); then
@@ -321,10 +321,15 @@ jobs:
           GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
         run: |
           set -euo pipefail
+          if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
+            echo ".gitleaksignore is forbidden at repository root (gitleaks git 8.30.1 auto-loads it)" >&2
+            exit 1
+          fi
           tmp_cfg=""
-          trap '[[ -z "$tmp_cfg" ]] || rm -f "$tmp_cfg"' EXIT
+          tmp_ignore="$(mktemp)"
+          trap 'rm -f "$tmp_ignore"; [[ -z "$tmp_cfg" ]] || rm -f "$tmp_cfg"' EXIT
           if [[ -n "$GITLEAKS_CONFIG" ]]; then
-            yq -p toml -e '(.extend.useDefault | tag == "!!bool") and .extend.useDefault == true' "$GITLEAKS_CONFIG" >/dev/null
+            yq -p toml -e '(.extend.useDefault | tag == "!!bool") and .extend.useDefault == true and ((.extend | keys) | all_c(. == "useDefault")) and ([.. | select(tag == "!!map") | keys | .[] | downcase] | map(select(. == "allowlist" or . == "allowlists" or . == "disabledrules")) | length == 0)' "$GITLEAKS_CONFIG" >/dev/null
             cfg_path="$GITLEAKS_CONFIG"
           else
             # Always pass an explicit runner-temp config so a repo-root .gitleaks.toml cannot disable defaults.
@@ -332,5 +337,5 @@ jobs:
             printf '[extend]\nuseDefault = true\n' > "$tmp_cfg"
             cfg_path="$tmp_cfg"
           fi
-          gitleaks git --redact --config "$cfg_path" --no-banner --no-color --log-opts="--all" .
-          gitleaks dir --redact --config "$cfg_path" --no-banner --no-color .
+          gitleaks git --redact --config "$cfg_path" --ignore-gitleaks-allow --gitleaks-ignore-path "$tmp_ignore" --no-banner --no-color --log-opts="--all" .
+          gitleaks dir --redact --config "$cfg_path" --ignore-gitleaks-allow --gitleaks-ignore-path "$tmp_ignore" --no-banner --no-color .

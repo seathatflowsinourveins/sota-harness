@@ -56,6 +56,11 @@ repos:
         language: fail
         types: [executable]
         exclude: ^tests/
+      - id: ban-tracked-symlinks
+        name: ban tracked symlinks
+        entry: "Tracked symlinks are forbidden everywhere, including tests/."
+        language: fail
+        types: [symlink]
   - repo: builtin
     hooks:
       - id: check-shebang-scripts-are-executable
