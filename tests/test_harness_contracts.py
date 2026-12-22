@@ -379,9 +379,15 @@ IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
 
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _git_tracked_entries() -> list[tuple[str, str, str]]:
     """Return (mode, oid, path) for each index entry. Symlinks and unmerged entries fail."""
-    out = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT).decode("utf-8")
+    out = subprocess.check_output(
+        ["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT, env=_clean_git_env()
+    ).decode("utf-8")
     entries: list[tuple[str, str, str]] = []
     for entry in out.split("\0"):
         if not entry:
@@ -402,7 +408,12 @@ def _git_tracked_files() -> list[str]:
 
 def _has_shebang(oid: str, path: Path) -> bool:
     """Check the git blob and, when it exists, the working-tree file."""
-    if subprocess.check_output(["git", "cat-file", "blob", oid], cwd=REPO_ROOT)[:2] == b"#!":
+    if (
+        subprocess.check_output(
+            ["git", "cat-file", "blob", oid], cwd=REPO_ROOT, env=_clean_git_env()
+        )[:2]
+        == b"#!"
+    ):
         return True
     if not path.is_file():
         return False
@@ -656,9 +667,15 @@ def test_script_detector_flags_every_banned_kind(
     clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
     for rel, text in (scripts | clean).items():
         (repo / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "update-index", "--chmod=+x", "executable"], cwd=repo, check=True)
+    clean_env = _clean_git_env()
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=clean_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=clean_env, check=True)
+    subprocess.run(
+        ["git", "update-index", "--chmod=+x", "executable"],
+        cwd=repo,
+        env=clean_env,
+        check=True,
+    )
     assert sorted(_non_test_script_files()) == sorted(scripts)
     (repo / "blob-shebang").write_text("x\n", encoding="utf-8")
     (repo / "worktree-shebang").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -2270,3 +2287,111 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
         "active freeze gates (such as the `seathatflowsinourveins/noesis#622` freeze-lift comment)"
     )
     assert freeze in gates.partition("pause only for irreducible gates")[2]
+
+
+def test_prek_config_declares_all_non_test_script_hooks() -> None:
+    cfg = _load_yaml_mapping(".pre-commit-config.yaml")
+    assert set(cfg) == {"repos"}, "A top-level files or exclude key would narrow every hook"
+    assert [repo["repo"] for repo in cfg["repos"]] == ["local", "builtin"]
+    assert [h["id"] for h in cfg["repos"][0]["hooks"]] == [
+        "ruff-format",
+        "ruff-check",
+        "ty-check",
+        "ast-grep",
+        "opa-test",
+        "actionlint",
+        "zizmor",
+        "gitleaks",
+        "ban-non-test-scripts",
+        "ban-non-test-executables",
+        "ban-tracked-symlinks",
+    ]
+    local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
+    assert local_hooks["ban-non-test-scripts"] == {
+        "id": "ban-non-test-scripts",
+        "name": "ban non-test scripts outside tests/",
+        "entry": (
+            "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
+        ),
+        "language": "fail",
+        "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$",
+        "types": [],
+        "exclude": "^tests/",
+    }
+    assert local_hooks["ban-non-test-executables"] == {
+        "id": "ban-non-test-executables",
+        "name": "ban non-test executables outside tests/",
+        "entry": (
+            "Executable files are forbidden outside tests/ (use native upstream configs/CLIs)."
+        ),
+        "language": "fail",
+        "types": ["executable"],
+        "exclude": "^tests/",
+    }
+    assert local_hooks["ban-tracked-symlinks"] == {
+        "id": "ban-tracked-symlinks",
+        "name": "ban tracked symlinks",
+        "entry": "Tracked symlinks are forbidden everywhere, including tests/.",
+        "language": "fail",
+        "types": ["symlink"],
+    }
+    assert cfg["repos"][1] == {
+        "repo": "builtin",
+        "hooks": [{"id": "check-shebang-scripts-are-executable", "exclude": "^tests/"}],
+    }
+
+
+def test_prek_enforces_all_non_test_script_hooks_live(tmp_path: Path) -> None:
+    prek = shutil.which("prek")
+    assert prek is not None, "prek CLI is required"
+    git_env = _clean_git_env()
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / ".pre-commit-config.yaml", repo / ".pre-commit-config.yaml")
+    (repo / "UPPER.PY").write_text("x\n", encoding="utf-8")
+    (repo / "exec-bin").write_text("x\n", encoding="utf-8")
+    (repo / "exec-bin").chmod(0o755)
+    (repo / "shebang-noexec").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (repo / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
+    (repo / "sym.py").symlink_to("clean.txt")
+    (repo / "tests" / "allowed").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "tests" / "allowed").chmod(0o755)
+    (repo / "tests" / "t.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "tests" / "sym").symlink_to("allowed")
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    # prek reads staged files, so this needs no commit and no Git identity.
+    subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+    # Run with cwd=REPO_ROOT and --cd so a mise shim resolves the repo's pinned prek.
+    res = subprocess.run(
+        [prek, "--cd", str(repo), "run", "--all-files", "ban-non-test-scripts"],
+        cwd=REPO_ROOT,
+        env=git_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    out = res.stdout + res.stderr
+    assert res.returncode == 1 and "UPPER.PY" in out and "sym.py" in out, out
+    assert "clean.txt" not in out and "tests/allowed" not in out and "tests/t.sh" not in out
+    for hook_id, expected_file in (
+        ("ban-non-test-executables", "exec-bin"),
+        ("check-shebang-scripts-are-executable", "shebang-noexec"),
+        ("ban-tracked-symlinks", "sym.py"),
+        ("ban-tracked-symlinks", "tests/sym"),
+    ):
+        hook_res = subprocess.run(
+            [prek, "--cd", str(repo), "run", "--all-files", hook_id],
+            cwd=REPO_ROOT,
+            env=git_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        hook_out = hook_res.stdout + hook_res.stderr
+        assert hook_res.returncode == 1 and expected_file in hook_out, f"{hook_id}: {hook_out}"
+        assert (
+            "clean.txt" not in hook_out
+            and "tests/allowed" not in hook_out
+            and "tests/t.sh" not in hook_out
+        )
