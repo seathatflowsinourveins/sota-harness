@@ -131,8 +131,17 @@ IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
 
 def _git_tracked_files() -> list[str]:
-    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT).decode()
-    return [p for p in out.split("\0") if p]
+    out = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT).decode("utf-8")
+    paths: list[str] = []
+    for entry in out.split("\0"):
+        if not entry:
+            continue
+        meta, rel = entry.split("\t", 1)
+        mode = meta.split(" ", 1)[0]
+        if mode == "120000":
+            pytest.fail(f"Tracked symlink forbidden: {rel}", pytrace=False)
+        paths.append(rel)
+    return paths
 
 
 def _split_host_port(addr: str) -> tuple[str, int]:
@@ -191,35 +200,58 @@ def _loads_yaml_strict(text: str, label: str) -> object:
 
 
 def _validate_claude_settings(cfg: object, label: str) -> None:
-    assert isinstance(cfg, dict), f"{label} must be a JSON object"
-    assert set(cfg.keys()) == EXPECTED_CLAUDE_SETTINGS_KEYS, (
-        f"Unexpected top-level keys in {label}: {sorted(cfg.keys())}"
-    )
-    assert cfg["model"] in ANTHROPIC_MODELS
-    assert cfg["advisorModel"] in ANTHROPIC_MODELS
-    assert cfg["fastMode"] is False
-    assert cfg["effortLevel"] == "xhigh"
+    if not isinstance(cfg, dict):
+        pytest.fail(f"{label} must be a JSON object", pytrace=False)
+    if set(cfg.keys()) != EXPECTED_CLAUDE_SETTINGS_KEYS:
+        pytest.fail(
+            f"Unexpected top-level keys in {label}: {sorted(cfg.keys())}",
+            pytrace=False,
+        )
+    for model_key in ("model", "advisorModel"):
+        val = cfg[model_key]
+        if not isinstance(val, str) or val not in ANTHROPIC_MODELS:
+            pytest.fail(f"Disallowed value for {model_key!r} in {label}", pytrace=False)
+    if cfg["fastMode"] is not False:
+        pytest.fail(f"fastMode must be false in {label}", pytrace=False)
+    if cfg["effortLevel"] != "xhigh":
+        pytest.fail(f"effortLevel must be 'xhigh' in {label}", pytrace=False)
     for field in ("fallbackModel", "availableModels"):
         vals = cfg[field]
-        assert isinstance(vals, list) and vals and all(isinstance(v, str) for v in vals)
-        assert set(vals) <= ANTHROPIC_MODELS
+        if (
+            not isinstance(vals, list)
+            or not vals
+            or not all(isinstance(v, str) and v in ANTHROPIC_MODELS for v in vals)
+        ):
+            pytest.fail(f"Invalid or disallowed entries in {field!r} for {label}", pytrace=False)
     env = cfg["env"]
-    assert isinstance(env, dict) and set(env.keys()) == EXPECTED_CLAUDE_ENV_KEYS, (
-        f"Unexpected or missing env keys in {label}: {sorted(env.keys())!r}"
-        if isinstance(env, dict)
-        else f"env must be an object in {label}"
-    )
-    assert all(isinstance(v, str) and v in ANTHROPIC_MODELS for v in env.values())
+    if not isinstance(env, dict):
+        pytest.fail(f"env must be an object in {label}", pytrace=False)
+    if set(env.keys()) != EXPECTED_CLAUDE_ENV_KEYS:
+        pytest.fail(
+            f"Unexpected or missing env keys in {label}: {sorted(env.keys())!r}",
+            pytrace=False,
+        )
+    for k, v in env.items():
+        if not isinstance(v, str) or v not in ANTHROPIC_MODELS:
+            pytest.fail(f"Disallowed env value for key {k!r} in {label}", pytrace=False)
     perms = cfg["permissions"]
-    assert isinstance(perms, dict) and set(perms.keys()) == {"deny"}, (
-        f"Unexpected permissions keys in {label}: {sorted(perms.keys())!r}"
-        if isinstance(perms, dict)
-        else f"permissions must be an object in {label}"
-    )
+    if not isinstance(perms, dict):
+        pytest.fail(f"permissions must be an object in {label}", pytrace=False)
+    if set(perms.keys()) != {"deny"}:
+        pytest.fail(
+            f"Unexpected permissions keys in {label}: {sorted(perms.keys())!r}",
+            pytrace=False,
+        )
     deny = perms["deny"]
-    assert isinstance(deny, list) and deny and all(isinstance(r, str) and r for r in deny)
-    assert not any(rule.startswith("Write(") for rule in deny)
-    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
+    if not isinstance(deny, list) or not deny or not all(isinstance(r, str) and r for r in deny):
+        pytest.fail(
+            f"permissions.deny must be a non-empty list of strings in {label}", pytrace=False
+        )
+    if any(rule.startswith("Write(") for rule in deny):
+        pytest.fail(f"Forbidden Write() rule in permissions.deny for {label}", pytrace=False)
+    if not (set(deny) >= REQUIRED_SECRET_DENY_RULES):
+        missing = sorted(REQUIRED_SECRET_DENY_RULES - set(deny))
+        pytest.fail(f"Missing required secret deny rules in {label}: {missing}", pytrace=False)
 
 
 def test_strict_loaders_reject_duplicate_keys() -> None:
@@ -350,10 +382,7 @@ def test_zero_personal_home_literals_tracked_only() -> None:
     bad_homes = ("/Us" + "ers/", "/ho" + "me/")
     hits: list[str] = []
     for rel in _git_tracked_files():
-        raw = (REPO_ROOT / rel).read_bytes()
-        if b"\x00" in raw:
-            continue
-        text = raw.decode("utf-8")
+        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
         for bad_home in bad_homes:
             if bad_home in text:
                 hits.append(f"{rel}:{bad_home}")
@@ -370,7 +399,19 @@ def test_project_claude_settings_and_agents() -> None:
         ".claude/settings.json",
     )
     _validate_claude_settings(project, ".claude/settings.json")
-    assert project == template
+    if project != template:
+        if isinstance(project, dict) and isinstance(template, dict):
+            diff_keys = sorted(
+                k for k in set(project) | set(template) if project.get(k) != template.get(k)
+            )
+            pytest.fail(
+                f".claude/settings.json diverges from template on keys: {diff_keys}",
+                pytrace=False,
+            )
+        pytest.fail(
+            ".claude/settings.json diverges from configs/claude/settings.template.json",
+            pytrace=False,
+        )
 
     tracked_agents = {p for p in _git_tracked_files() if _is_claude_agent_path(p)}
     assert tracked_agents == EXPECTED_CLAUDE_AGENT_PATHS, (
@@ -394,7 +435,9 @@ def test_project_claude_settings_and_agents() -> None:
         assert meta.get("tools") == expected_tools, f"Unexpected tools in {rel}"
         disallowed = meta.get("disallowedTools", [])
         assert isinstance(disallowed, list) and all(isinstance(t, str) for t in disallowed)
-        assert set(disallowed) == expected_disallowed, f"Unexpected disallowedTools in {rel}"
+        assert sorted(disallowed) == sorted(expected_disallowed), (
+            f"Unexpected disallowedTools in {rel}"
+        )
         for ref in ("AGENTS.md", "REVIEW.md", "UPSTREAM_MANIFEST.toml"):
             assert ref in body, f"Missing {ref} reference in {rel}"
 
@@ -449,10 +492,7 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
     for rel in _git_tracked_files():
         if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
             continue
-        raw = (REPO_ROOT / rel).read_bytes()
-        if b"\x00" in raw:
-            continue
-        text = raw.decode("utf-8")
+        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
         for match in legacy_re.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"

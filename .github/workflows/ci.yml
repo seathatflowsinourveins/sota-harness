@@ -122,6 +122,11 @@ jobs:
           done < "$AGENT_LIST_FILE"
           EXPECTED_AGENTS='[".claude/agents/adversarial-verifier.md",".claude/agents/sota-architect.md",".claude/agents/upstream-researcher.md"]'
           jq -en --argjson got "$AGENT_FILES" --argjson want "$EXPECTED_AGENTS" '($got | sort) == $want' >/dev/null
+          # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
+          if grep -nE '^[[:space:]]*<<:' configs/gateway/agentgateway.yaml .claude/agents/*.md; then
+            echo "YAML merge key forbidden" >&2
+            exit 1
+          fi
           AGENT_MODELS='[]'
           for f in \
             '.claude/agents/adversarial-verifier.md' \
@@ -148,7 +153,6 @@ jobs:
                 ;;
             esac
             AGENT_JSON="$(yq --front-matter=extract -o=json "$f")"
-            jq -ne --stream "$NO_DUP_KEYS_JQ" <<<"$AGENT_JSON" >/dev/null
             m="$(jq -ec \
               --arg name "$AGENT_NAME" \
               --argjson req "$AGENT_KEYS" \
@@ -165,6 +169,8 @@ jobs:
             AGENT_MODELS="$(jq -c --argjson m "$m" '. + [$m]' <<<"$AGENT_MODELS")"
           done
           jq -ne --stream "$NO_DUP_KEYS_JQ" < .mcp.json >/dev/null
+          EXPECTED_MCP='{"mcpServers":{"codebase-memory-mcp":{"type":"stdio","command":"codebase-memory-mcp","args":[]},"xerj":{"type":"stdio","command":"xerj","args":["mcp","--no-autostart","--disable-feedback"],"env":{"XERJ_URL":"http://127.0.0.1:9200"}}}}'
+          jq -e --argjson want "$EXPECTED_MCP" '. == $want' .mcp.json >/dev/null
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
           MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
           REQUIRED_DENIES='["Read(.env)","Read(.env.*)","Read(.env*)","Read(**/.env)","Read(**/.env.*)","Read(**/.env*)","Read(//**/.env)","Read(//**/.env.*)","Read(//**/.env*)","Read(**/age.txt)","Read(//**/age.txt)","Read(**/live-age.txt)","Read(//**/live-age.txt)","Read(~/.ssh/id_*)","Edit(.env)","Edit(.env.*)","Edit(.env*)","Edit(**/.env)","Edit(**/.env.*)","Edit(**/.env*)","Edit(//**/.env)","Edit(//**/.env.*)","Edit(//**/.env*)","Edit(**/age.txt)","Edit(//**/age.txt)","Edit(**/live-age.txt)","Edit(//**/live-age.txt)","Edit(~/.ssh/id_*)"]'
