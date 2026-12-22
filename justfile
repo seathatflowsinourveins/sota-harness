@@ -38,6 +38,61 @@ sbom:
 eval-promptfoo:
     env PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share
 
+install-hooks:
+    prek install
+
+sync-codex-profiles:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${CODEX_HOME:-$HOME/.codex}"
+    while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
+    files=(configs/codex/{fast,standard,deep,adversarial}.config.toml)
+    if [[ -L "$dir" || -L "$dir/config.toml" ]]; then
+      echo "Refusing a linked Codex directory or config.toml" >&2
+      exit 1
+    fi
+    for file in "${files[@]}"; do
+      dest="$dir/${file##*/}"
+      if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) || "$dest" -ef "$dir/config.toml" ]]; then
+        echo "Unsafe profile destination for ${file##*/}" >&2
+        exit 1
+      fi
+    done
+    mkdir -p -- "$dir"
+    install -m 0600 -- "${files[@]}" "$dir/"
+
+doctor: gateway-validate prek-validate
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source_name=${CODEX_HOME:+CODEX_HOME}
+    for file in configs/codex/{fast,standard,deep,adversarial}.config.toml; do
+      dest="${CODEX_HOME:-$HOME/.codex}/${file##*/}"
+      if [[ -L "$dest" ]]; then reason="a link"
+      elif [[ ! -f "$dest" ]]; then reason="missing or not a regular file"
+      elif cmp -s "$file" "$dest"; then continue
+      else reason="different or unreadable"
+      fi
+      echo "${source_name:-default} $dest is $reason" >&2
+      echo "Orca sessions have their own Codex folder. Run from an ordinary shell or set CODEX_HOME." >&2
+      exit 1
+    done
+    source_name=${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR}
+    settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    if [[ -L "$settings" ]]; then reason="a link"
+    elif [[ ! -f "$settings" ]]; then reason="missing or not a regular file"
+    elif ! command -v jq >/dev/null; then reason="jq is missing"
+    elif ! reason=$(jq -ser --slurpfile template configs/claude/settings.template.json '
+      if length != 1 then "multiple or missing settings objects"
+      elif .[0] | has("sandbox") then "sandbox key present"
+      elif ($template[0].permissions.deny - .[0].permissions.deny) != [] then "missing required deny"
+      elif .[0].permissions | any((.deny[], (.allow // [])[], (.ask // [])[]); startswith("Write("))
+      then "Write rule present" else "" end
+    ' "$settings" 2>/dev/null); then reason="bad or unreadable settings"
+    fi
+    if [[ -n "$reason" ]]; then echo "${source_name:-default} $settings — $reason" >&2; exit 1; fi
+    echo "Validated gateway and prek configs. Codex profile and Claude rule comparison passed. This does not prove security." \
+      "Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams, Ollama, strict parsing and file races."
+
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 
