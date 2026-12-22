@@ -284,7 +284,10 @@ REQUIRED_SOUL_BASE_REFS = (
     "just check",
     "MAC_BROKER_PORTS=0",
     "author_family != reviewer_family",
-    "destroy_on_merge_or_close",
+    "destroyed on merge or close (`destroy_on_merge_or_close`) only if it is clean "
+    "and all its commits are merged or pushed. "
+    "Keep any worktree with uncommitted or unpushed work and flag it for owner review "
+    "before removal.",
 )
 LEGACY_NEGATIVE_FIXTURE_FILES = {
     "policy/sota_harness.rego",
