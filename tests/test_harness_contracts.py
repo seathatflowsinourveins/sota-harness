@@ -156,7 +156,7 @@ EXPECTED_EFFORT_TASKS = {
 EXPECTED_BASE_GATEWAY = {
     "config": {
         "enableIpv6": False,
-        "adminAddr": "127.0.0.1:15010",
+        "adminAddr": "off",
         "statsAddr": "127.0.0.1:15020",
         "readinessAddr": "127.0.0.1:15021",
     },
@@ -174,6 +174,11 @@ EXPECTED_BASE_GATEWAY = {
             "name": "ollama-embeddings",
             "gateways": ["banked-api-loopback"],
             "matches": [{"path": {"pathPrefix": "/v1/embeddings"}}],
+            "policies": {
+                "requestHeaderModifier": {
+                    "remove": ["authorization", "x-api-key", "x-goog-api-key"]
+                }
+            },
             "backends": [{"host": "127.0.0.1:11434"}],
         },
     ],
@@ -190,6 +195,10 @@ EXPECTED_BANKED_LLM = {
                 },
                 {"allow": 'request.method == "GET" && request.path == "/v1/models"'},
                 {"require": 'apiKey.key.unredacted().trim() != ""'},
+                {
+                    "require": '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]'
+                    ".exists(name, name in request.headers)"
+                },
             ]
         },
     },
@@ -211,14 +220,14 @@ EXPECTED_BANKED_LLM = {
     ],
 }
 EVAL_BANKED_COMMAND = (
-    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '"
-    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    'OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null '
+    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    "BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null "
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share'"
+    "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- "
+    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
 )
 EVAL_BANKED_FIXED_ENV = {
-    "OMNIROUTE_MASTER_API_KEY": "placeholder",
+    "BANKED_EVAL_KEY_NAME": "OMNIROUTE_MASTER_API_KEY",
     "DOTENV_PATH": "/dev/null",
     "NO_PROXY": "127.0.0.1",
     "no_proxy": "127.0.0.1",
@@ -495,7 +504,9 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     assert set(gw["config"]) == {"enableIpv6", "adminAddr", "statsAddr", "readinessAddr"}, rel
     assert gw["config"]["enableIpv6"] is False, rel
     assert gw["gateways"], f"gateways must be non-empty in {rel}"
-    addresses = [gw["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
+    # Only the admin port may be off, and it must be. The others need a host and a port.
+    assert gw["config"]["adminAddr"] == "off", rel
+    addresses = [gw["config"][key] for key in ("statsAddr", "readinessAddr")]
     addresses += [b["host"] for route in gw["routes"] for b in route.get("backends", [])]
     pairs = [_split_host_port(address) for address in addresses]
     pairs += [(g["bindAddress"], int(g["port"])) for g in gw["gateways"].values()]
@@ -622,8 +633,8 @@ def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
 
 
 def test_split_host_port_supports_ipv4_and_ipv6() -> None:
-    assert _split_host_port("127.0.0.1:15010") == ("127.0.0.1", 15010)
-    assert _split_host_port("[::1]:15010") == ("::1", 15010)
+    assert _split_host_port("127.0.0.1:15020") == ("127.0.0.1", 15020)
+    assert _split_host_port("[::1]:15020") == ("::1", 15020)
 
 
 def test_zero_non_test_scripts() -> None:
@@ -1010,6 +1021,39 @@ def test_task_matched_effort_routing() -> None:
     assert claude["effortLevel"] == routing["default"]
 
 
+def _check_banked_gateway(text: str) -> None:
+    """Fail unless `text` is a banked gateway config with exactly the expected structure."""
+    expected = {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}
+    if _loads_yaml_strict(text, BANKED_GATEWAY) != expected:
+        pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
+
+
+HEADER_RULE = (
+    """        - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]"""
+    """.exists(name, name in request.headers)'\n"""
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (HEADER_RULE, ""),
+        (HEADER_RULE, HEADER_RULE.replace("require", "allow")),
+        ('"x-goog-api-key", "api-key"', '"api-key"'),
+        ('["x-api-key", ', "["),
+        ("          - authorization\n", ""),
+        ("          - x-goog-api-key\n", ""),
+        ('adminAddr: "off"', 'adminAddr: "127.0.0.1:15010"'),
+        ('  adminAddr: "off"\n', ""),
+    ],
+)
+def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> None:
+    text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    with pytest.raises(pytest.fail.Exception):
+        _check_banked_gateway(text.replace(old, new))
+
+
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
@@ -1033,11 +1077,11 @@ def test_banked_gateway_and_eval_contract() -> None:
     for key in keys:
         if not isinstance(key, str) or not ENV_REFERENCE_RE.fullmatch(key):
             pytest.fail(f"Keys must be $ENV_VAR references in {BANKED_GATEWAY}", pytrace=False)
-    if banked != {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}:
-        pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
+    _check_banked_gateway((REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8"))
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    admin = [banked["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
-    assert manifest["layers"]["L5"]["gateway_admin_addrs"] == admin
+    assert manifest["layers"]["L5"]["gateway_admin_addr"] == banked["config"]["adminAddr"] == "off"
+    addresses = [banked["config"][key] for key in ("statsAddr", "readinessAddr")]
+    assert manifest["layers"]["L5"]["gateway_stats_readiness_addrs"] == addresses
     assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
 
     fm = manifest["frontier_models"]
@@ -1058,7 +1102,7 @@ def test_banked_gateway_and_eval_contract() -> None:
     for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
         if set(provider) != {"id", "config"} or provider["config"] != {
             "apiBaseUrl": "http://127.0.0.1:20128/v1",
-            "apiKeyEnvar": "OMNIROUTE_MASTER_API_KEY",
+            "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
         }:
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
 
@@ -1591,25 +1635,53 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     recipe = json.loads(dump)["recipes"]["eval-banked"]
     assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
     assert recipe["dependencies"] == []
+    marker = "SYNTHETIC_KEY_MARKER"
+    expected = {**EVAL_BANKED_FIXED_ENV, "OMNIROUTE_MASTER_API_KEY": marker}
     # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
-    names, values = tmp_path / "names", tmp_path / "values"
-    fixed = "|".join(EVAL_BANKED_FIXED_ENV)
-    res = _run_just_with_stubs(
-        "eval-banked",
-        tmp_path,
-        {
-            "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
-            'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
-            "promptfoo": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
-        },
-        HOSTILE_EVAL_ENV,
-    )
-    assert res.returncode == 0, res.stderr
-    received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
-    assert received == {"PATH", "HOME", "TMPDIR", *EVAL_BANKED_FIXED_ENV}
-    assert set(values.read_text(encoding="utf-8").splitlines()) == {
-        f"{name}={value}" for name, value in EVAL_BANKED_FIXED_ENV.items()
+    fixed = "|".join(expected)
+    record = f"printf '%s\\n' \"${{0##*/}} $*\" >> '{tmp_path}/args'\n"
+
+    def record_env(name: str) -> str:
+        return (
+            f"/usr/bin/env | cut -d= -f1 > '{tmp_path}/{name}-names'\n"
+            f"/usr/bin/env | grep -E '^({fixed})=' > '{tmp_path}/{name}-values'\n"
+        )
+
+    stubs = {
+        # The first `env` in PATH is this one, so its arguments are recorded too.
+        "env": f'{record}exec /usr/bin/env "$@"',
+        "fnox": f'{record}{record_env("fnox")}while [ "$1" != "--" ]; do shift || exit 2; done\n'
+        f'shift\nOMNIROUTE_MASTER_API_KEY={marker} exec "$@"',
+        "promptfoo": record + record_env("promptfoo"),
     }
+    hostile = {
+        **HOSTILE_EVAL_ENV,
+        "OMNIROUTE_MASTER_API_KEY": "inherited",
+        "SHELLOPTS": "xtrace",
+    }
+    res = _run_just_with_stubs("eval-banked", tmp_path, stubs, hostile)
+    assert res.returncode == 0, res.stderr
+
+    def lines(name: str) -> list[str]:
+        return (tmp_path / name).read_text(encoding="utf-8").splitlines()
+
+    # No process gets the key as an argument, and the inherited trace does not print it.
+    first, *rest = lines("args")
+    assert first.startswith("env -i PATH=")
+    promptfoo = f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
+    assert rest == [
+        "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY "
+        f"-- {promptfoo}",
+        promptfoo,
+    ]
+    assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
+    for text in (first, res.stdout, res.stderr):
+        assert marker not in text, "The client key left the environment"
+
+    assert set(lines("promptfoo-values")) == {f"{name}={value}" for name, value in expected.items()}
+    names = {"PATH", "HOME", "TMPDIR", *expected}
+    assert set(lines("promptfoo-names")) - SHELL_OWN_NAMES == names
+    assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {"OMNIROUTE_MASTER_API_KEY"}
 
 
 def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(

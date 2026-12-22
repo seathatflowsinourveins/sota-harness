@@ -70,7 +70,8 @@ pins = { mcp = "2.3.0" }
 agentgateway_version = "1.8.1"
 agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945", linux_amd64 = "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191" }
 gateway_bind = "127.0.0.1:20128"
-gateway_admin_addrs = ["127.0.0.1:15010", "127.0.0.1:15020", "127.0.0.1:15021"]
+gateway_admin_addr = "off" # An open admin port has no login and shows the keys of passing requests.
+gateway_stats_readiness_addrs = ["127.0.0.1:15020", "127.0.0.1:15021"]
 oauth_on_gateway_permitted = false
 rejected = ["litellm", "tensorzero", "Portkey-AI/gateway", "CLIProxyAPI"]
 
@@ -114,7 +115,7 @@ adr = "ADR-0010"
 trading_repo = "seathatflowsinourveins/noesis"
 freeze_until_utc = "2026-12-22T21:00:00Z" # Earliest eligible time only; the freeze ends with freeze_lift_signal, not the clock alone.
 freeze_lift_signal = "comment on seathatflowsinourveins/noesis#622"
-visualization_winners = ["perspective-dev/perspective", "official-tradingview-mcp"]
+visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
 forbidden_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
