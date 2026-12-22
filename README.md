@@ -2,6 +2,8 @@
 
 Pure-upstream December 2026 SOTA agentic harness foundation (`L0`–`L10`), with strict zero self-invention, zero legacy references, and explicit `L11` live-trading boundary isolation.
 
+Published docs portal: <https://seathatflowsinourveins.github.io/sota-harness/>
+
 ## Quickstart
 
 ```bash
