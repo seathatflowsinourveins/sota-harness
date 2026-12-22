@@ -90,11 +90,11 @@ jobs:
           set -euo pipefail
           opa test --fail-on-empty policy -v
           NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
-          DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("[\\[\\s<>=!~;].*$"; "")) | unique')"
+          DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml)"
           jq -e '((.binds // null) == null) and ((.gateways // {}) | length > 0)' <<<"$GW_JSON" >/dev/null
-          HOSTS="$(jq -c 'def hp: (capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") // capture("^(?<h>[^:]+):(?<p>[0-9]+)$")); [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // "MISSING"), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
-          PORTS="$(jq -c 'def hp: (capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") // capture("^(?<h>[^:]+):(?<p>[0-9]+)$")); [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
+          HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
+          PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
           MODELS="$(jq -sc 'add | unique' \
             <(yq -o=json UPSTREAM_MANIFEST.toml | jq -c '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only]') \

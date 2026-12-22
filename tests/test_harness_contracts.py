@@ -10,12 +10,18 @@ import tomllib
 from pathlib import Path
 
 import yaml
+from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ANTHROPIC_MODELS = {"claude-opus-5-6", "claude-sonnet-5-6"}
 OPENAI_MODELS = {"gpt-6.3-astra"}
 GOOGLE_MODELS = {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
+RUNTIME_MODELS = {
+    "claude-code": ANTHROPIC_MODELS,
+    "codex": OPENAI_MODELS,
+    "antigravity": GOOGLE_MODELS,
+}
 CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
@@ -28,7 +34,6 @@ REQUIRED_MADR_SECTIONS = (
 )
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
-DEP_NAME_SPLIT_RE = re.compile(r"[\[\s<>=!~;]")
 
 
 def _git_tracked_files() -> list[str]:
@@ -114,7 +119,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     )
     assert fleet["active_bot_cap"] == 13
     assert fleet["mac_broker_ports"] == 0
-    assert fleet["lead"]["model"] in CHAT_FRONTIER_MODELS
+    assert fleet["lead"]["runtime"] in RUNTIME_MODELS
+    assert fleet["lead"]["model"] in RUNTIME_MODELS[fleet["lead"]["runtime"]]
     assert fleet["local_embeddings"]["model"] in EMBEDDING_MODELS
     for pool_name in ("mac", "wsl"):
         for model in fleet["pools"][pool_name]["primary_models"]:
@@ -214,9 +220,12 @@ def test_opa_live_policy_allows_repo() -> None:
     non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
+    raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
+    for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
+        raw_deps.extend(grp)
     for grp in pyproj.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
-    deps = sorted({DEP_NAME_SPLIT_RE.split(item, maxsplit=1)[0] for item in raw_deps})
+    deps = sorted({Requirement(item).name for item in raw_deps})
 
     gw = yaml.safe_load(
         (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")

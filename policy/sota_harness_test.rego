@@ -50,6 +50,9 @@ test_banned_dep_normalized_and_extras_denied if {
 	not harness.allow with input as object.union(valid_input, {"dependencies": ["LangChain.Core"]})
 	not harness.allow with input as object.union(valid_input, {"dependencies": ["TA_Lib"]})
 	not harness.allow with input as object.union(valid_input, {"dependencies": ["langchain[openai]>=1"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["langchain(>=1)"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["langchain@https://example.org/langchain-1.0.0-py3-none-any.whl"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["not a valid!"]})
 }
 
 test_wildcard_bind_denied if {

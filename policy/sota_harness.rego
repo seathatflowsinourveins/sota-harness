@@ -36,7 +36,7 @@ allowed_hosts := {"127.0.0.1", "::1"}
 
 default allow := false
 
-normalize_pkg(name) := regex.replace(regex.replace(lower(name), `[\[\s<>=!~;].*$`, ""), `[-_.]+`, "-")
+normalize_pkg(name) := regex.replace(regex.replace(lower(trim_space(name)), `[\s\[(<>=!~;@].*$`, ""), `[-_.]+`, "-")
 
 allow if {
 	is_array(input.non_test_py_files)
@@ -130,6 +130,13 @@ deny contains msg if {
 	is_string(dep)
 	count(trim_space(dep)) == 0
 	msg := "dependencies entries must be non-empty strings"
+}
+
+deny contains msg if {
+	some dep in input.dependencies
+	is_string(dep)
+	not regex.match(`^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\s*[\[(<>=!~;@].*)?$`, lower(trim_space(dep)))
+	msg := sprintf("invalid PEP 508 package name in dependencies: %s", [dep])
 }
 
 deny contains msg if {
