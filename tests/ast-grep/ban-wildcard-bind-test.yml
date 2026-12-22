@@ -1,0 +1,18 @@
+id: ban-wildcard-bind
+valid:
+  - 'bind: "127.0.0.1"'
+  - 'bind: "[::1]:20128"'
+  - 'version: "10.0.0.0"'
+  - 'note: "std::string"'
+invalid:
+  - 'bind: 0.0.0.0'
+  - 'bind: "0.0.0.0:20128"'
+  - "bind: '0.0.0.0'"
+  - 'bind: "::"'
+  - 'bind: "[::]:20128"'
+  - |
+    cmd: |
+      serve --host 0.0.0.0
+  - |
+    cmd: >
+      serve --host 0.0.0.0

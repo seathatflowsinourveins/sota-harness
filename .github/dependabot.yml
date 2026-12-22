@@ -12,6 +12,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Without this, only packages named in pyproject.toml get updates, not the ones they pull in.
+    allow:
+      - dependency-type: "all"
+    groups:
+      uv-lock:
+        patterns: ["*"]
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5

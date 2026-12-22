@@ -39,15 +39,14 @@ RUNTIME_MODELS = {
     "antigravity": GOOGLE_MODELS,
 }
 CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
-EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
-FRONTIER_MODEL_KEYS = {
-    "anthropic_primary",
-    "anthropic_companion",
-    "openai_primary",
-    "google_primary",
-    "google_long_horizon",
-    "google_fast",
-    "local_embedding_only",
+FRONTIER_MODEL_ROLES = {
+    "anthropic_primary": "claude-opus-5-6",
+    "anthropic_companion": "claude-sonnet-5-6",
+    "openai_primary": "gpt-6.3-astra",
+    "google_primary": "gemini-4-neon",
+    "google_long_horizon": "gemini-4-carbon",
+    "google_fast": "gemini-4-hydrogen",
+    "local_embedding_only": "embeddinggemma-2:740m",
 }
 FRONTIER_NON_MODEL_KEYS = {
     "openai_reasoning_effort",
@@ -123,6 +122,12 @@ EXPECTED_MCP_CONFIG = {
         "type": "stdio",
         "command": "codebase-memory-mcp",
         "args": [],
+        # Both are needed: with CBM_CACHE_DIR alone, the server refuses to start while the daemon
+        # of another lane runs. Without them, it opens the store that all lanes share.
+        "env": {
+            "CBM_CACHE_DIR": "${HOME}/.cache/cbm-sota-harness",
+            "CBM_RUNTIME_DIR": "${HOME}/.cache/cbm-sota-harness",
+        },
     },
     "xerj": {
         "type": "stdio",
@@ -230,6 +235,7 @@ EXPECTED_BANKED_LLM = {
                     "require": '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]'
                     ".exists(name, name in request.headers)"
                 },
+                {"require": "default(llmRequest.background, false) == false"},
             ]
         },
         "localRateLimit": [
@@ -460,21 +466,18 @@ def _fail_if_git_is_redirected() -> None:
         )
     default_index = default.stdout.decode("utf-8").splitlines()[1]
     raw_index = os.environ.get("GIT_INDEX_FILE")
-    if raw_index is not None:
-        raw_path = Path(raw_index)
-        if (
-            raw_index != default_index
-            or ".." in raw_path.parts
-            or "\r" in raw_index
-            or "\n" in raw_index
-            or not raw_path.is_file()
-            or not os.path.samefile(raw_path, default_index)
-        ):
-            pytest.fail(
-                "GIT_* variables redirect git: GIT_INDEX_FILE does not identify the default index: "
-                f"got {raw_index!r}, expected {default_index!r}",
-                pytrace=False,
-            )
+    # `git commit` gives its hooks the relative `.git/index`, which starts at the worktree root.
+    # os.path.join keeps `..` and a trailing slash, but pathlib and `git rev-parse` hide them, and
+    # then git lists an empty index. The temporary indexes of `git commit -a` and
+    # `git commit <path>` stay refused, because the scan would read the old index instead.
+    if raw_index is not None and (
+        os.path.join(REPO_ROOT, raw_index) != default_index or not os.path.isfile(default_index)
+    ):
+        pytest.fail(
+            "GIT_* variables redirect git: GIT_INDEX_FILE does not identify the default index: "
+            f"got {raw_index!r}, expected {default_index!r}",
+            pytrace=False,
+        )
 
 
 def _git_tracked_entries() -> list[tuple[str, str, str]]:
@@ -839,20 +842,36 @@ def test_script_detector_refuses_a_redirected_git(
     listed = subprocess.check_output(["git", "ls-files"], cwd=repo, env=alternate_env, text=True)
     assert listed == "tool.sh\n"
 
+    # `git commit -a` and `git commit <path>` give their hooks a temporary index in the git folder.
+    temporary = [repo / ".git" / name for name in ("index.lock", "next-index-1.lock")]
+    for path in temporary:
+        shutil.copyfile(alternate, path)
+
     # Git hooks set these variables to the default paths, which must keep working.
-    defaults = {"GIT_DIR": repo / ".git", "GIT_INDEX_FILE": repo / ".git/index"}
+    defaults = (
+        ("GIT_DIR", repo / ".git"),
+        ("GIT_INDEX_FILE", repo / ".git/index"),
+        ("GIT_INDEX_FILE", ".git/index"),
+    )
     for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
         monkeypatch.delenv(name, raising=False)
     assert _non_test_script_files() == []
-    for name, value in defaults.items():
+    for name, value in defaults:
         with monkeypatch.context() as patch:
             patch.setenv(name, str(value))
-            assert _non_test_script_files() == [], name
+            assert _non_test_script_files() == [], f"{name}={value}"
     for name, value in (
         ("GIT_INDEX_FILE", alternate),
         ("GIT_INDEX_FILE", tmp_path / "missing-index"),
         ("GIT_INDEX_FILE", f"{repo / '.git/index'}\r"),
         ("GIT_INDEX_FILE", f"{repo / '.git/missing/../index'}"),
+        ("GIT_INDEX_FILE", ".git/missing/../index"),
+        ("GIT_INDEX_FILE", ".git/index/"),
+        ("GIT_INDEX_FILE", ".git/index/."),
+        ("GIT_INDEX_FILE", ".git/index\r"),
+        ("GIT_INDEX_FILE", ""),
+        *(("GIT_INDEX_FILE", path) for path in temporary),
+        ("GIT_INDEX_FILE", ".git/index.lock"),
         ("GIT_DIR", other / ".git"),
         ("GIT_DIR", tmp_path / "missing-dir"),
         ("GIT_WORK_TREE", other),
@@ -914,7 +933,14 @@ def test_bounded_ten_madr_adrs() -> None:
         assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
-        assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
+        front, title = FRONTMATTER_RE.match(text), re.search(r"^# ADR-\d{4}: (.+)$", text, re.M)
+        assert front and title, f"Unreadable front matter or title in {adr.name}"
+        meta = yaml.safe_load(front[1])
+        row = (
+            f"| [ADR-{idx:04d}]({adr.name}) | `{meta['layer'].replace('-', chr(0x2013))}` "
+            f"| {meta['status']} | {title[1]} | `{meta['date']}` |"
+        )
+        assert row in catalog.splitlines(), f"CATALOG.md row differs from {adr.name}: {row}"
 
 
 def _nav_entries(node: object) -> list[str]:
@@ -931,12 +957,12 @@ def test_zensical_nav_entries_exist() -> None:
     config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
     entries = _nav_entries(config["project"]["nav"])
     assert entries, "zensical.toml nav must list at least one page"
-    docs_dir = (REPO_ROOT / "docs").resolve()
-    pages = {entry: (docs_dir / entry).resolve() for entry in entries}
-    outside = [entry for entry, page in pages.items() if not page.is_relative_to(docs_dir)]
-    assert outside == [], f"zensical.toml nav names pages outside docs/: {outside}"
-    missing = [entry for entry, page in pages.items() if not page.is_file()]
-    assert missing == [], f"zensical.toml nav names missing pages: {missing}"
+    # Zensical turns an entry it can't match, such as `missing/../index.md`, into a dead link and
+    # still passes --strict. Entries are therefore compared with the real paths, never resolved.
+    docs_dir = REPO_ROOT / "docs"
+    pages = {path.relative_to(docs_dir).as_posix() for path in docs_dir.rglob("*.md")}
+    broken = [entry for entry in entries if entry not in pages]
+    assert broken == [], f"zensical.toml nav entries that are not exact paths in docs/: {broken}"
 
 
 def test_evidence_section_citation_helper_rejects_false_positives() -> None:
@@ -1016,13 +1042,11 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert type(manifest["mac_broker_ports"]) is int and manifest["mac_broker_ports"] == 0
     assert manifest["loopback_only_bind"] == "127.0.0.1"
     fm = manifest["frontier_models"]
-    assert fm["anthropic_primary"] in ANTHROPIC_MODELS
-    assert fm["anthropic_companion"] in ANTHROPIC_MODELS
-    assert fm["openai_primary"] in OPENAI_MODELS
-    assert fm["google_primary"] in GOOGLE_MODELS
-    assert fm["google_long_horizon"] in GOOGLE_MODELS
-    assert fm["google_fast"] in GOOGLE_MODELS
-    assert fm["local_embedding_only"] in EMBEDDING_MODELS
+    assert {role: fm[role] for role in FRONTIER_MODEL_ROLES} == FRONTIER_MODEL_ROLES
+    assert fm["local_chat_models_permitted"] is False
+    assert manifest["layers"]["L5"]["oauth_on_gateway_permitted"] is False
+    tables = [layer.get("license_exceptions", {}) for layer in manifest["layers"].values()]
+    assert sorted(name for table in tables for name in table) == ["just", "xerj"]
 
     claude = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
@@ -1154,7 +1178,7 @@ def test_zero_personal_home_literals_tracked_only() -> None:
 
 
 def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
-    for name in ("age.txt", "live-age.txt"):
+    for name in ("age.txt", "live-age.txt", ".env", ".env.local", ".envrc", "auth.json"):
         # `--verbose` also exits 0 for a `!` rule that un-ignores the file, but `--quiet` does not.
         quiet, verbose = (
             subprocess.run(
@@ -1172,6 +1196,19 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         assert re.match(r"\.gitignore:[0-9]+:[^!]", verbose.stdout), (
             f"{name} is not ignored by the tracked .gitignore: {verbose.stdout!r}"
         )
+
+    # Compared as a whole: an allowlist, a narrower regex, or a missing `useDefault` hides leaks.
+    config = tomllib.loads((REPO_ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    assert {key: value for key, value in config.items() if key != "title"} == {
+        "extend": {"useDefault": True},
+        "rules": [
+            {
+                "id": "age-pq-secret-key",
+                "description": "age post-quantum secret key",
+                "regex": "AGE-SECRET-KEY-PQ-1[0-9A-Z]+",
+            }
+        ],
+    }
 
     gitleaks = shutil.which("gitleaks")
     assert gitleaks is not None, "gitleaks CLI is required"
@@ -1199,6 +1236,46 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         found = [finding["RuleID"] for finding in json.loads(report.read_text(encoding="utf-8"))]
         assert found == rules, f"{name}: {found}"
         assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
+
+
+def test_no_file_or_comment_silences_a_scanner() -> None:
+    """A change must not be able to switch off the finding that it causes."""
+    files = {
+        *(
+            ".gitleaksignore",
+            ".trivyignore",
+            ".trivyignore.yaml",
+            "trivy.yaml",
+            "trivy-secret.yaml",
+        ),
+        *("zizmor.yml", "zizmor.yaml", "actionlint.yml", "actionlint.yaml"),
+    }
+    tracked = _git_tracked_files()
+    found = [rel for rel in tracked if PurePosixPath(rel).name.lower() in files]
+    assert found == [], f"Scanner config or ignore files are not allowed: {found}"
+    # Joined from parts, so that this file does not contain the comments it looks for.
+    comment = re.compile(
+        "|".join(("ast-grep" + "-ignore", "zizmor" + r":\s*ignore", "trivy" + ":ignore"))
+    )
+    for rel in tracked:
+        if PurePosixPath(rel).suffix.lower() in {".py", ".yml", ".yaml"}:
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            assert not comment.search(text), f"{rel} has a comment that silences a scanner"
+
+
+def test_ast_grep_rules_block_and_have_rule_tests() -> None:
+    # `ast-grep test` runs in `just check` and CI. It ignores the severity, and a rule below
+    # `error` does not fail the scan.
+    text = (REPO_ROOT / "rules" / "zero_legacy_and_self_invention.yml").read_text(encoding="utf-8")
+    severity = {rule["id"]: rule["severity"] for rule in yaml.safe_load_all(text)}
+    assert severity == {"ban-legacy-imports": "error", "ban-wildcard-bind": "error"}
+    assert _load_yaml_mapping("sgconfig.yml") == {
+        "ruleDirs": ["rules"],
+        "testConfigs": [{"testDir": "tests/ast-grep"}],
+    }
+    for rule in severity:
+        cases = _load_yaml_mapping(f"tests/ast-grep/{rule}-test.yml")
+        assert cases["id"] == rule and cases["valid"] and cases["invalid"], f"No cases for {rule}"
 
 
 def test_project_claude_settings_and_agents() -> None:
@@ -1299,11 +1376,18 @@ def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
     assert guard_match is not None, (
         "The lsof guard must be an executable line inside the bash gateway example"
     )
+    assert block.count(port_check) == 1, "The port check must appear exactly once"
     assert guard_match.start() < block.index(port_check), (
         "The lsof guard must precede the port check"
     )
     assert text.count(guard) == 1, f"{guard!r} must appear exactly once"
-    assert "with the **Must fail** column below" in text
+    pointer = "with the **Must fail** column below"
+    assert text.count(pointer) == 1, f"{pointer!r} must appear exactly once"
+    header = "| Mistake in the copy | Must fail | Expected diagnostic |\n| :--- | :--- | :--- |\n"
+    assert f"\n\n{header}" in text.partition(pointer)[2], "No table with a Must fail column below"
+    # `mise trust` writes an entry to the user's state that outlives the throwaway clone.
+    assert not re.search(r"^ *mise\b.*\btrust$", text, re.MULTILINE)
+    assert 'export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo"' in text
     assert "the right column" not in text, "The table has three columns, so name the one meant"
 
 
@@ -1342,6 +1426,9 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     assert endpoint.scheme == "http"
     assert endpoint.hostname in ALLOWED_HOSTS
     assert endpoint.port not in FORBIDDEN_PORTS
+
+    ignored = (REPO_ROOT / ".xerjignore").read_text(encoding="utf-8").splitlines()
+    assert [line for line in ignored if not line.startswith("#")] == ["uv.lock", "mise.lock"]
 
     # Without --config the node falls back to `auto`, which downloads all-MiniLM-L6-v2.
     staged = "~/.local/share/xerj/xerj.sota-harness.toml"
@@ -1471,6 +1558,9 @@ HEADER_RULE = (
 )
 
 
+BACKGROUND_RULE = "        - require: 'default(llmRequest.background, false) == false'\n"
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -1506,9 +1596,11 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
         ("      - type: tokens\n", "      - type: requests\n"),
         ('          metadata: { client: "banked-master" }\n', ""),
         ("        key: 'apiKey.client'\n", ""),
+        (BACKGROUND_RULE, ""),
+        (BACKGROUND_RULE, BACKGROUND_RULE.replace("== false", "!= true")),
     ],
 )
-def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str) -> None:
+def test_banked_gateway_with_a_weaker_limit_is_refused(old: str, new: str) -> None:
     text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
     assert text.count(old) == 1
     with pytest.raises(pytest.fail.Exception):
@@ -1594,6 +1686,8 @@ def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
         'UserKnownHostsFile="REPLACE_WITH_KNOWN_HOSTS"',
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
@@ -2304,7 +2398,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
         *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
         *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
-        *("--model-base-url", base_url, "--log-dir", f"{tmp}/inspect-logs"),
+        *("--model-base-url", base_url, "--max-retries", "1", "-M", "max_retries=0"),
+        *("--attempt-timeout", "300", "--timeout", "300", "--log-dir", f"{tmp}/inspect-logs"),
     ]
     assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
 
@@ -2410,6 +2505,39 @@ def test_manifest_matches_locked_uv_versions() -> None:
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
 
 
+def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    mise = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pins = {**manifest["layers"]["L0"]["pins"], **manifest["layers"]["L7"]["pins"]}
+    # mise can't install itself, and the manifest records Python only as a patch exemption.
+    del pins["mise"]
+    tools = {
+        name.rpartition("/")[2].replace("-", "_"): version
+        for name, version in mise["tools"].items()
+        if name != "python"
+    }
+    assert tools == pins, (
+        f"UPSTREAM_MANIFEST.toml / mise.toml pin drift: {tools.items() ^ pins.items()}"
+    )
+    assert manifest["lockfile_cooldown_days"] == 7
+    assert mise["settings"]["minimum_release_age"] == "7d"
+    assert pyproject["tool"]["uv"]["exclude-newer"] == "7 days"
+
+    # CI names some versions itself instead of taking them from mise.toml.
+    inputs = {"setup-uv": "uv", "zizmor-action": "zizmor", "trivy-action": "trivy"}
+    found: set[tuple[str, str]] = set()
+    for name in ("ci.yml", "pages.yml"):
+        text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        found |= {("opa", v) for v in re.findall(r"/opa/releases/download/v([^/]+)/", text)}
+        for job in yaml.safe_load(text)["jobs"].values():
+            for step in job["steps"]:
+                tool = inputs.get(step.get("uses", "").partition("@")[0].rpartition("/")[2])
+                if tool is not None:
+                    found.add((tool, step["with"]["version"].removeprefix("v")))
+    assert found == {(tool, pins[tool]) for tool in ("opa", *inputs.values())}
+
+
 def test_mise_lock_tracked_and_covers_all_tools() -> None:
     assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
     tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
@@ -2449,6 +2577,129 @@ def test_ci_mise_version_matches_manifest_pin() -> None:
     assert f"https://github.com/jdx/mise/releases/tag/v{pin})" in adr
     decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
     assert f"`mise` (`{pin}`" in decision, f"mise {pin} missing in the ADR-0001 Decision Outcome"
+
+
+JUST_CHECK, LINUX_JOB, MACOS_JOB = "just check", "ubuntu-latest", "macos-15"
+BOTH_JOBS = {LINUX_JOB, MACOS_JOB}
+CHECK_AND_LINUX = {JUST_CHECK, LINUX_JOB}
+EVERYWHERE = {JUST_CHECK, *BOTH_JOBS}
+# Each command that must stop a commit or a merge when it fails, and where it must run. `*` matches
+# any text. GATE_STUBS drops -v, -q, --no-banner and --no-color, so those may change freely.
+REQUIRED_GATES = {
+    "uv lock --check": EVERYWHERE,
+    "mise lock --check --platform linux-x64,macos-arm64": EVERYWHERE,
+    "uv run --no-sync ruff format --check tests": EVERYWHERE,
+    "uv run --no-sync ruff check tests": EVERYWHERE,
+    "uv run --no-sync ty check tests": EVERYWHERE,
+    "uv run --no-sync zensical build --clean --strict": EVERYWHERE,
+    "uv run --no-sync pytest -n auto --dist worksteal": EVERYWHERE,
+    "ast-grep scan --config sgconfig.yml --no-ignore hidden": CHECK_AND_LINUX,
+    "ast-grep test --config sgconfig.yml --skip-snapshot-tests": CHECK_AND_LINUX,
+    "actionlint": CHECK_AND_LINUX,
+    "opa test --fail-on-empty policy": CHECK_AND_LINUX,
+    "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock": CHECK_AND_LINUX,
+    "gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml .": CHECK_AND_LINUX,
+    "zizmor --offline --strict-collection --persona=pedantic .": {JUST_CHECK},
+    "gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml --log-opts=--all .": {
+        LINUX_JOB
+    },
+    "syft dir:. *-o cyclonedx-json=*": {LINUX_JOB},
+    "sha256sum -c -": {LINUX_JOB},
+    "prek validate-config .pre-commit-config.yaml": BOTH_JOBS,
+    "uv run --no-sync python -c *assert sys.version_info*": BOTH_JOBS,
+}
+# The Linux gates that are actions, with all their settings except FREE_ACTION_SETTINGS.
+REQUIRED_ACTIONS = {
+    # `gitleaks git` can only scan the history that the checkout fetches.
+    "actions/checkout": {"fetch-depth": 0, "persist-credentials": False},
+    "actions/upload-artifact": {"retention-days": 14, "if-no-files-found": "error"},
+    "zizmorcore/zizmor-action": {
+        "inputs": ".",
+        "online-audits": "false",
+        "persona": "pedantic",
+        "advanced-security": "false",
+        "strict-collection": "true",
+    },
+    "aquasecurity/trivy-action": {
+        "scan-type": "fs",
+        "scan-ref": ".",
+        "scanners": "vuln,secret,misconfig",
+        "severity": "HIGH,CRITICAL",
+        "exit-code": "1",
+        "format": "table",
+        "skip-dirs": ".venv,.git,site,.pytest_cache,.ruff_cache,.hypothesis",
+    },
+}
+FREE_ACTION_SETTINGS = {"version", "name", "path"}
+# The Linux policy step repeats assertions of this file in yq, jq and opa. This counts the places
+# where it can fail, so whoever removes one must also lower the number, where a reviewer sees it.
+POLICY_STEP_CHECKS = 57
+POLICY_CHECK_RE = re.compile(r">/dev/null$|^(?:grep -F|test -n)[^|]*$|\bexit 1$|\berror\(")
+# Every stubbed tool succeeds, except that the command matching $GATE fails with exit code 97.
+GATE_STUBS = """\
+gate() {
+  local arg args=()
+  for arg; do case $arg in -v | -q | --no-banner | --no-color) ;; *) args+=("$arg") ;; esac; done
+  [[ ${args[*]} != $GATE ]] || return 97
+}
+"""
+STUBBED_TOOLS = {gate.split()[0] for gate in REQUIRED_GATES} | {"rm", "curl", "chmod"}
+# How GitHub starts bash for each `shell:` value. Any other shell could ignore a failure.
+RUNNER_SHELLS = {None: ["-e"], "bash": ["-e", "-o", "pipefail"]}
+
+
+def test_required_gates_run_and_block(tmp_path: Path) -> None:
+    just, bash = shutil.which("just"), shutil.which("bash")
+    assert just is not None and bash is not None, "just and bash must be installed"
+    workflow = _load_yaml_mapping(".github/workflows/ci.yml")
+    assert "defaults" not in workflow, "A default shell could ignore failures"
+    # A variable can turn a gate off without changing its command, such as PYTEST_ADDOPTS.
+    assert workflow["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
+    commands: dict[str, list[list[str]]] = {JUST_CHECK: [[just, "check"]]}
+    actions: dict[str, dict[str, object]] = {}
+    for name, job in workflow["jobs"].items():
+        # GitHub reports a skipped job as successful, so its required status check would still pass.
+        switches = job.keys() & {"if", "needs", "continue-on-error", "defaults", "env"}
+        assert not switches, f"{sorted(switches)} can turn off every gate in {name}"
+        steps = [s for s in job["steps"] if not s.keys() & {"if", "continue-on-error"}]
+        commands[job["runs-on"]] = [
+            [bash, *RUNNER_SHELLS[step.get("shell")], "-c", step["run"]]
+            for step in steps
+            if step.keys() <= {"name", "run", "shell"} and step.get("shell") in RUNNER_SHELLS
+        ]
+        if job["runs-on"] == LINUX_JOB:
+            actions = {s["uses"].split("@")[0]: s.get("with", {}) for s in steps if "uses" in s}
+
+    # PATH holds only bash, so no real tool can run. bash reads the stubs from BASH_ENV.
+    (tmp_path / "bash").symlink_to(bash)
+    stubs = "".join(f'{tool}() {{ gate {tool} "$@"; }}\n' for tool in sorted(STUBBED_TOOLS))
+    (tmp_path / "stubs").write_text(GATE_STUBS + stubs, encoding="utf-8")
+    env = {**os.environ, "PATH": str(tmp_path), "BASH_ENV": str(tmp_path / "stubs")}
+    env["RUNNER_TEMP"] = "tmp"
+
+    def blocks(command: list[str], gate: str) -> bool:
+        run_env = {**env, "GATE": gate}
+        res = subprocess.run(command, cwd=REPO_ROOT, env=run_env, capture_output=True, check=False)
+        return res.returncode == 97
+
+    ignored = [
+        f"{place}: {gate}"
+        for gate, places in REQUIRED_GATES.items()
+        for place in sorted(places)
+        if not any(blocks(command, gate) for command in commands.get(place, []))
+    ]
+    assert ignored == [], "These gates do not run, or their failure is ignored"
+    for action, expected in REQUIRED_ACTIONS.items():
+        settings = actions.get(action, {}).items()
+        found = {key: value for key, value in settings if key not in FREE_ACTION_SETTINGS}
+        assert found == expected, f"{action} is missing, optional or changed in the Linux job"
+
+    scripts = [c[-1] for c in commands[LINUX_JOB] if "data.sota.harness.allow" in c[-1]]
+    assert len(scripts) == 1, "The Linux job must evaluate the OPA policy in one step"
+    code = [line for line in scripts[0].splitlines() if not line.lstrip().startswith("#")]
+    assert not re.search(r"\bexit 0\b|\bset \+", "\n".join(code)), "The policy step can stop early"
+    checks = sum(len(POLICY_CHECK_RE.findall(line)) for line in code)
+    assert checks == POLICY_STEP_CHECKS, "The Linux policy step gained or lost a check"
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
@@ -2587,7 +2838,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]
-    assert set(fm) == FRONTIER_MODEL_KEYS | FRONTIER_NON_MODEL_KEYS, sorted(fm)
+    assert set(fm) == FRONTIER_MODEL_ROLES.keys() | FRONTIER_NON_MODEL_KEYS, sorted(fm)
     claude = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
         "configs/claude/settings.template.json",
@@ -2731,6 +2982,24 @@ def test_prek_config_declares_all_non_test_script_hooks() -> None:
         "ban-tracked-symlinks",
     ]
     local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
+    # Every key is compared, because files, types, exclude_types or stages can also skip a hook.
+    gate_hooks = [h for h in local_hooks.values() if h["language"] != "fail"]
+    whole = {"language": "system", "pass_filenames": False}
+    python = {"language": "system", "types": ["python"]}
+    ast_grep = "ast-grep scan --config sgconfig.yml --no-ignore hidden"
+    zizmor = "env ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic ."
+    gitleaks = "gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml "
+    gitleaks += "--no-banner --no-color ."
+    assert {h["id"]: {k: h[k] for k in h.keys() - {"id", "name"}} for h in gate_hooks} == {
+        "ruff-format": {"entry": "uv run --no-sync ruff format --check", **python},
+        "ruff-check": {"entry": "uv run --no-sync ruff check", **python},
+        "ty-check": {"entry": "uv run --no-sync ty check", **whole},
+        "ast-grep": {"entry": ast_grep, **whole},
+        "opa-test": {"entry": "opa test --fail-on-empty policy", **whole},
+        "actionlint": {"entry": "actionlint", "files": r"^\.github/workflows/", **whole},
+        "zizmor": {"entry": zizmor, **whole},
+        "gitleaks": {"entry": gitleaks, **whole},
+    }
     assert local_hooks["ban-non-test-scripts"] == {
         "id": "ban-non-test-scripts",
         "name": "ban non-test scripts outside tests/",

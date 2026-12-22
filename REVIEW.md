@@ -7,9 +7,11 @@ Every pull request merging into `main` must pass:
    - `author_family != reviewer_family` (e.g., Anthropic authored -> OpenAI `gpt-6.3-astra` or Google `gemini-4-neon` reviewed; Google authored -> OpenAI `gpt-6.3-astra` or Anthropic `claude-opus-5-6` reviewed).
    - `same_family_waiver_permitted = false`.
    - `cold_start_required = true`: the reviewer works in a fresh cold-start session.
+   - If more than one model family wrote the PR, the reviewer's family must differ from every one of them.
    - Exact final head SHA reviewed read-only.
+   - The verdict is posted as a PR comment before merge and starts with `Reviewer: <family> <model slug> <effort> | Author: <every author family and model slug> | Head: <full SHA> | P0=<n> P1=<n>`. A review without this line does not count.
    - Exit criterion: `P0 = 0 AND P1 = 0`.
-3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping.
+3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping. A fix round is one push that answers a failed review or CI run, so the first review is not a fix round. A PR that replaces a closed PR says `Replaces #<N>` and inherits its open `P0` and `P1` findings and its count of fix rounds. The count restarts only if the new PR removes the design those findings are about; the first reviewer checks this. If the inherited count is used up, the work stops until the owner decides.
 4. **Adversarial Focus Checklist:**
    - Install, integrate, and reference verified OSI SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`, `air_gapped_personal`). The only license exceptions are the two named below.
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.

@@ -110,7 +110,8 @@ Shell variables and `cd` do not persist across separate Bash tool calls. Always 
   trap 'exit 143' TERM
   git clone -q . "${t:?}/repo"
   git diff --binary HEAD | git -C "${t:?}/repo" apply --index --allow-empty
-  mise -C "${t:?}/repo" trust
+  # Trusts the copy in this subshell only. `mise trust` would leave an entry behind on every run.
+  export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo"
   uv --directory "${t:?}/repo" sync --locked --all-groups --no-progress
   # Mistake:
   yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"
