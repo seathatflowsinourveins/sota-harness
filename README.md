@@ -15,8 +15,8 @@ Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` 
 ### Host parity
 
 - `just install-hooks` installs the `prek` git hooks.
-- `just sync-codex-profiles` copies the four tracked Codex profiles into `$CODEX_HOME` (default `~/.codex`). It never edits `config.toml` and never deletes files.
-- `just doctor` checks this machine without changing it: user-level Claude and Codex settings (`just doctor-profiles` runs only this part), the pinned `agentgateway` binary, the `prek` hook, and embedding-only Ollama. It never prints settings values.
+- `just sync-codex-profiles` copies the four tracked Codex profiles into `$CODEX_HOME` (default `~/.codex`). It never edits `config.toml`, never deletes files, and refuses symlinked destinations.
+- `just doctor` checks this machine without changing it: user-level Claude and Codex settings (`just doctor-profiles` runs only this part), the pinned `agentgateway` binary, the active `prek` hook, and embedding-only loopback Ollama (http://127.0.0.1:11434/api/tags). It never prints settings values.
 
 ## Architecture Principles
 

@@ -220,6 +220,15 @@ HOSTILE_EVAL_ENV = {
     "http_proxy": "http://proxy.invalid:8080",
     "UNEXPECTED_SECRET": "leaked",
 }
+# Claude Code reads these from the shell, so `just doctor-profiles` checks the inherited values.
+MODEL_OVERRIDE_VARIABLES = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+)
+AGENT_TEAMS_VARIABLE = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+CHECKED_SHELL_VARIABLES = {*MODEL_OVERRIDE_VARIABLES, AGENT_TEAMS_VARIABLE}
 # A /bin/sh stub may set these for itself; `env -i` passes none of them.
 SHELL_OWN_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
 EXPECTED_AGENTGATEWAY_SHA256 = {
@@ -455,7 +464,11 @@ def _banked_eval_pairs() -> list[tuple[str, str]]:
 
 
 def _run_just_with_stubs(
-    recipe: str, stub_dir: Path, stubs: dict[str, str], env: dict[str, str]
+    recipe: str,
+    stub_dir: Path,
+    stubs: dict[str, str],
+    env: dict[str, str],
+    workdir: Path = REPO_ROOT,
 ) -> subprocess.CompletedProcess[str]:
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
@@ -463,10 +476,17 @@ def _run_just_with_stubs(
         (stub_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (stub_dir / name).chmod(0o755)
     path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
+    # Variables of the developer's shell or of a surrounding git hook must not decide a result, and
+    # GIT_DIR would point a recipe that runs in a temporary repository at the real one.
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in CHECKED_SHELL_VARIABLES and not name.startswith("GIT_")
+    }
     return subprocess.run(
-        [just, recipe],
+        [just, "--justfile", str(REPO_ROOT / "justfile"), "--working-directory", workdir, recipe],
         cwd=REPO_ROOT,
-        env={**os.environ, **env, "PATH": path},
+        env={**inherited, **env, "PATH": path},
         text=True,
         capture_output=True,
         check=False,
@@ -1268,11 +1288,79 @@ HOSTILE_HOST_PROFILES = {
         '"model": "claude-haiku-4-5"',
         "model routing is outside the allowlist",
     ),
-    "wrong Claude effort": (
+    # The fixture keeps its top-level effortLevel "high", which Claude Code ignores for these.
+    "top-level Claude effort alone": (
         "claude/settings.json",
-        '"effortLevel": "high"',
-        '"effortLevel": "low"',
-        "effective effort must be high",
+        '"modelSettings": {',
+        '"ignoredSettings": {',
+        "effective effort must be high in modelSettings",
+    ),
+    "modelSettings is not an object": (
+        "claude/settings.json",
+        '"modelSettings": {',
+        '"modelSettings": "high", "ignoredSettings": {',
+        "effective effort must be high in modelSettings",
+    ),
+    **{
+        f"low Claude effort for {name}": (
+            "claude/settings.json",
+            f'"{name}": {{\n      "effortLevel": "high"',
+            f'"{name}": {{\n      "effortLevel": "low"',
+            "effective effort must be high in modelSettings",
+        )
+        for name in ("claude-opus-5-6", "claude-sonnet-5-6", "opus", "sonnet")
+    },
+    **{
+        f"no Claude effort for {name}": (
+            "claude/settings.json",
+            f'"{name}": {{\n      "effortLevel": "high"',
+            f'"other-{name}": {{\n      "effortLevel": "high"',
+            "effective effort must be high in modelSettings",
+        )
+        for name in ("claude-opus-5-6", "claude-sonnet-5-6")
+    },
+    **{
+        f"disallowed {name} in settings env": (
+            "claude/settings.json",
+            '"env": {',
+            f'"env": {{"{name}": "other",',
+            "model routing is outside the allowlist",
+        )
+        for name in MODEL_OVERRIDE_VARIABLES
+    },
+    "null ANTHROPIC_MODEL in settings env": (
+        "claude/settings.json",
+        '"env": {',
+        '"env": {"ANTHROPIC_MODEL": null,',
+        "model routing is outside the allowlist",
+    ),
+    "missing subagent model in settings env": (
+        "claude/settings.json",
+        '"CLAUDE_CODE_SUBAGENT_MODEL"',
+        '"IGNORED_SUBAGENT_MODEL"',
+        "model routing is outside the allowlist",
+    ),
+    **{
+        f"malformed JSON number {number}": (
+            "claude/settings.json",
+            '"fastMode": false,',
+            f'"fastMode": false, "extra": {number},',
+            "Claude settings are not",
+        )
+        for number in ("01", "NaN", "Infinity")
+    },
+    # Both values are the valid one, so only a strict TOML parser can reject this file.
+    "duplicate TOML key": (
+        "codex/config.toml",
+        'model = "gpt-6.3-astra"',
+        'model = "gpt-6.3-astra"\nmodel = "gpt-6.3-astra"',
+        "Codex config.toml is not strict TOML",
+    ),
+    "invalid TOML syntax": (
+        "codex/config.toml",
+        "[agents]",
+        "[agents",
+        "Codex config.toml is not strict TOML",
     ),
     "legacy Codex model": (
         "codex/config.toml",
@@ -1298,6 +1386,56 @@ HOSTILE_HOST_PROFILES = {
         'model = "gpt-6.3-astra"\n',
         "unlisted Codex profile: sol.config.toml",
     ),
+    "hidden Codex profile": (
+        "codex/.extra.config.toml",
+        "",
+        'model = "gpt-6.3-astra"\n',
+        "unlisted Codex profile: .extra.config.toml",
+    ),
+}
+PRIVATE_HOST_FILES = (
+    "claude/settings.json",
+    "codex/config.toml",
+    *(f"codex/{name}.config.toml" for name in EXPECTED_CODEX_PROFILES),
+)
+ISOLATED_GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+NATIVE_PREK_HOOK = {
+    "prek.managedhook": "pre-commit",
+    "hook.prek-managed-pre-commit.event": "pre-commit",
+    "hook.prek-managed-pre-commit.command": "prek hook-impl --hook-type=pre-commit",
+}
+OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
+OLLAMA_NOTICE = "Ollama is not running"
+OLLAMA_REJECTED = "Ollama must serve only the embeddinggemma-2:740m embedding model"
+
+
+def _ollama_tags(*names: object) -> str:
+    return json.dumps({"models": [{"name": name} for name in names]})
+
+
+# case: (curl exit status, response body, expected diagnostic or None for a silent pass)
+OLLAMA_RESPONSES = {
+    "allowed model": (0, _ollama_tags("embeddinggemma-2:740m"), None),
+    "allowed quantizations": (
+        0,
+        _ollama_tags("embeddinggemma-2:740m-mxfp8", "embeddinggemma-2:740m-q8_0"),
+        None,
+    ),
+    "connection refused": (7, "", OLLAMA_NOTICE),
+    "HTTP error": (22, "", "curl exit status 22"),
+    "timeout": (28, "", "curl exit status 28"),
+    "no models": (0, _ollama_tags(), OLLAMA_REJECTED),
+    "empty body": (0, "", OLLAMA_REJECTED),
+    "not JSON": (0, f"<html>{CANARY_VALUE}</html>", OLLAMA_REJECTED),
+    "models is not an array": (0, '{"models": {}}', OLLAMA_REJECTED),
+    "name is not a string": (0, _ollama_tags(1), OLLAMA_REJECTED),
+    "extra model": (0, _ollama_tags("embeddinggemma-2:740m", CANARY_VALUE), OLLAMA_REJECTED),
+    "allowed name as a prefix": (0, _ollama_tags("embeddinggemma-2:740m-extra"), OLLAMA_REJECTED),
+    "second JSON document": (
+        0,
+        _ollama_tags(CANARY_VALUE) + _ollama_tags("embeddinggemma-2:740m"),
+        OLLAMA_REJECTED,
+    ),
 }
 
 
@@ -1310,6 +1448,10 @@ def _write_host_profiles(host: Path) -> dict[str, str]:
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
     settings["env"][CANARY_NAME] = CANARY_VALUE
+    settings["modelSettings"] = {
+        name: {"effortLevel": "high"}
+        for name in ("claude-opus-5-6", "claude-sonnet-5-6", "opus", "sonnet")
+    }
     (claude_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     template = (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(
         encoding="utf-8"
@@ -1318,13 +1460,48 @@ def _write_host_profiles(host: Path) -> dict[str, str]:
         f'{template}\n[mcp_servers.example.env]\n{CANARY_NAME} = "{CANARY_VALUE}"\n',
         encoding="utf-8",
     )
+    for path in (claude_dir / "settings.json", codex_dir / "config.toml"):
+        path.chmod(0o600)
     return {"CLAUDE_CONFIG_DIR": str(claude_dir), "CODEX_HOME": str(codex_dir)}
+
+
+def _install_codex_profiles(codex_dir: Path) -> None:
+    for name in EXPECTED_CODEX_PROFILES:
+        profile = codex_dir / f"{name}.config.toml"
+        shutil.copyfile(REPO_ROOT / "configs" / "codex" / profile.name, profile)
+        profile.chmod(0o600)
+
+
+def _init_git_repo(repo: Path) -> dict[str, str]:
+    """Create an empty git repository; return the env that hides user and system git config."""
+    repo.mkdir()
+    _git_in(repo, "init", "--quiet")
+    return dict(ISOLATED_GIT_ENV)
+
+
+def _git_in(repo: Path, *args: str) -> None:
+    # Without the inherited GIT_* variables, git can only find the repository in `repo`.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= ISOLATED_GIT_ENV
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def _run_doctor_in(
+    repo: Path, stub_dir: Path, env: dict[str, str], curl: str = "exit 7"
+) -> subprocess.CompletedProcess[str]:
+    """Run `just doctor` in a temporary repository without its nested recipes and real Ollama."""
+    return _run_just_with_stubs(
+        "doctor", stub_dir, {"just": "exit 0", "curl": curl}, env, workdir=repo
+    )
 
 
 def test_codex_profile_sync_and_doctor_accept_a_matching_host(tmp_path: Path) -> None:
     env = _write_host_profiles(tmp_path)
     codex_dir = tmp_path / "codex"
     config_before = (codex_dir / "config.toml").read_bytes()
+    outdated = codex_dir / "fast.config.toml"
+    outdated.write_text("outdated = true\n", encoding="utf-8")
+    outdated.chmod(0o644)
     sync = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert sync.returncode == 0, sync.stderr
     assert (codex_dir / "config.toml").read_bytes() == config_before
@@ -1333,29 +1510,217 @@ def test_codex_profile_sync_and_doctor_accept_a_matching_host(tmp_path: Path) ->
         tracked = REPO_ROOT / "configs" / "codex" / installed.name
         assert installed.read_bytes() == tracked.read_bytes(), name
         assert installed.stat().st_mode & 0o777 == 0o600, name
+    expected = {"config.toml", *(f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES)}
+    assert {path.name for path in codex_dir.iterdir()} == expected, "A temporary file was left"
+    allowed = dict.fromkeys(MODEL_OVERRIDE_VARIABLES, "claude-opus-5-6")
+    env |= allowed | {AGENT_TEAMS_VARIABLE: "0"}
     doctor = _run_just_with_stubs("doctor-profiles", tmp_path, {}, env)
     assert doctor.returncode == 0, doctor.stderr
     assert CANARY_VALUE not in sync.stdout + sync.stderr + doctor.stdout + doctor.stderr
 
 
-def test_codex_profile_sync_keeps_and_reports_an_unlisted_profile(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["sol.config.toml", ".extra.config.toml"])
+def test_codex_profile_sync_keeps_and_reports_an_unlisted_profile(
+    tmp_path: Path, name: str
+) -> None:
     env = _write_host_profiles(tmp_path)
-    unlisted = tmp_path / "codex" / "sol.config.toml"
+    unlisted = tmp_path / "codex" / name
     unlisted.write_text(f'note = "{CANARY_VALUE}"\n', encoding="utf-8")
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode == 0, res.stderr
     assert unlisted.read_text(encoding="utf-8") == f'note = "{CANARY_VALUE}"\n'
-    assert "sol.config.toml" in res.stdout + res.stderr
+    assert f"unlisted profile left in place: {name}" in res.stderr
     assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("kind", ["symlink", "dangling symlink", "directory"])
+def test_codex_profile_sync_rejects_an_unsafe_destination(tmp_path: Path, kind: str) -> None:
+    env = _write_host_profiles(tmp_path)
+    codex_dir, outside = tmp_path / "codex", tmp_path / "outside"
+    # `standard` is the last profile, so this also shows that nothing is installed before the check.
+    dest = codex_dir / "standard.config.toml"
+    if kind == "directory":
+        dest.mkdir()
+    else:
+        dest.symlink_to(outside)
+    if kind == "symlink":
+        outside.write_text(CANARY_VALUE, encoding="utf-8")
+    before = {path.name for path in codex_dir.iterdir()}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode != 0
+    assert "standard.config.toml is " in res.stderr
+    assert {path.name for path in codex_dir.iterdir()} == before
+    if kind == "directory":
+        assert list(dest.iterdir()) == []
+    else:
+        assert dest.is_symlink()
+        assert outside.exists() == (kind == "symlink")
+    if kind == "symlink":
+        assert outside.read_text(encoding="utf-8") == CANARY_VALUE
+    assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+def test_codex_profile_sync_removes_its_temporary_file_on_failure(tmp_path: Path) -> None:
+    env = _write_host_profiles(tmp_path)
+    called = tmp_path / "called"
+    stubs = {"mv": f"touch '{called}'\nexit 1"}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, stubs, env)
+    assert res.returncode != 0
+    assert called.exists(), "The recipe never reached the replacement step"
+    assert [path.name for path in (tmp_path / "codex").iterdir()] == ["config.toml"]
+
+
+@pytest.mark.parametrize("recipe", ["sync-codex-profiles", "doctor-profiles"])
+@pytest.mark.parametrize("suffix", ["", "/", "//"])
+def test_codex_profile_recipes_reject_a_symlinked_codex_dir(
+    tmp_path: Path, recipe: str, suffix: str
+) -> None:
+    env = _write_host_profiles(tmp_path)
+    if recipe == "doctor-profiles":
+        _install_codex_profiles(tmp_path / "codex")
+    before = {path.name for path in (tmp_path / "codex").iterdir()}
+    link = tmp_path / "codex-link"
+    link.symlink_to(tmp_path / "codex", target_is_directory=True)
+    res = _run_just_with_stubs(recipe, tmp_path, {}, {**env, "CODEX_HOME": f"{link}{suffix}"})
+    assert res.returncode != 0
+    assert "the Codex directory is a symlink" in res.stderr
+    assert {path.name for path in (tmp_path / "codex").iterdir()} == before
+    assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("rel", PRIVATE_HOST_FILES)
+@pytest.mark.parametrize("kind", ["symlink", "mode 0644", "mode 0620"])
+def test_doctor_profiles_rejects_a_symlinked_or_shared_file(
+    tmp_path: Path, rel: str, kind: str
+) -> None:
+    env = _write_host_profiles(tmp_path)
+    _install_codex_profiles(tmp_path / "codex")
+    target = tmp_path / rel
+    if kind == "symlink":
+        # The link target has valid content and mode 0600, so only the symlink is wrong.
+        target.symlink_to(target.rename(tmp_path / "moved"))
+        diagnostic = f"{target.name} is a symlink"
+    else:
+        target.chmod(int(kind.removeprefix("mode "), 8))
+        diagnostic = f"{target.name} must not be accessible by group or others"
+    res = _run_just_with_stubs("doctor-profiles", tmp_path, {}, env)
+    assert res.returncode != 0
+    assert diagnostic in res.stderr
+    assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        *((name, value) for name in MODEL_OVERRIDE_VARIABLES for value in ("other", CANARY_VALUE)),
+        ("ANTHROPIC_MODEL", ""),
+        (AGENT_TEAMS_VARIABLE, "1"),
+        (AGENT_TEAMS_VARIABLE, ""),
+        (AGENT_TEAMS_VARIABLE, CANARY_VALUE),
+    ],
+)
+def test_doctor_profiles_rejects_an_inherited_override(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    env = _write_host_profiles(tmp_path)
+    _install_codex_profiles(tmp_path / "codex")
+    res = _run_just_with_stubs("doctor-profiles", tmp_path, {}, {**env, name: value})
+    assert res.returncode != 0
+    assert f"inherited {name} " in res.stderr
+    assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+@pytest.mark.skipif(shutil.which("prek") is None, reason="prek CLI is not installed")
+def test_install_hooks_satisfies_the_doctor_in_a_temporary_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    env = _init_git_repo(repo) | {"PREK_HOME": str(tmp_path / "prek-home")}
+    (repo / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
+    before = _run_doctor_in(repo, tmp_path, env)
+    assert before.returncode != 0
+    assert "hook is not installed or not active" in before.stderr
+    install = _run_just_with_stubs("install-hooks", tmp_path, {}, env, workdir=repo)
+    assert install.returncode == 0, install.stderr
+    after = _run_doctor_in(repo, tmp_path, env)
+    assert after.returncode == 0, after.stderr
+
+
+@pytest.mark.parametrize(
+    ("changes", "active"),
+    [
+        ({}, True),
+        ({"hook.prek-managed-pre-commit.enabled": "true"}, True),
+        ({"hook.prek-managed-pre-commit.enabled": "false"}, False),
+        ({"hook.prek-managed-pre-commit.enabled": "off"}, False),
+        ({"hook.prek-managed-pre-commit.enabled": "invalid"}, False),
+        ({"hook.prek-managed-pre-commit.event": "pre-push"}, False),
+        ({"hook.prek-managed-pre-commit.command": "true"}, False),
+        *(({key: None}, False) for key in NATIVE_PREK_HOOK),
+    ],
+)
+def test_doctor_requires_an_active_native_hook(
+    tmp_path: Path, changes: dict[str, str | None], active: bool
+) -> None:
+    repo = tmp_path / "repo"
+    env = _init_git_repo(repo)
+    for key, value in {**NATIVE_PREK_HOOK, **changes}.items():
+        if value is not None:
+            _git_in(repo, "config", key, value)
+    res = _run_doctor_in(repo, tmp_path, env)
+    assert (res.returncode == 0) is active, res.stderr
+    assert ("hook is not installed or not active" in res.stderr) is not active
+
+
+@pytest.mark.parametrize("kind", ["executable", "non-executable", "symlink", "foreign"])
+def test_doctor_requires_an_executable_hook_shim(tmp_path: Path, kind: str) -> None:
+    repo = tmp_path / "repo"
+    env = _init_git_repo(repo)
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    shim = tmp_path / "shim" if kind == "symlink" else hooks / "pre-commit"
+    command = "true" if kind == "foreign" else "exec prek hook-impl"
+    shim.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
+    shim.chmod(0o644 if kind == "non-executable" else 0o755)
+    if kind == "symlink":
+        (hooks / "pre-commit").symlink_to(shim)
+    res = _run_doctor_in(repo, tmp_path, env)
+    assert (res.returncode == 0) is (kind == "executable"), res.stderr
+    assert ("hook is not installed or not active" in res.stderr) is (kind != "executable")
+
+
+@pytest.mark.parametrize("case", OLLAMA_RESPONSES)
+def test_doctor_checks_loopback_ollama_and_fails_closed(tmp_path: Path, case: str) -> None:
+    status, body, diagnostic = OLLAMA_RESPONSES[case]
+    repo = tmp_path / "repo"
+    env = _init_git_repo(repo)
+    for key, value in NATIVE_PREK_HOOK.items():
+        _git_in(repo, "config", key, value)
+    args, response, launched = (tmp_path / name for name in ("args", "response", "launched"))
+    response.write_text(body, encoding="utf-8")
+    (tmp_path / "ollama").write_text(f"#!/bin/sh\ntouch '{launched}'\n", encoding="utf-8")
+    (tmp_path / "ollama").chmod(0o755)
+    curl = f"printf '%s\\n' \"$@\" > '{args}'\ncat '{response}'\nexit {status}"
+    env |= {"OLLAMA_HOST": "http://ollama.invalid:11434"}
+    res = _run_doctor_in(repo, tmp_path, env, curl)
+    passes = diagnostic in (None, OLLAMA_NOTICE)
+    assert (res.returncode == 0) is passes, res.stderr
+    output = res.stdout + res.stderr
+    if diagnostic is None:
+        assert "Ollama" not in output
+    else:
+        assert diagnostic in output
+    assert CANARY_VALUE not in output
+    sent = args.read_text(encoding="utf-8").splitlines()
+    assert sent[0] == "-q", "Only a leading -q makes curl ignore .curlrc"
+    assert sent[sent.index("--noproxy") + 1] == "*"
+    assert [arg for arg in sent if "://" in arg] == [OLLAMA_TAGS_URL]
+    assert not launched.exists(), "The ollama CLI was executed"
 
 
 @pytest.mark.parametrize("case", HOSTILE_HOST_PROFILES)
 def test_doctor_profiles_rejects_hostile_host_without_leaking(tmp_path: Path, case: str) -> None:
     rel, old, new, diagnostic = HOSTILE_HOST_PROFILES[case]
     env = _write_host_profiles(tmp_path)
-    for name in EXPECTED_CODEX_PROFILES:
-        profile = f"{name}.config.toml"
-        shutil.copyfile(REPO_ROOT / "configs" / "codex" / profile, tmp_path / "codex" / profile)
+    _install_codex_profiles(tmp_path / "codex")
     target = tmp_path / rel
     text = target.read_text(encoding="utf-8") if old else ""
     assert old in text, f"Fixture text not found in {rel}"
