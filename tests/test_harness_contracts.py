@@ -441,18 +441,40 @@ def _fail_if_git_is_redirected() -> None:
     """
     command = ["git", "rev-parse", "--path-format=absolute"]
     command += ["--git-dir", "--git-path", "index", "--show-toplevel"]
+    # Compare raw bytes (not text=True) so trailing \r or line-ending tricks cannot compare equal.
     inherited, default = (
-        subprocess.run(
-            command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False
-        ).stdout
+        subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, check=False)
         for env in (dict(os.environ), _clean_git_env())
     )
-    if not default or inherited != default:
+    if (
+        default.returncode != 0
+        or inherited.returncode != 0
+        or not default.stdout
+        or inherited.stdout != default.stdout
+    ):
         pytest.fail(
             "GIT_* variables redirect git. Unset GIT_INDEX_FILE, GIT_DIR and GIT_WORK_TREE: "
-            f"got {inherited.split()}, expected {default.split()}",
+            f"got rc={inherited.returncode} {inherited.stdout!r}, "
+            f"expected rc={default.returncode} {default.stdout!r}",
             pytrace=False,
         )
+    default_index = default.stdout.decode("utf-8").splitlines()[1]
+    raw_index = os.environ.get("GIT_INDEX_FILE")
+    if raw_index is not None:
+        raw_path = Path(raw_index)
+        if (
+            raw_index != default_index
+            or ".." in raw_path.parts
+            or "\r" in raw_index
+            or "\n" in raw_index
+            or not raw_path.is_file()
+            or not os.path.samefile(raw_path, default_index)
+        ):
+            pytest.fail(
+                "GIT_* variables redirect git: GIT_INDEX_FILE does not identify the default index: "
+                f"got {raw_index!r}, expected {default_index!r}",
+                pytrace=False,
+            )
 
 
 def _git_tracked_entries() -> list[tuple[str, str, str]]:
@@ -775,6 +797,8 @@ def test_script_detector_flags_every_banned_kind(
 ) -> None:
     repo = tmp_path.resolve()
     monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo)
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key, raising=False)
     (repo / "tests").mkdir()
     scripts = {"blob-shebang": "#!/bin/sh\n", "executable": "x\n", "UPPER.PY": "x\n"}
     clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
@@ -827,6 +851,8 @@ def test_script_detector_refuses_a_redirected_git(
     for name, value in (
         ("GIT_INDEX_FILE", alternate),
         ("GIT_INDEX_FILE", tmp_path / "missing-index"),
+        ("GIT_INDEX_FILE", f"{repo / '.git/index'}\r"),
+        ("GIT_INDEX_FILE", f"{repo / '.git/missing/../index'}"),
         ("GIT_DIR", other / ".git"),
         ("GIT_DIR", tmp_path / "missing-dir"),
         ("GIT_WORK_TREE", other),
@@ -864,8 +890,12 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         ("HANDOFF_BOOTSTRAP.md", ";", "just CC0-1.0 and"),
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
-        for phrase in (rule + end, just_license, "license_exceptions", "xerj prebuilt binary"):
+        for phrase in (rule + end, "license_exceptions", "xerj prebuilt binary"):
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
+        # Leading boundary prevents `notjust` from matching `just`.
+        assert re.search(rf"(?<![a-z0-9_]){re.escape(just_license.lower())}", text), (
+            f"Missing exact {just_license!r} in {rel}"
+        )
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1261,12 +1291,18 @@ def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
     # Without the guard, a missing lsof makes the port check report every port as free.
     guard = 'command -v lsof >/dev/null || { echo "lsof is required" >&2; exit 1; }'
     port_check = "if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN"
-    for snippet in (guard, port_check):
-        assert text.count(snippet) == 1, f"{snippet!r} must appear exactly once"
-    assert re.search(rf"^ *{re.escape(guard)}$", text, re.MULTILINE), (
-        "The lsof guard must be a whole line, not a comment"
+    bash_blocks = re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
+    matching = [block for block in bash_blocks if port_check in block]
+    assert len(matching) == 1, "Expected exactly one bash block containing the port check"
+    block = matching[0]
+    guard_match = re.search(rf"^ *{re.escape(guard)}$", block, re.MULTILINE)
+    assert guard_match is not None, (
+        "The lsof guard must be an executable line inside the bash gateway example"
     )
-    assert text.index(guard) < text.index(port_check), "The lsof guard must precede the port check"
+    assert guard_match.start() < block.index(port_check), (
+        "The lsof guard must precede the port check"
+    )
+    assert text.count(guard) == 1, f"{guard!r} must appear exactly once"
     assert "with the **Must fail** column below" in text
     assert "the right column" not in text, "The table has three columns, so name the one meant"
 
