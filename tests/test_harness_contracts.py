@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -127,6 +128,17 @@ BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+NON_TEST_SCRIPT_SUFFIXES = (
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+)
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
 GATEWAY_KEY_LINE_RE = re.compile(r'^ +(?:- key|apiKey): "\$[A-Z][A-Z0-9_]*"$')
@@ -206,6 +218,70 @@ EVAL_BANKED_FIXED_ENV = {
     "NO_PROXY": "127.0.0.1",
     "no_proxy": "127.0.0.1",
     "PROMPTFOO_DISABLE_TELEMETRY": "true",
+}
+EVAL_INSPECT_BODY = [
+    ["#!/usr/bin/env bash"],
+    ["set -euo pipefail"],
+    ['repo="$PWD"'],
+    ["resolve_real() {"],
+    ['  local name="$1" p'],
+    ['  p="$(command -v "$name")" || { echo "$name is not installed" >&2; exit 1; }'],
+    ['  if [[ "$p" == */mise/shims/* ]]; then p="$(mise which "$name")"; fi'],
+    [
+        '  if [[ "$p" == */mise/shims/* ]]; then '
+        'echo "refusing mise shim for $name: $p" >&2; exit 1; fi'
+    ],
+    ["  printf '%s\\n' \"$p\""],
+    ["}"],
+    ['fnox_bin="$(resolve_real fnox)"'],
+    ['uv_bin="$(resolve_real uv)"'],
+    ['jq_bin="$(resolve_real jq)"'],
+    ['tmp="$(mktemp -d)"'],
+    ["trap 'rm -rf \"$tmp\"' EXIT"],
+    ['mkdir -p "$tmp/logs"'],
+    ['install -m 400 /dev/null "$tmp/.env"'],
+    ["env_args=("],
+    ['  "PATH=/usr/local/bin:/usr/bin:/bin"'],
+    ['  "HOME=$HOME"'],
+    ['  "TMPDIR=${TMPDIR:-/tmp}"'],
+    ['  "NO_PROXY=127.0.0.1"'],
+    ['  "no_proxy=127.0.0.1"'],
+    ['  "INSPECT_LOG_DIR=$tmp/logs"'],
+    [")"],
+    ['if [[ -n "${FNOX_CONFIG_DIR:-}" ]]; then'],
+    ['  env_args+=("FNOX_CONFIG_DIR=$FNOX_CONFIG_DIR")'],
+    ["fi"],
+    ['env -i "${env_args[@]}" \\'],
+    ['  "$fnox_bin" --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- \\'],
+    ["  bash -euo pipefail -c '"],
+    ['    export OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY"'],
+    ["    unset OMNIROUTE_MASTER_API_KEY"],
+    ["    export OPENAI_BASE_URL=http://127.0.0.1:20128/v1"],
+    ['    cd "$1"'],
+    [
+        '    exec "$3" --project "$2" run --no-sync inspect eval '
+        '"$2/tests/eval_inspect_banked.py" --model openai/gemini/gemini-4-hydrogen '
+        "--log-format json --display plain"
+    ],
+    ['  \' _ "$tmp" "$repo" "$uv_bin"'],
+    ["shopt -s nullglob"],
+    ['logs=("$tmp/logs"/*.json)'],
+    [
+        '[[ "${#logs[@]}" -eq 1 ]] || '
+        '{ echo "expected exactly 1 inspect json log, got ${#logs[@]}" >&2; exit 1; }'
+    ],
+    [
+        '"$jq_bin" -e '
+        "'.status == \"success\" and (.results.scores[0].metrics.accuracy.value == 1.0)' "
+        '"${logs[0]}" >/dev/null'
+    ],
+]
+EVAL_INSPECT_FIXED_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "OPENAI_API_KEY": "placeholder",
+    "OPENAI_BASE_URL": "http://127.0.0.1:20128/v1",
+    "NO_PROXY": "127.0.0.1",
+    "no_proxy": "127.0.0.1",
 }
 HOSTILE_EVAL_ENV = {
     "OPENAI_API_KEY": "placeholder",
@@ -567,6 +643,15 @@ def test_split_host_port_supports_ipv4_and_ipv6() -> None:
 def test_zero_non_test_python_files() -> None:
     non_test = [p for p in _git_tracked_files() if p.endswith(".py") and not p.startswith("tests/")]
     assert non_test == [], f"Unexpected non-test Python files: {non_test}"
+
+
+def test_zero_non_test_script_files() -> None:
+    non_test = [
+        p
+        for p in _git_tracked_files()
+        if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
+    ]
+    assert non_test == [], f"Unexpected non-test script files: {non_test}"
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1137,6 +1222,170 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     }
 
 
+def _isolate_inspect_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parent_env = tmp_path / ".env"
+    parent_env.write_text(
+        "ANTHROPIC_API_KEY=leaked\n"
+        "HTTP_PROXY=http://proxy.invalid:8080\n"
+        "OPENAI_BASE_URL=https://evil.invalid/v1\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    stopper = run_dir / ".env"
+    stopper.write_text("", encoding="utf-8")
+    stopper.chmod(0o400)
+    for key in ("ANTHROPIC_API_KEY", "HTTP_PROXY", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(run_dir)
+    return run_dir
+
+
+def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    recipe = json.loads(dump)["recipes"]["eval-inspect"]
+    assert recipe["body"] == EVAL_INSPECT_BODY
+    assert recipe["dependencies"] == []
+    assert recipe["shebang"] is True
+    fnox_args, fnox_names = tmp_path / "fnox_args", tmp_path / "fnox_names"
+    uv_args, uv_cwd, uv_env_info = tmp_path / "uv_args", tmp_path / "uv_cwd", tmp_path / "uv_env"
+    names, values = tmp_path / "names", tmp_path / "values"
+    fixed = "|".join(EVAL_INSPECT_FIXED_ENV)
+    pass_json = json.dumps(
+        {"status": "success", "results": {"scores": [{"metrics": {"accuracy": {"value": 1.0}}}]}}
+    )
+    fail_json = json.dumps(
+        {"status": "success", "results": {"scores": [{"metrics": {"accuracy": {"value": 0.0}}}]}}
+    )
+    for label, payload, expect_rc in (
+        ("pass", pass_json, 0),
+        ("bad_score", fail_json, 1),
+        ("bad_status", json.dumps({"status": "error"}), 1),
+    ):
+        case_dir = tmp_path / label
+        case_dir.mkdir()
+        res = _run_just_with_stubs(
+            "eval-inspect",
+            case_dir,
+            {
+                "fnox": f"printf '%s\\n' \"$@\" > '{fnox_args}'\n"
+                f"env | cut -d= -f1 > '{fnox_names}'\n"
+                'while [ "$1" != "--" ]; do shift; done; shift\n'
+                'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
+                "uv": f"printf '%s\\n' \"$@\" > '{uv_args}'\n"
+                f"pwd > '{uv_cwd}'\n"
+                f"if [ -f .env ] && [ ! -s .env ]; then "
+                f"stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env; fi > '{uv_env_info}'\n"
+                f"env | cut -d= -f1 > '{names}'\n"
+                f"env | grep -E '^({fixed})=' > '{values}'\n"
+                f"printf '%s' '{payload}' > \"$INSPECT_LOG_DIR/run.json\"",
+            },
+            {
+                **HOSTILE_EVAL_ENV,
+                "TMPDIR": str(case_dir),
+                "FNOX_CONFIG_DIR": str(case_dir / "fnox"),
+            },
+        )
+        assert (res.returncode == 0) == (expect_rc == 0), (label, res.returncode, res.stderr)
+        if label == "pass":
+            assert fnox_args.read_text(encoding="utf-8").splitlines()[:7] == [
+                "--no-defaults",
+                "--profile",
+                "banked_api",
+                "exec",
+                "--only",
+                "OMNIROUTE_MASTER_API_KEY",
+                "--",
+            ]
+            assert "placeholder" not in fnox_args.read_text(encoding="utf-8")
+            assert "placeholder" not in uv_args.read_text(encoding="utf-8")
+            fnox_received = (
+                set(fnox_names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+            )
+            assert fnox_received == {
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "NO_PROXY",
+                "no_proxy",
+                "INSPECT_LOG_DIR",
+                "FNOX_CONFIG_DIR",
+            }
+            assert uv_env_info.read_text(encoding="utf-8").strip() == "400"
+            assert Path(uv_cwd.read_text(encoding="utf-8").strip()) != REPO_ROOT
+            received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+            assert received == {
+                "HOME",
+                "TMPDIR",
+                "INSPECT_LOG_DIR",
+                "FNOX_CONFIG_DIR",
+                *EVAL_INSPECT_FIXED_ENV,
+            }
+            assert "OMNIROUTE_MASTER_API_KEY" not in received
+            assert set(values.read_text(encoding="utf-8").splitlines()) == {
+                f"{name}={value}" for name, value in EVAL_INSPECT_FIXED_ENV.items()
+            }
+
+
+def test_inspect_init_dotenv_blocked_by_empty_cwd_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_inspect_cwd(tmp_path, monkeypatch)
+    dotenv_mod = importlib.import_module("inspect_ai._util.dotenv")
+    dotenv_mod.init_dotenv()
+    for key in ("ANTHROPIC_API_KEY", "HTTP_PROXY", "OPENAI_BASE_URL"):
+        assert key not in os.environ, f"Parent .env leaked {key} past empty 0400 .env"
+
+
+def test_eval_inspect_task_discovers_and_scores_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_inspect_cwd(tmp_path, monkeypatch)
+    inspect_ai = importlib.import_module("inspect_ai")
+    model_mod = importlib.import_module("inspect_ai.model")
+    target = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
+    task_file = str(REPO_ROOT / "tests" / "eval_inspect_banked.py")
+    for label, output, expected in (
+        ("exact", target, 1.0),
+        ("extra_text", f"{target} extra", 0.0),
+        ("malformed_ids", "CLAUDE OPUS 5 6 GPT 6.3 ASTRA GEMINI 4 NEON", 0.0),
+    ):
+        mock = model_mod.get_model(
+            "mockllm/model",
+            custom_outputs=[
+                model_mod.ModelOutput.from_content(model="mockllm/model", content=output)
+            ],
+        )
+        logs = inspect_ai.eval(task_file, model=mock, log_dir=str(tmp_path / label), display="none")
+        assert logs[0].results is not None
+        assert logs[0].results.scores[0].metrics["accuracy"].value == expected, label
+    for key in ("ANTHROPIC_API_KEY", "HTTP_PROXY", "OPENAI_BASE_URL"):
+        assert key not in os.environ, f"Offline inspect eval leaked {key}"
+
+
+def test_sota_upstream_frameworks_importable_and_clean(tmp_path: Path) -> None:
+    for mod in (
+        "inspect_ai",
+        "openai",
+        "mlflow",
+        "pydantic_ai",
+        "dbos",
+        "mcp",
+        "opentelemetry.sdk.trace",
+    ):
+        importlib.import_module(mod)
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    raw_banned = manifest["banned_packages"]["names"]
+    assert len(raw_banned) >= 15
+    banned = {name.lower().replace("-", "_") for name in raw_banned} | {"talib"}
+    assert not (banned & set(sys.modules)), sorted(banned & set(sys.modules))
+    mlflow = importlib.import_module("mlflow")
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    assert isinstance(mlflow.search_experiments(), list)
+
+
 @pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
     config = tmp_path / "fnox.toml"
@@ -1199,6 +1448,7 @@ def test_manifest_matches_locked_uv_versions() -> None:
         "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
         "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
         "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "openai": manifest["layers"]["L8"]["pins"]["openai"],
         "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
         "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
         "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
@@ -1240,6 +1490,9 @@ def test_opa_live_policy_allows_repo() -> None:
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
     tracked = _git_tracked_files()
     non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
+    non_test_scripts = [
+        p for p in tracked if p.endswith(NON_TEST_SCRIPT_SUFFIXES) and not p.startswith("tests/")
+    ]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
@@ -1322,6 +1575,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     payload = {
         "non_test_py_files": non_test_py,
+        "non_test_script_files": non_test_scripts,
         "dependencies": deps,
         "bind_hosts": sorted(hosts),
         "bound_ports": sorted(ports),

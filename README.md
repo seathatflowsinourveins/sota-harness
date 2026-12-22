@@ -8,7 +8,7 @@ Published docs portal: <https://seathatflowsinourveins.github.io/sota-harness/>
 
 ```bash
 mise install
-uv sync --locked --group dev
+uv sync --locked --all-groups
 just check
 ```
 

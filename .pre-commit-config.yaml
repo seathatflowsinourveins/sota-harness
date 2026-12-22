@@ -43,3 +43,8 @@ repos:
         entry: gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
         language: system
         pass_filenames: false
+      - id: zero-self-invention-files
+        name: reject custom non-test scripts
+        entry: bash -euo pipefail -c 'bad="$(git ls-files -z -- "*.py" "*.sh" "*.bash" "*.zsh" "*.js" "*.mjs" "*.cjs" "*.ts" "*.rb" "*.pl" ":!tests/" | tr "\0" "\n")"; if [ -n "$bad" ]; then printf "zero self-invention violation:\n%s\n" "$bad" >&2; exit 1; fi'
+        language: system
+        pass_filenames: false

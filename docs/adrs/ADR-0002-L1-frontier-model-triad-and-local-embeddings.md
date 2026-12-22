@@ -48,6 +48,10 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | Proprietary API | `gpt-6.3-astra` | The identifier has its own vendor page. |
 | [Gemini models](https://ai.google.dev/gemini-api/docs/models) | Proprietary API | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` | All three identifiers are listed on the vendor page. |
 | [ollama/ollama](https://github.com/ollama/ollama) | MIT | — | Active, not archived. Serves embeddings on loopback only. |
-| [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m) | Apache-2.0 | `embeddinggemma-2:740m` | The tag exists in the Ollama library. License from the [publisher's model card](https://huggingface.co/google/embeddinggemma-2), which also requires following the Gemma Prohibited Use Policy. |
+| [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m) | Apache-2.0 | `embeddinggemma-2:740m` | Chosen newest official Ollama-native OSI embedding model (HF created `2026-09-14`, released `2026-10-06`; `#2` newest in Ollama embedding library behind domain-specific `embeddinggemma-biomed`). License from the [publisher's model card](https://huggingface.co/google/embeddinggemma-2), which also requires following the Gemma Prohibited Use Policy. |
+| [Qwen/Qwen3-Embedding-8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) | Apache-2.0 | — | Rejected as superseded mid-2025 release (HF created `2025-06-03`, last modified `2025-07-07`). |
+| [microsoft/harrier-oss-v1-27b](https://huggingface.co/microsoft/harrier-oss-v1-27b) | MIT | — | Not adopted (HF created `2026-03-30`): no official Ollama library tag (`404`) and 27B exceeds WSL RTX 4090 `15.7 GiB` free VRAM. |
+| [nvidia/Nemotron-3.5-Embed-8B-BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16) | OpenMDW-1.1 | — | Excluded (HF created `2026-10-07`): non-OSI license and no official Ollama library tag (`404`). |
+| [jinaai/jina-embeddings-v5-text-small](https://huggingface.co/jinaai/jina-embeddings-v5-text-small) | cc-by-nc-4.0 | — | Excluded (HF created `2026-01-22`): non-OSI non-commercial license. |
 
 - The hosted models are proprietary services, so no OSI license applies to them.

@@ -6,6 +6,7 @@ import data.sota.harness
 
 valid_input := {
 	"non_test_py_files": [],
+	"non_test_script_files": [],
 	"dependencies": ["pytest", "pytest-xdist", "pydantic", "ruff", "ty", "zensical"],
 	"bind_hosts": ["127.0.0.1"],
 	"bound_ports": [11434, 15010, 15020, 15021, 20128],
@@ -43,6 +44,14 @@ test_non_test_py_denied if {
 	bad := object.union(valid_input, {"non_test_py_files": ["scripts/helper.py"]})
 	not harness.allow with input as bad
 	count(harness.deny) > 0 with input as bad
+}
+
+test_non_test_scripts_denied if {
+	not harness.allow with input as object.remove(valid_input, ["non_test_script_files"])
+	not harness.allow with input as object.union(valid_input, {"non_test_script_files": [null]})
+	not harness.allow with input as object.union(valid_input, {"non_test_script_files": ["scripts/run.sh"]})
+	not harness.allow with input as object.union(valid_input, {"non_test_script_files": ["tools/check.mjs"]})
+	not harness.allow with input as object.union(valid_input, {"non_test_script_files": ["tools/gen.ts"]})
 }
 
 test_banned_dep_normalized_and_extras_denied if {

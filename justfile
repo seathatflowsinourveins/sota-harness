@@ -27,7 +27,7 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    uv sync --locked --group dev --no-progress
+    uv sync --locked --all-groups --no-progress
 
 sync-all:
     uv sync --locked --all-groups --no-progress
@@ -125,6 +125,52 @@ gateway-validate:
 # listed here, so no provider key or proxy setting reaches it. DOTENV_PATH stops it from loading a local .env.
 eval-banked:
     fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'
+
+# Calls a single Frontier Triad route through the running banked gateway via Inspect AI.
+# Resolves non-shim executables before env -i, exports OPENAI_API_KEY via shell builtin (never argv),
+# stops Inspect's find_dotenv(usecwd=True) with an empty 0400 .env, and enforces status + accuracy == 1.0.
+eval-inspect:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo="$PWD"
+    resolve_real() {
+      local name="$1" p
+      p="$(command -v "$name")" || { echo "$name is not installed" >&2; exit 1; }
+      if [[ "$p" == */mise/shims/* ]]; then p="$(mise which "$name")"; fi
+      if [[ "$p" == */mise/shims/* ]]; then echo "refusing mise shim for $name: $p" >&2; exit 1; fi
+      printf '%s\n' "$p"
+    }
+    fnox_bin="$(resolve_real fnox)"
+    uv_bin="$(resolve_real uv)"
+    jq_bin="$(resolve_real jq)"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/logs"
+    install -m 400 /dev/null "$tmp/.env"
+    env_args=(
+      "PATH=/usr/local/bin:/usr/bin:/bin"
+      "HOME=$HOME"
+      "TMPDIR=${TMPDIR:-/tmp}"
+      "NO_PROXY=127.0.0.1"
+      "no_proxy=127.0.0.1"
+      "INSPECT_LOG_DIR=$tmp/logs"
+    )
+    if [[ -n "${FNOX_CONFIG_DIR:-}" ]]; then
+      env_args+=("FNOX_CONFIG_DIR=$FNOX_CONFIG_DIR")
+    fi
+    env -i "${env_args[@]}" \
+      "$fnox_bin" --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- \
+      bash -euo pipefail -c '
+        export OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY"
+        unset OMNIROUTE_MASTER_API_KEY
+        export OPENAI_BASE_URL=http://127.0.0.1:20128/v1
+        cd "$1"
+        exec "$3" --project "$2" run --no-sync inspect eval "$2/tests/eval_inspect_banked.py" --model openai/gemini/gemini-4-hydrogen --log-format json --display plain
+      ' _ "$tmp" "$repo" "$uv_bin"
+    shopt -s nullglob
+    logs=("$tmp/logs"/*.json)
+    [[ "${#logs[@]}" -eq 1 ]] || { echo "expected exactly 1 inspect json log, got ${#logs[@]}" >&2; exit 1; }
+    "$jq_bin" -e '.status == "success" and (.results.scores[0].metrics.accuracy.value == 1.0)' "${logs[0]}" >/dev/null
 
 # OpenAI review for changes authored by another model family.
 review-codex:

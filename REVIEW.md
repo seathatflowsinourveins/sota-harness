@@ -10,7 +10,7 @@ Every pull request merging into `main` must pass:
    - Exit criterion: `P0 = 0 AND P1 = 0`.
 3. **Hard 2-Round Fix Circuit Breaker:** If a PR fails review or CI twice on the same blocker, record the blocker honestly and escalate rather than looping.
 4. **Adversarial Focus Checklist:**
-   - Zero custom `.py` scripts/frameworks outside `tests/`.
+   - Zero custom `.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, or `.pl` scripts/frameworks outside `tests/`.
    - Zero legacy model slugs, retired bot names, or non-OSI dependencies introduced, apart from the two bounded personal-workspace `license_exceptions` recorded in `UPSTREAM_MANIFEST.toml` (`just` `CC0-1.0`, `xerj` prebuilt binary).
    - Zero secret, token, email, or host-specific home-path literals.
    - Zero wildcard (`0.0.0.0`) binds or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
