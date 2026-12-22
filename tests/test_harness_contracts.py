@@ -2126,9 +2126,7 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
-def test_prek_enforces_all_three_non_test_script_vectors(tmp_path: Path) -> None:
-    prek = shutil.which("prek")
-    assert prek is not None, "prek CLI is required"
+def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
     cfg = _load_yaml_mapping(".pre-commit-config.yaml")
     local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
     assert local_hooks["ban-non-test-scripts"] == {
@@ -2156,6 +2154,12 @@ def test_prek_enforces_all_three_non_test_script_vectors(tmp_path: Path) -> None
         "repo": "builtin",
         "hooks": [{"id": "check-shebang-scripts-are-executable", "exclude": "^tests/"}],
     }
+
+
+@pytest.mark.skipif(shutil.which("prek") is None, reason="prek CLI is not installed")
+def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) -> None:
+    prek = shutil.which("prek")
+    assert prek is not None
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
