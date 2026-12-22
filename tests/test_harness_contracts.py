@@ -58,6 +58,7 @@ EXPECTED_CLAUDE_AGENT_PATHS = {
     ".claude/agents/adversarial-verifier.md",
     ".claude/agents/upstream-researcher.md",
 }
+EXPECTED_CLAUDE_SKILL_PATHS = {".claude/skills/verify/SKILL.md"}
 EXPECTED_CLAUDE_AGENT_TOOLS = {
     "sota-architect": (["Read", "Grep", "Glob", "Bash", "Edit", "Write"], set()),
     "adversarial-verifier": (
@@ -361,6 +362,13 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "rules/zero_legacy_and_self_invention.yml",
     "tests/test_harness_contracts.py",
 }
+LEGACY_PROSE_RE = re.compile(
+    r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
+    r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
+    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
+    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
+    r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
+)
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
@@ -1058,6 +1066,37 @@ def test_project_claude_settings_and_agents() -> None:
         )
         for ref in ("AGENTS.md", "REVIEW.md", "UPSTREAM_MANIFEST.toml"):
             assert ref in body, f"Missing {ref} reference in {rel}"
+
+
+def test_project_claude_skills_contract() -> None:
+    # Case-folded because a case-insensitive filesystem loads `.claude/Skills/` as skills too.
+    modes = {
+        rel: mode
+        for mode, _, rel in _git_tracked_entries()
+        if "/.claude/skills/" in f"/{rel.casefold()}"
+    }
+    assert modes == dict.fromkeys(EXPECTED_CLAUDE_SKILL_PATHS, "100644"), (
+        f"Unexpected tracked Claude skills or modes: {modes}"
+    )
+    for rel in sorted(modes):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        match = FRONTMATTER_RE.match(text)
+        assert match is not None, f"Invalid YAML frontmatter in {rel}"
+        meta = _loads_yaml_strict(match.group(1), rel)
+        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
+        assert set(meta) == {"name", "description"}, f"Unexpected frontmatter keys in {rel}"
+        assert meta["name"] == Path(rel).parent.name, f"Skill name must match its folder: {rel}"
+        assert isinstance(meta["description"], str) and meta["description"].strip(), rel
+        for ref in ("just gateway-validate", "just check", "REVIEW.md"):
+            # A sentence may end right after the reference, but a longer name must not match.
+            ref_re = rf"(?<![A-Za-z0-9_.-]){re.escape(ref)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+            assert re.search(ref_re, match.group(2)), f"Missing {ref} reference in {rel}"
+        # The decoded values are scanned too, because YAML escapes hide text from a raw scan.
+        for scanned in (text, meta["name"], meta["description"]):
+            ports = FORBIDDEN_PORTS & {int(number) for number in re.findall(r"\d+", scanned)}
+            assert ports == set(), f"Forbidden ports in {rel}: {sorted(ports)}"
+            legacy = [found.group(0) for found in LEGACY_PROSE_RE.finditer(scanned)]
+            assert legacy == [], f"Legacy references in {rel}: {legacy}"
 
 
 def test_project_mcp_json_strict_stdio_allowlist() -> None:
@@ -2096,19 +2135,12 @@ def test_agentgateway_sha256_digests_pinned() -> None:
 
 
 def test_zero_legacy_prose_in_tracked_surface() -> None:
-    legacy_re = re.compile(
-        r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
-        r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
-        r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-        r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
-        r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
-    )
     hits: list[str] = []
     for rel in _git_tracked_files():
         if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
             continue
         text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
-        for match in legacy_re.finditer(text):
+        for match in LEGACY_PROSE_RE.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
 
