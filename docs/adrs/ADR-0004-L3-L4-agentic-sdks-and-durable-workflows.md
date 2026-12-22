@@ -26,7 +26,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 
 ## Consequences
 
-- **Implementation Status (`L0`–`L10`):** Both packages are locked in `uv.lock` under the `agents` group (included in `default-groups`), with zero runtime workflows or imports committed in `sota-harness` yet.
+- **Implementation Status (`L0`–`L10`):** Both packages are locked in `uv.lock` under the `agents` group (included in `default-groups`). `pydantic-ai-slim` (`TestModel`) and `dbos` (temporary SQLite workflow and step) are smoke-tested in isolated `python -I -B` child processes on Linux and macOS CI via `tests/test_sdk_contracts.py`. Zero production `L3`–`L4` workflows run outside `tests/` yet.
 - **Consequences:** Zero framework lock-in and zero unmaintained orchestration wrappers.
 - Every durable workflow choice remains strictly OSI-licensed and verified under `uv.lock` + `osv-scanner`.
 
@@ -37,7 +37,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai/releases/tag/v2.81.0) | MIT | `2.81.0` | Released 2026-12-11. `pydantic-ai-slim` is locked in `uv.lock`. |
-| [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.7.0) | MIT | `3.7.0` | Released 2026-11-24. Locked in `uv.lock` (`agents` group, unused in `L0`–`L10` yet); `3.8.0` (`2026-12-15T17:00:03Z`) clears 7d cooldown 2026-12-22T17:00Z. |
+| [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.7.0) | MIT | `3.7.0` | Released 2026-11-24. Locked in `uv.lock` (`agents` group, smoke-tested via `tests/test_sdk_contracts.py`; unused outside `tests/` yet); `3.8.0` (`2026-12-15T17:00:03Z`) clears 7d cooldown 2026-12-22T17:00Z. |
 | [google/adk-python](https://github.com/google/adk-python) | Apache-2.0 | — | Candidate, not adopted. |
 | [temporalio/temporal](https://github.com/temporalio/temporal) | MIT | — | Candidate, not adopted. |
 | [aaif-goose/goose](https://github.com/aaif-goose/goose) | Apache-2.0 | — | Candidate, not adopted. |
