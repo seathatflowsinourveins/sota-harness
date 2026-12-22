@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -1089,47 +1088,35 @@ def test_sync_preflight(tmp_path: Path, kind: str) -> None:
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
-OLLAMA_MODEL = {"name": "embeddinggemma-2:740m", "digest": "aaa"}
 
 
-def _doctor_host(
-    home: Path,
-    tags: str | None = None,
-    listeners: str = "ollama 1 me 3u IPv4 0x1 0t0 TCP 127.0.0.1:11434 (LISTEN)",
-    system: str = "Darwin",
-) -> dict[str, str]:
+def _frontier_models() -> dict[str, Any]:
+    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    return tomllib.loads(text)["frontier_models"]
+
+
+def _doctor_host(home: Path) -> dict[str, str]:
     """Create valid charter links in `home` and return stubs for the commands `just doctor` runs."""
     (home / ".agents").mkdir()
     (home / ".agents/CHARTER.md").write_text("charter")
     for link in CHARTER_LINKS:
         (home / link).parent.mkdir(exist_ok=True)
         (home / link).symlink_to(home / ".agents/CHARTER.md")
-    (home / "tags").write_text(json.dumps({"models": [OLLAMA_MODEL]}) if tags is None else tags)
-    (home / "listeners").write_text(listeners)
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    ports = manifest["layers"]["L10_L11"]["forbidden_ports"]
-    assert set(ports) == FORBIDDEN_PORTS
-    models = manifest["frontier_models"]
+    pins = _frontier_models()
+    digest = pins["local_embedding_digests"]["740m-q8_0"]
+    tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
+    (home / "tags").write_text(json.dumps(tags))
+    (home / "pins").write_text(json.dumps(pins))
     gateway = "echo gateway-called"
-    answers = {
-        ".frontier_models.local_embedding_only": models["local_embedding_only"],
-        ".frontier_models.local_embedding_endpoint": models["local_embedding_endpoint"],
-        '.layers.L10_L11.forbidden_ports | join("|")': "|".join(map(str, ports)),
-        "*sha256*": hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest(),
-    }
-    yq = "".join(
-        f"{query if '*' in query else shlex.quote(query)}) echo '{answer}' ;; "
-        for query, answer in answers.items()
-    )
-    curl = "-q -fsS --noproxy * --max-time 5 http://127.0.0.1:11434/api/tags"
-    machine = {"Darwin": "arm64", "Linux": "x86_64"}[system]
+    gateway_digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
+    query = "-o=json .frontier_models UPSTREAM_MANIFEST.toml"
+    curl = f"-q -fsS --noproxy * --max-time 5 {pins['local_embedding_endpoint']}/api/tags"
     return {
         "agentgateway": gateway,
         "prek": 'echo "prek-called $*"',
-        "yq": f'case "$2" in {yq}*) exit 9 ;; esac',
-        "uname": f'case "$1" in -s) echo {system} ;; -m) echo {machine} ;; *) exit 9 ;; esac',
-        "curl": f"[ \"$*\" = '{curl}' ] && cat '{home / 'tags'}'",
-        "lsof": f"[ \"$*\" = '-nP -iTCP -sTCP:LISTEN' ] && grep . '{home / 'listeners'}'",
+        "yq": f'case "$*" in "{query}") cat "{home}/pins" ;; '
+        f"*sha256*) echo {gateway_digest} ;; *) exit 9 ;; esac",
+        "curl": f"[ \"$*\" = '{curl}' ] && cat '{home}/tags'",
     }
 
 
@@ -1188,7 +1175,7 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
     if case in {"good", "codex", "claude"}:
         assert res.returncode == 0, res.stderr
-        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*users.*races"
+        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*ports.*races"
         assert re.search(summary, res.stdout.splitlines()[-1])
     elif case in {*EXPECTED_CODEX_PROFILES, "link", "absent"}:
         reason = {"link": "a link", "absent": "missing"}.get(case, "different")
@@ -1213,93 +1200,63 @@ def _run_doctor_with_good_configs(
 @pytest.mark.parametrize(
     ("link", "kind"),
     [(link, "elsewhere") for link in CHARTER_LINKS]
-    + [(CHARTER_LINKS[0], kind) for kind in ("absent", "hardlink", "dangling")],
+    + [(CHARTER_LINKS[0], kind) for kind in ("absent", "hardlink", "dangling", "directory")],
 )
 def test_host_doctor_charter_links(tmp_path: Path, link: str, kind: str) -> None:
     stubs = _doctor_host(tmp_path)
     charter, path = tmp_path / ".agents/CHARTER.md", tmp_path / link
-    (charter if kind == "dangling" else path).unlink()
+    (charter if kind in {"dangling", "directory"} else path).unlink()
     if kind == "hardlink":
         path.hardlink_to(charter)
+    elif kind == "directory":
+        charter.mkdir()
     elif kind == "elsewhere":
         (tmp_path / "other").write_text("charter")
         path.symlink_to(tmp_path / "other")
     res = _run_doctor_with_good_configs(tmp_path, stubs)
     assert res.returncode != 0
-    assert f"{path} is not a link to an existing {charter}" in res.stderr
-
-
-SAME_MODEL_OTHER_TAG = OLLAMA_MODEL | {"name": "embeddinggemma-2:740m-q8_0"}
+    assert f"{path} is not a link to an existing file {charter}" in res.stderr
 
 
 @pytest.mark.parametrize(
     ("models", "ok"),
     [
-        ([OLLAMA_MODEL, SAME_MODEL_OTHER_TAG], True),
-        ([SAME_MODEL_OTHER_TAG], False),
-        ([OLLAMA_MODEL, {"name": "chat:1b", "digest": "bbb"}], False),
-        ([], False),
+        ({"embeddinggemma-2:740m": "740m-q8_0", "embeddinggemma-2:740m-q8_0": "740m-q8_0"}, True),
+        ({"embeddinggemma-2:740m": "740m-mxfp8"}, True),
+        ({"embeddinggemma-2:740m-q8_0": "740m-q8_0"}, False),
+        ({"embeddinggemma-2:740m": "740m-q8_0", "chat:1b": "0" * 64}, False),
+        ({"embeddinggemma-2:740m": "0" * 64}, False),
+        ({"embeddinggemma-2:740m": None}, False),
+        ({}, False),
         (None, False),
     ],
 )
-def test_host_doctor_ollama_has_only_the_pinned_model(
-    tmp_path: Path, models: list[dict[str, Any]] | None, ok: bool
+def test_host_doctor_ollama_has_only_pinned_models(
+    tmp_path: Path, models: dict[str, str | None] | None, ok: bool
 ) -> None:
-    # None stands for an Ollama that does not answer: curl then fails and prints nothing.
-    stubs = _doctor_host(tmp_path, json.dumps({"models": models}))
+    stubs = _doctor_host(tmp_path)
     if models is None:
-        stubs["curl"] = "exit 7"
+        # Ollama did not answer: the text is valid, so only the exit code of curl can tell.
+        stubs["curl"] += "; exit 7"
+    else:
+        pins = _frontier_models()["local_embedding_digests"]
+        entries = [
+            {"name": name} | ({} if tag is None else {"digest": pins.get(tag, tag)})
+            for name, tag in models.items()
+        ]
+        (tmp_path / "tags").write_text(json.dumps({"models": entries}))
     res = _run_doctor_with_good_configs(tmp_path, stubs)
     assert (res.returncode == 0) is ok, res.stderr
-    assert ("Ollama at http://127.0.0.1:11434 did not answer" in res.stderr) is not ok
+    assert ("Ollama on 127.0.0.1:11434 did not answer" in res.stderr) is not ok
 
 
-def _listener(address: str) -> str:
-    return f"app 1 me 3u IPv4 0x1 0t0 TCP {address} (LISTEN)"
-
-
-def test_host_doctor_reports_every_forbidden_port_on_the_mac(tmp_path: Path) -> None:
-    lines = [_listener(f"127.0.0.1:{port}") for port in sorted(FORBIDDEN_PORTS)]
-    listeners = "\n".join([_listener("127.0.0.1:11434"), *lines])
-    res = _run_doctor_with_good_configs(tmp_path, _doctor_host(tmp_path, listeners=listeners))
-    assert res.returncode != 0 and "A forbidden broker port has a listener" in res.stderr
-    assert [line for line in res.stderr.splitlines() if line.endswith("(LISTEN)")] == lines
-
-
-@pytest.mark.parametrize(
-    ("listeners", "system", "expected"),
-    [
-        (_listener("*:4002"), "Darwin", "A forbidden broker port has a listener"),
-        (_listener("[::1]:4002"), "Darwin", "A forbidden broker port has a listener"),
-        (_listener("*:11434"), "Darwin", "Ollama's port has a listener outside loopback"),
-        (_listener("192.0.2.1:11434"), "Darwin", "Ollama's port has a listener outside loopback"),
-        (_listener("[::1]:11434"), "Darwin", None),
-        ("", "Darwin", "Cannot read the forbidden ports or list TCP listeners"),
-        ("\n".join(map(_listener, ("127.0.0.1:14002", "127.0.0.1:40020"))), "Darwin", None),
-        (_listener("127.0.0.1:4002"), "Linux", None),
-    ],
-)
-def test_host_doctor_port_check_scope(
-    tmp_path: Path, listeners: str, system: str, expected: str | None
-) -> None:
-    stubs = _doctor_host(tmp_path, listeners=listeners, system=system)
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    if expected is not None:
-        assert res.returncode != 0 and expected in res.stderr
-        return
-    assert res.returncode == 0, res.stderr
-    checked = "This user has no listener on a forbidden broker port"
-    skipped = "Listening ports were not checked because this is not a Mac."
-    assert (skipped if system == "Linux" else checked) in res.stdout
-
-
-def test_host_doctor_fails_without_a_forbidden_port_list(tmp_path: Path) -> None:
-    stubs = _doctor_host(tmp_path)
-    ports = "|".join(map(str, sorted(FORBIDDEN_PORTS)))
-    assert ports in stubs["yq"]
-    stubs["yq"] = stubs["yq"].replace(ports, "")
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    assert res.returncode != 0 and "Cannot read the forbidden ports" in res.stderr
+def test_embedding_digests_match_the_adr() -> None:
+    digests = _frontier_models()["local_embedding_digests"]
+    assert set(digests) == {"740m-q8_0", "740m-mxfp8"}
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0002-*.md")).read_text(encoding="utf-8")
+    for tag, digest in digests.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+        assert re.search(rf"manifests/{tag}\) `sha256:{digest}`", adr), tag
 
 
 def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:

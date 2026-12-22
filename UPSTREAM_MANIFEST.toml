@@ -18,6 +18,7 @@ google_primary = "gemini-4-neon"
 google_long_horizon = "gemini-4-carbon"
 google_fast = "gemini-4-hydrogen"
 local_embedding_only = "embeddinggemma-2:740m"
+local_embedding_digests = { 740m-q8_0 = "f4981a15b99858ad1f2e0729416e526be7b4f428291b40082b9e4f7b27b5f62f", 740m-mxfp8 = "a4efd357164f4bb30a45b0f0e7bc45e8dfa5be181de738c3227426624b3f8189" } # SHA-256 of the registry manifests; plain 740m is the same manifest as 740m-q8_0.
 local_embedding_endpoint = "http://127.0.0.1:11434"
 local_chat_models_permitted = false
 

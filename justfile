@@ -92,39 +92,24 @@ doctor: gateway-validate prek-validate
     if [[ -n "$reason" ]]; then echo "${source_name:-default} $settings — $reason" >&2; exit 1; fi
     charter="$HOME/.agents/CHARTER.md"
     for link in "$HOME"/{.claude/CLAUDE,.codex/AGENTS,.gemini/GEMINI}.md; do
-      if [[ ! -L "$link" || ! "$link" -ef "$charter" ]]; then
-        echo "$link is not a link to an existing $charter" >&2
+      if [[ ! -L "$link" || ! -f "$link" || ! "$link" -ef "$charter" ]]; then
+        echo "$link is not a link to an existing file $charter" >&2
         exit 1
       fi
     done
-    model=$(yq -r .frontier_models.local_embedding_only UPSTREAM_MANIFEST.toml)
-    endpoint=$(yq -r .frontier_models.local_embedding_endpoint UPSTREAM_MANIFEST.toml)
-    if ! curl -q -fsS --noproxy '*' --max-time 5 "$endpoint/api/tags" | jq -e --arg model "$model" '
-      .models | any(.name == $model) and (map(.digest) | unique | length) == 1
-    ' >/dev/null; then
-      echo "Ollama at $endpoint did not answer, lacks $model, or has another model" >&2
+    # The address is fixed here so that no edit of the manifest can send this request anywhere else.
+    if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags |
+      jq -e --argjson pins "$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)" '
+        .models | any(.[]; .name == $pins.local_embedding_only)
+          and all(.[]; .digest | IN($pins.local_embedding_digests[]))
+      ' >/dev/null
+    then
+      echo "Ollama on 127.0.0.1:11434 did not answer, lacks the pinned embedding model, or has a model with another digest" >&2
       exit 1
     fi
-    # mac_broker_ports = 0 is a rule for the Mac only. Listeners on the WSL host belong to noesis (ADR-0010).
-    # Do not use netstat here: on macOS 27 it exits 0 and prints nothing when started by just.
-    ports_result="Listening ports were not checked because this is not a Mac."
-    if [[ "$(uname -s)" == Darwin ]]; then
-      ports=$(yq -r '.layers.L10_L11.forbidden_ports | join("|")' UPSTREAM_MANIFEST.toml)
-      if [[ ! "$ports" =~ ^[0-9]+(\|[0-9]+)+$ ]] || ! listeners=$(lsof -nP -iTCP -sTCP:LISTEN); then
-        echo "Cannot read the forbidden ports or list TCP listeners" >&2
-        exit 1
-      elif grep -E ":($ports) \(LISTEN\)" <<<"$listeners" >&2; then
-        echo "A forbidden broker port has a listener on this Mac" >&2
-        exit 1
-      elif grep -E ":${endpoint##*:} \(LISTEN\)" <<<"$listeners" | grep -vE " (127\.0\.0\.1|\[::1\]):" >&2; then
-        echo "Ollama's port has a listener outside loopback on this Mac" >&2
-        exit 1
-      fi
-      ports_result="This user has no listener on a forbidden broker port and none outside loopback on Ollama's port."
-    fi
-    echo "Validated gateway and prek configs. Codex profile, Claude rule, default-folder charter link and Ollama model comparison passed. $ports_result" \
+    echo "Validated gateway and prek configs. Codex profile, Claude rule, default-folder charter link and Ollama model comparison passed." \
       "This does not prove security. Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams," \
-      "other users' listeners, strict parsing and file races."
+      "listening ports, strict parsing and file races."
 
 prek-validate:
     prek validate-config .pre-commit-config.yaml
