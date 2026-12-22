@@ -8,19 +8,20 @@ Published docs portal: <https://seathatflowsinourveins.github.io/sota-harness/>
 
 ```bash
 mise install
-uv sync --locked --group dev
+uv sync --locked --all-groups
 just check
 ```
 
 `just install-hooks` installs the prek Git hook for this repository. `just sync-codex-profiles` copies four profiles to `${CODEX_HOME:-$HOME/.codex}` with mode `0600`. Run it while the directory is idle.
-`just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It cannot certify security or confirm that commits run prek.
+`just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It needs `jq`, which `mise.toml` does not install. It cannot certify security or confirm that commits run prek.
 
 Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start a local XERJ node at `http://127.0.0.1:9200` before using XERJ search tools.
 
 ## Architecture Principles
 
-1. **Zero Self-Invention:** `0` custom Python frameworks, wrappers, or validator scripts (`scripts/` and `src/` contain zero `.py` files). Every check runs through native upstream OSI tools (`mise`, `uv`, `prek`, `ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`, `zensical`, `pytest-xdist`). The two bounded personal-workspace license exceptions, `just` (`CC0-1.0`) and the `xerj` prebuilt binary, are recorded as `license_exceptions` in `UPSTREAM_MANIFEST.toml`.
+1. **Zero Self-Invention:** `0` custom frameworks, wrappers, or scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`, `#!` shebangs, `100755` executables). Every check runs through native upstream OSI tools (`mise`, `uv`, `prek`, `ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`, `zensical`, `pytest-xdist`). The two bounded personal-workspace license exceptions, `just` (`CC0-1.0`) and the `xerj` prebuilt binary, are recorded as `license_exceptions` in `UPSTREAM_MANIFEST.toml`.
 2. **Frontier Models Only:** `claude-opus-5-6` / `claude-sonnet-5-6` (`Claude Code 2.1.355`), `gpt-6.3-astra` (`Codex 0.179.0`, `reasoning_effort=high` by default, `service_tier=default`, `fast_mode=false`), `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-hydrogen` (`AGY 1.6.1`), and sole local Ollama embeddings `embeddinggemma-2:740m` (`Apache-2.0`, `127.0.0.1:11434`).
 3. **Fail-Closed Hygiene:** Strict `127.0.0.1` loopback binds, `MAC_BROKER_PORTS=0`, `0` secrets in git, `exclude-newer = "7 days"` lockfile cooldown, SHA-pinned GitHub Actions, and opposite-family blind review (`REVIEW.md`).
 4. **Bounded ADRs:** Exactly `10` living MADR 4.0 records (`docs/adrs/ADR-0001`..`ADR-0010`) covering `L0`–`L11` — see [docs/adrs/CATALOG.md](docs/adrs/CATALOG.md).
-5. **Clean Start:** Open a brand-new agent session using [HANDOFF_BOOTSTRAP.md](HANDOFF_BOOTSTRAP.md).
+5. **Primary-Source Convergence:** Before any model, library, or tool is recommended or adopted, its dates (`createdAt`/`published_at`), SPDX license, official tag or registry entry, and host and hardware fit must be checked at live primary sources and recorded in a falsification table.
+6. **Clean Start:** Open a brand-new agent session using [HANDOFF_BOOTSTRAP.md](HANDOFF_BOOTSTRAP.md).
