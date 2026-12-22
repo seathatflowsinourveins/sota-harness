@@ -10,6 +10,8 @@ uv sync --locked --group dev
 just check
 ```
 
+Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start a local XERJ node at `http://127.0.0.1:9200` before using XERJ search tools.
+
 ## Architecture Principles
 
 1. **Zero Self-Invention:** `0` custom Python frameworks, wrappers, or validator scripts (`scripts/` and `src/` contain zero `.py` files). Every check runs through native upstream OSI tools (`mise`, `uv`, `prek`, `ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`, `zensical`, `pytest-xdist`).

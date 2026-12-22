@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "codebase-memory-mcp": {
+      "type": "stdio",
+      "command": "codebase-memory-mcp",
+      "args": []
+    },
+    "xerj": {
+      "type": "stdio",
+      "command": "xerj",
+      "args": [
+        "mcp",
+        "--no-autostart",
+        "--disable-feedback"
+      ],
+      "env": {
+        "XERJ_URL": "http://127.0.0.1:9200"
+      }
+    }
+  }
+}

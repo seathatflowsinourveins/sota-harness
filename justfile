@@ -30,3 +30,9 @@ sync:
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
+
+eval-promptfoo:
+    env PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share
+
+prek-validate:
+    prek validate-config .pre-commit-config.yaml

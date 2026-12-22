@@ -1,0 +1,45 @@
+{
+  "model": "claude-opus-5-6",
+  "advisorModel": "claude-opus-5-6",
+  "fastMode": false,
+  "effortLevel": "xhigh",
+  "fallbackModel": ["claude-sonnet-5-6"],
+  "availableModels": ["claude-opus-5-6", "claude-sonnet-5-6"],
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6",
+    "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL": "claude-opus-5-6",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5-6"
+  },
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(.env*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/.env*)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)",
+      "Read(//**/.env*)",
+      "Read(**/age.txt)",
+      "Read(//**/age.txt)",
+      "Read(**/live-age.txt)",
+      "Read(//**/live-age.txt)",
+      "Read(~/.ssh/id_*)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Edit(.env*)",
+      "Edit(**/.env)",
+      "Edit(**/.env.*)",
+      "Edit(**/.env*)",
+      "Edit(//**/.env)",
+      "Edit(//**/.env.*)",
+      "Edit(//**/.env*)",
+      "Edit(**/age.txt)",
+      "Edit(//**/age.txt)",
+      "Edit(**/live-age.txt)",
+      "Edit(//**/live-age.txt)",
+      "Edit(~/.ssh/id_*)"
+    ]
+  }
+}

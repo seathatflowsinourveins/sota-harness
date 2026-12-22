@@ -20,12 +20,16 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns, and frag
 
 - Classify interactive harnesses as **upstream-stable per machine** (distinct from 7-day-cooled lockfiles):
   - `stablyai/orca` (observed Mac `1.4.315`)
-  - `Claude Code` (`2.1.354`, `configs/claude/settings.template.json`)
+  - `Claude Code` (`2.1.354`, `configs/claude/settings.template.json` and project-level `.claude/settings.json`)
   - `Codex CLI` (`0.179.0`, `configs/codex/config.template.toml`)
   - `Antigravity` (`AGY 1.6.1`)
+- Commit native Claude Code `2.1.354` declarative project assets at the repository root:
+  - `.claude/settings.json` pinning `claude-opus-5-6` / `claude-sonnet-5-6`, `effortLevel: "xhigh"`, `fastMode: false`, exact `env` routing keys, zero `sandbox` key, and the `Read`/`Edit` secret-deny baseline matching `configs/claude/settings.template.json` (zero `Write()` rules across `permissions`). Note that project-level `availableModels` requires managed settings for hard runtime enforcement.
+  - `.claude/agents/sota-architect.md`, `.claude/agents/adversarial-verifier.md`, and `.claude/agents/upstream-researcher.md` pinned to `model: claude-opus-5-6` and grounded in `AGENTS.md`, `REVIEW.md`, and `UPSTREAM_MANIFEST.toml`.
+  - `.mcp.json` strictly wiring `codebase-memory-mcp` and `xerj` over local `stdio` (`<= 3` eager server cap, zero broker/CDP servers).
 - Cap the cross-host fleet at strictly `13` active Orca bots (`configs/fleet/ORCA_FLEET_MANIFEST.toml`), with `MASTER` (WSL, `claude-opus-5-6` `xhigh`) as single human-facing lead, `MAC MASter` as Mac orchestrator, and `ASTRA-SOTA-ORCHESTRATOR` as Codex orchestrator.
-- Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (zero deprecated `Write()` rules) across every Orca Claude profile on Mac and WSL.
+- Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (covering `.env*`, `age.txt`, `live-age.txt`, and `~/.ssh/id_*`, with zero deprecated `Write()` rules) in the committed repository settings and templates. Installed Mac/WSL profile parity is verified separately, and file-permission rules do not replace shell/OS isolation against indirect shell operations.
 
 ## Consequences
 
-- Zero startup modal friction, zero stale bot references, and uniform secret-edit protection across all Mac and WSL Claude profiles.
+- Minimal startup modal friction (Claude Code may still prompt once for first-use project `.mcp.json` approval per native client rules), zero stale bot references, and a version-controlled secret-deny baseline ready to propagate to Mac and WSL Claude profiles.
