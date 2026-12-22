@@ -15,7 +15,13 @@ just check
 `just install-hooks` installs the prek Git hook for this repository. `just sync-codex-profiles` copies four profiles to `${CODEX_HOME:-$HOME/.codex}` with mode `0600`. Run it while the directory is idle.
 `just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It needs `agentgateway`, `curl` and `jq`, which `mise.toml` does not install (`just check` needs `jq` too, for its tests). It also needs `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in the default `~/.claude`, `~/.codex` and `~/.gemini` folders to be links to `~/.agents/CHARTER.md`, and a running Ollama that has `embeddinggemma-2:740m` and only models with a digest pinned in `UPSTREAM_MANIFEST.toml`. It cannot certify security or confirm that commits run prek.
 
-Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start a local XERJ node at `http://127.0.0.1:9200` before using XERJ search tools.
+Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start this repository's own XERJ node at `http://127.0.0.1:9210` before using XERJ search tools:
+
+```bash
+xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --data-dir ~/.local/share/xerj/sota-harness-data
+```
+
+The node listens on loopback only and has its own data directory, so searches through `.mcp.json` stay isolated from other lanes. `--insecure` means any local process can reach it without a key. In a shell, pass `--url http://127.0.0.1:9210` to `xerj autoindex`, `xerj search` and `xerj def`, because they default to port `9200` and `autoindex` ignores `XERJ_URL`.
 
 ## Architecture Principles
 

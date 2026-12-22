@@ -20,7 +20,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 
 - **Adopted (`agents` group):**
   - `pydantic/pydantic-ai` (`pydantic-ai-slim>=2.81.0`, `MIT`) for typed structured multi-model agent calls.
-  - `dbos-inc/dbos-transact-py` (`dbos>=3.7.0`, `MIT`) for lightweight durable step execution.
+  - `dbos-inc/dbos-transact-py` (`dbos>=3.8.0`, `MIT`) for lightweight durable step execution.
 - **Tracked Candidates (Not Adopted Yet):** `google/adk-python`, `temporalio/temporal`, `aaif-goose/goose`, `OpenHands/OpenHands`, and `openai/symphony`.
 - **Rejected:** `langchain`, `langgraph`, `crewai`, `autogen`, `semantic-kernel`, and non-OSI `restatedev/restate` (`BUSL-1.1`).
 
@@ -37,7 +37,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai/releases/tag/v2.81.0) | MIT | `2.81.0` | Released 2026-12-11. `pydantic-ai-slim` is locked in `uv.lock`. |
-| [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.7.0) | MIT | `3.7.0` | Released 2026-11-24. Locked in `uv.lock` (`agents` group, smoke-tested via `tests/test_sdk_contracts.py`; unused outside `tests/` yet); `3.8.0` (`2026-12-15T17:00:03Z`) clears 7d cooldown 2026-12-22T17:00Z. |
+| [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.8.0) | MIT | `3.8.0` | Released `2026-12-15T17:00:03Z`. Locked in `uv.lock` (`agents` group, smoke-tested via `tests/test_sdk_contracts.py`; unused outside `tests/` yet); `3.9.0` (released `2026-12-18T16:55:16Z`) clears 7d cooldown `2026-12-25T16:55:16Z`. |
 | [google/adk-python](https://github.com/google/adk-python) | Apache-2.0 | — | Candidate, not adopted. |
 | [temporalio/temporal](https://github.com/temporalio/temporal) | MIT | — | Candidate, not adopted. |
 | [aaif-goose/goose](https://github.com/aaif-goose/goose) | Apache-2.0 | — | Candidate, not adopted. |
