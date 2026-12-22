@@ -2,6 +2,7 @@
 name: adversarial-verifier
 description: Perform read-only adversarial contract, policy, security, and hygiene checks against pull requests and diffs without modifying files.
 model: claude-opus-5-6
+effort: xhigh
 tools: [Read, Grep, Glob]
 disallowedTools: [Edit, Write, NotebookEdit, Bash]
 ---

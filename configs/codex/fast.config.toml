@@ -1,0 +1,5 @@
+# Codex profile "fast": routine hygiene and checks.
+# Copy to $CODEX_HOME/fast.config.toml, then select it with `codex -p fast`.
+model = "gpt-6.3-astra"
+model_reasoning_effort = "low"
+service_tier = "default"

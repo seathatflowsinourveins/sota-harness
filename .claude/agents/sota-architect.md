@@ -2,6 +2,7 @@
 name: sota-architect
 description: Design and implement pure-upstream L0-L10 declarative harness changes using verified OSI tools, bounded MADR 4.0 ADRs, and strict loopback and secret hygiene.
 model: claude-opus-5-6
+effort: xhigh
 tools: [Read, Grep, Glob, Bash, Edit, Write]
 ---
 

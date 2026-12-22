@@ -1,0 +1,28 @@
+# Promptfoo eval that calls a real model through the loopback banked-key gateway.
+# Start the gateway as described in configs/gateway/agentgateway.banked.yaml, then run `just eval-banked`.
+# Promptfoo receives only the gateway's client key, never a provider key.
+description: "sota-harness Frontier Triad check through the banked gateway"
+
+providers:
+  - id: openai:chat:gemini/gemini-4-hydrogen
+    config:
+      apiBaseUrl: http://127.0.0.1:20128/v1
+      apiKeyEnvar: OMNIROUTE_MASTER_API_KEY
+
+prompts:
+  - "{{prompt}}"
+
+tests:
+  - vars:
+      prompt: "Repeat this line exactly and add nothing: claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
+    assert:
+      - type: contains
+        value: "claude-opus-5-6"
+      - type: contains
+        value: "gpt-6.3-astra"
+      - type: contains
+        value: "gemini-4-neon"
+      - type: not-contains
+        value: "litellm"
+      - type: not-contains
+        value: "langchain"

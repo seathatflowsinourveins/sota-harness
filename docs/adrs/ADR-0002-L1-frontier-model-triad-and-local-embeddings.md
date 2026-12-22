@@ -21,9 +21,17 @@ Multi-model agentic governance requires current frontier models across three ind
 Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTREAM_MANIFEST.toml`):
 
 - **Anthropic:** `claude-opus-5-6` (primary autonomous engineering and architecture) and `claude-sonnet-5-6` (companion) via `Claude Code 2.1.354`.
-- **OpenAI:** `gpt-6.3-astra` (`model_reasoning_effort="high"`, `service_tier="default"`, `fast_mode=false`) via `Codex 0.179.0`.
+- **OpenAI:** `gpt-6.3-astra` (`model_reasoning_effort="high"` by default, `service_tier="default"`, `fast_mode=false`) via `Codex 0.179.0`.
 - **Google:** `gemini-4-neon`, `gemini-4-carbon`, and `gemini-4-hydrogen` via `AGY 1.6.1`.
 - **Local Embeddings Only:** `embeddinggemma-2:740m` (`Apache-2.0`) served by Ollama strictly on `http://127.0.0.1:11434`. Zero local chat models.
+- **Task-Matched Effort (`[effort_routing]`):** Match reasoning effort to the task instead of running everything at the highest level.
+
+| Effort | Task | Claude Code | Codex |
+| :--- | :--- | :--- | :--- |
+| `low` | Routine hygiene and checks | `--effort low` | `-p fast` |
+| `medium` | Straightforward edits and PRs | `--effort medium` | `-p standard` |
+| `high` (default) | Complex engineering, standard blind reviews | `effortLevel`, `upstream-researcher` | `-p deep` |
+| `xhigh` | Deep architecture, security, concurrency, high-stakes blind reviews | `--effort xhigh` (or Claude Code's `max` for the deepest audits), `sota-architect`, `adversarial-verifier` | `-p adversarial` |
 
 ## Consequences
 

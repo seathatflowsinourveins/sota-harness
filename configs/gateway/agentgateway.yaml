@@ -3,7 +3,7 @@
 # all upstream wildcard defaults (0.0.0.0 / ::).
 config:
   enableIpv6: false
-  adminAddr: "127.0.0.1:15000"
+  adminAddr: "127.0.0.1:15010"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
 
