@@ -166,7 +166,7 @@ jobs:
           ROUTED_PAIRS="$(jq -ec '[.llm.models[] | (.name | split("/")) as $n | if (.name | contains("*") | not) and ($n | length == 2) and ($n[0] == .provider) then $n else error("invalid banked model route: \(.name)") end] | sort' <<<"$BANKED_JSON")"
           # eval-banked must take its model from the command line and give promptfoo only that provider's client key.
           # It accepts only the models that have a route. Every line of the recipe counts: one before the last could
-          # swap the model or the key, and a shell or `env` behind fnox would put the key into a process argument.
+          # swap the model or the key, and a shell or an `env` assignment behind fnox could put the key into an argument.
           IFS= read -r -d '' EVAL_BANKED <<'RECIPE' || true
           #!/usr/bin/env bash
           set -euo pipefail

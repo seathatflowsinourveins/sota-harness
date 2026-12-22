@@ -208,8 +208,9 @@ gateway-validate-runtime bin config database yq_bin="yq":
 
 # Calls one real model, named on the command line, through the running banked gateway, for example
 # `just eval-banked gemini/gemini-4-hydrogen`. `env -i` passes only the variables listed here, so no provider
-# key or proxy setting gets through. fnox then adds only that provider's client key and starts promptfoo
-# directly, with no shell or `env` after it, so the key is never a process argument and no trace prints it.
+# key or proxy setting gets through. fnox then adds only that provider's client key and starts promptfoo.
+# The recipe puts no shell and no `env` assignment behind fnox, so the key's value stands in no process
+# argument and no trace prints it.
 # The pattern accepts only the models that the gateway routes. BANKED_EVAL_KEY_NAME is the name of the key's
 # variable. DOTENV_PATH stops promptfoo from loading a local .env.
 [positional-arguments]

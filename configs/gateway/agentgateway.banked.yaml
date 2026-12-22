@@ -117,7 +117,8 @@ llm:
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
         # The reply to a background request comes before the work is done, so it has no usage to count.
         - require: 'default(llmRequest.background, false) == false'
-        # v1.8.1 leaves reported tokens of some streams uncounted (ADR-0005). Plain replies are counted.
+        # v1.8.1 leaves reported tokens of some streams uncounted. A plain reply counts only with a success status
+        # and if the gateway can process it (ADR-0005).
         - require: 'default(llmRequest.stream, false) == false'
   models:
     - name: "openai/gpt-6.3-astra"
