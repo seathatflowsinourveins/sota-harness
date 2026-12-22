@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import pytest
+import tomli
 import yaml
 import yaml.resolver
 from hypothesis import example, given, settings
@@ -800,6 +801,24 @@ def test_bounded_ten_madr_adrs() -> None:
         assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
 
 
+def _nav_entries(node: object) -> list[str]:
+    """Return every page path in a zensical `nav`, at any depth."""
+    if isinstance(node, str):
+        return [node]
+    assert isinstance(node, (dict, list)), f"Unexpected nav node: {node!r}"
+    children = node.values() if isinstance(node, dict) else node
+    return [entry for child in children for entry in _nav_entries(child)]
+
+
+def test_zensical_nav_entries_exist() -> None:
+    # Zensical's own parser: the nav uses TOML 1.1 multi-line inline tables, which tomllib rejects.
+    config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
+    entries = _nav_entries(config["project"]["nav"])
+    assert entries, "zensical.toml nav must list at least one page"
+    missing = [entry for entry in entries if not (REPO_ROOT / "docs" / entry).is_file()]
+    assert missing == [], f"zensical.toml nav names missing pages: {missing}"
+
+
 def test_evidence_section_citation_helper_rejects_false_positives() -> None:
     heading = "# ADR\n\n## Primary-Source Evidence"
     link = "https://github.com/jdx/mise"
@@ -1014,6 +1033,51 @@ def test_zero_personal_home_literals_tracked_only() -> None:
     assert hits == [], f"Personal home path literal found: {hits}"
 
 
+def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
+    for name in ("age.txt", "live-age.txt"):
+        res = subprocess.run(
+            ["git", "check-ignore", "--verbose", name],
+            cwd=REPO_ROOT,
+            env=_clean_git_env(),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        # The source is checked too, so a developer's global gitignore can't satisfy this.
+        assert res.returncode == 0 and res.stdout.startswith(".gitignore:"), (
+            f"{name} is not ignored by the tracked .gitignore: {res.stdout!r}"
+        )
+
+    gitleaks = shutil.which("gitleaks")
+    if gitleaks is None and sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.skip("the hosted macOS job does not install gitleaks; the Linux job runs this part")
+    assert gitleaks is not None, "gitleaks CLI is required"
+    # Joined at run time: Python folds `"a" + "b"` into one constant in the .pyc file, which
+    # `gitleaks dir .` would then report as a leaked key.
+    fake_key = "-".join(("AGE", "SECRET", "KEY", "PQ", "1" + "Q" * 40))
+    for name, content, code, rules in (
+        ("leak", fake_key, 1, ["age-pq-secret-key"]),
+        ("clean", "no key here", 0, []),
+    ):
+        folder, report = tmp_path / name, tmp_path / f"{name}.json"
+        folder.mkdir()
+        (folder / "key.txt").write_text(f"{content}\n", encoding="utf-8")
+        command = [gitleaks, "dir", "--config", ".gitleaks.toml", "--no-banner", "--redact"]
+        # cwd=REPO_ROOT lets a mise shim resolve the pinned gitleaks.
+        res = subprocess.run(
+            [*command, "--report-format", "json", "--report-path", str(report), str(folder)],
+            cwd=REPO_ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == code, f"{name}: {res.stderr}"
+        # A config error also exits nonzero, so the rule that fired is checked by name.
+        found = [finding["RuleID"] for finding in json.loads(report.read_text(encoding="utf-8"))]
+        assert found == rules, f"{name}: {found}"
+        assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
+
+
 def test_project_claude_settings_and_agents() -> None:
     template = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
@@ -1099,6 +1163,18 @@ def test_project_claude_skills_contract() -> None:
             assert legacy == [], f"Legacy references in {rel}: {legacy}"
 
 
+def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
+    text = (REPO_ROOT / ".claude/skills/verify/SKILL.md").read_text(encoding="utf-8")
+    # Without the guard, a missing lsof makes the port check report every port as free.
+    guard = 'command -v lsof >/dev/null || { echo "lsof is required" >&2; exit 1; }'
+    port_check = "if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN"
+    for snippet in (guard, port_check):
+        assert text.count(snippet) == 1, f"{snippet!r} must appear exactly once"
+    assert text.index(guard) < text.index(port_check), "The lsof guard must precede the port check"
+    assert "with the **Must fail** column below" in text
+    assert "the right column" not in text, "The table has three columns, so name the one meant"
+
+
 def test_project_mcp_json_strict_stdio_allowlist() -> None:
     raw = _loads_json_strict(
         (REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"),
@@ -1143,25 +1219,39 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         f"--port 9210 --config {staged} "
         "--data-dir ~/.local/share/xerj/sota-harness-data"
     )
+    # The end boundary rejects a longer path, such as a copy staged as `.toml.bak`.
+    stage_re = re.compile(rf"(?:^|`){re.escape(expected_stage)}(?:$|`)", re.MULTILINE)
     install_re = re.compile(rf"(?:^|`){re.escape(expected_install)}(?:$|`)", re.MULTILINE)
     uninstall_re = re.compile(r"xerj service uninstall --name sota-harness(?![A-Za-z0-9_-])")
     prefix_re = re.compile(r"--prefix sota-harness(?![A-Za-z0-9_-])")
+    # rc.107 logs its backend only once a `semantic_text` index is created or opened, so only the
+    # identity endpoint can confirm the backend before the indexes are rebuilt.
+    identity = "GET http://127.0.0.1:9210/v1/embedding/identity"
+    migration_steps = (
+        f'`{identity}` returns `"backend":"proxy"`',
+        "before rebuilding indexes",
+        "after indexing",
+        "embedding backend: external proxy",
+        f'`{identity}?index=sota-harness-docs` returns `"backend":"proxy"`',
+    )
+    status_note = "(`xerj_status` takes an empty input schema)"
     for doc in ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md"):
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
-        assert expected_stage in text, f"Exact XERJ config staging command missing in {doc}"
+        assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
         assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
         assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
-        assert "embedding backend: external proxy" in text, (
-            f"Active backend verification missing in {doc}"
-        )
-    adr_text = (REPO_ROOT / "docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md").read_text(
-        encoding="utf-8"
-    )
-    assert not re.search(r"xerj_def`,? and `xerj_status`", adr_text), (
-        "xerj_status takes an empty input schema and must not be grouped with prefix calls"
-    )
+        folded = text.casefold()
+        for step in migration_steps:
+            assert folded.count(step.casefold()) == 1, f"{step!r} must appear once in {doc}"
+        positions = [folded.index(step.casefold()) for step in migration_steps]
+        assert positions == sorted(positions), f"Migration checks out of order in {doc}"
+        # Each paragraph is one line, so this catches the pair in any word order.
+        for line in text.replace(status_note, "").splitlines():
+            assert not ("xerj_status" in line and "prefix" in line.casefold()), (
+                f"xerj_status takes no prefix, but one line in {doc} names both"
+            )
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:

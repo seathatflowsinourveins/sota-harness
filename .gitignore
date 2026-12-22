@@ -10,5 +10,6 @@ site/
 .env.*
 *.age
 age.txt
+live-age.txt
 .DS_Store
 *.cdx.json

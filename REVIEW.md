@@ -6,9 +6,10 @@ Every pull request merging into `main` must pass:
 2. **Opposite-Family Review:**
    - `author_family != reviewer_family` (e.g., Anthropic authored -> OpenAI `gpt-6.3-astra` or Google `gemini-4-neon` reviewed; Google authored -> OpenAI `gpt-6.3-astra` or Anthropic `claude-opus-5-6` reviewed).
    - `same_family_waiver_permitted = false`.
+   - `cold_start_required = true`: the reviewer works in a fresh cold-start session.
    - Exact final head SHA reviewed read-only.
    - Exit criterion: `P0 = 0 AND P1 = 0`.
-3. **Hard 2-Round Fix Circuit Breaker:** If a PR fails review or CI twice on the same blocker, record the blocker honestly and escalate rather than looping.
+3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping.
 4. **Adversarial Focus Checklist:**
    - Install, integrate, and reference verified OSI SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`, `air_gapped_personal`). The only license exceptions are the two named below.
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
