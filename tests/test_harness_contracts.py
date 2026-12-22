@@ -1079,6 +1079,48 @@ def test_project_mcp_json_strict_stdio_allowlist() -> None:
     assert xerj_url.port not in FORBIDDEN_PORTS
 
 
+def test_xerj_node_embeds_only_through_local_ollama() -> None:
+    rel = "configs/memory/xerj.sota-harness.toml"
+    fm = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "frontier_models"
+    ]
+    config = tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+    assert set(config) == {"embedding"}
+    embedding = config["embedding"]
+    assert set(embedding) == {"mode", "default_endpoint", "default_model"}
+    assert embedding["mode"] == "proxy"
+    assert embedding["default_endpoint"] == f"{fm['local_embedding_endpoint']}/v1/embeddings"
+    assert embedding["default_model"] == fm["local_embedding_only"]
+    endpoint = urlparse(embedding["default_endpoint"])
+    assert endpoint.scheme == "http"
+    assert endpoint.hostname in ALLOWED_HOSTS
+    assert endpoint.port not in FORBIDDEN_PORTS
+
+    # Without --config the node falls back to `auto`, which downloads all-MiniLM-L6-v2.
+    install = re.compile(
+        rf"xerj service install [^`\n]*--config <repo-checkout>/{re.escape(rel)}(?=[ `\n])"
+    )
+    for doc in ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md"):
+        text = (REPO_ROOT / doc).read_text(encoding="utf-8")
+        assert install.search(text), f"XERJ install command without --config in {doc}"
+        assert "--prefix sota-harness" in text, f"Missing --prefix sota-harness in {doc}"
+
+
+def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
+    for rel in (
+        "README.md",
+        "HANDOFF_BOOTSTRAP.md",
+        "configs/fleet/SOUL_BASE.md",
+        ".claude/agents/adversarial-verifier.md",
+        ".claude/agents/sota-architect.md",
+    ):
+        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+        assert any(
+            all(part in line for part in ("127.0.0.1", "ADR-0003", "100.64.0.0/10:6768"))
+            for line in lines
+        ), f"Missing the ADR-0003 bind exception beside the loopback rule in {rel}"
+
+
 def test_task_matched_effort_routing() -> None:
     codex_dir = REPO_ROOT / "configs" / "codex"
     template = tomllib.loads((codex_dir / "config.template.toml").read_text(encoding="utf-8"))

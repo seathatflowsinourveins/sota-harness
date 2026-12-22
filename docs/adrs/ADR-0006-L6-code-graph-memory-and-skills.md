@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L6
 ---
 
@@ -22,8 +22,11 @@ Agents waste context window tokens re-reading entire repositories when structura
   - `DeusData/codebase-memory-mcp` (`MIT`, observed `0.13.0`) for AST/symbol call-graph indexing.
   - `xerj-org/xerj` (`Apache-2.0` engine source, observed `1.0.0-rc.107`) for local code/hybrid search over stdio MCP.
 - **Dedicated XERJ node:** `sota-harness` uses its own loopback-only node at `http://127.0.0.1:9210`, which `.mcp.json` sets as `XERJ_URL`. Its separate data directory isolates `sota-harness` from the default `:9200` node used by other local workspaces.
-    - Install it with `xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --data-dir ~/.local/share/xerj/sota-harness-data`. `--port 9210` also claims `9211` (native REST) and `9212` (gRPC).
-    - In a shell, pass `--url http://127.0.0.1:9210`. `xerj autoindex` ignores `XERJ_URL` and would index this repository into the default node. `xerj search` and `xerj def` also use the default node when `XERJ_URL` is unset.
+    - Install it with `xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --config <repo-checkout>/configs/memory/xerj.sota-harness.toml --data-dir ~/.local/share/xerj/sota-harness-data`. `--port 9210` also claims `9211` (native REST) and `9212` (gRPC). The service stores the absolute config path and reads the file at every start, so use a persistent checkout, not an ephemeral worktree.
+    - `mode = "proxy"` in that file sends every `semantic_text` field, at ingest and at query time, only to local Ollama at `http://127.0.0.1:11434/v1/embeddings` with `embeddinggemma-2:740m`. Without `--config`, the default mode `auto` downloads `all-MiniLM-L6-v2` from HuggingFace for new indexes. Loopback Ollama needs no `XERJ_EMBEDDING_API_KEY`.
+    - The embedder is fixed per index at creation. After a switch, indexes built with the old one answer `503`, and `xerj autoindex` refuses to resume their journal. Either wipe only `sota-harness-data` and remove this prefix's stale journal (`xerj autoindex` prints its path under `~/.xerj/autoindex/`, a folder shared with other lanes), or run it with `--fresh` and a new `--prefix`.
+    - In a shell, pass `--url http://127.0.0.1:9210 --prefix sota-harness` to `xerj autoindex`, `xerj status`, `xerj search` and `xerj def`. The prefix defaults to `ax`. `xerj autoindex` ignores `XERJ_URL` and would index this repository into the default `:9200` node; the other three also use that node when `XERJ_URL` is unset.
+    - `xerj search` is lexical-only. For semantic results, send a `semantic` query on a `semantic_text` field to `/_search`.
     - `--insecure` turns off TLS and API-key authentication. The split separates data, not access: any local process can still reach either node.
 - **One `codebase-memory-mcp` cache root per OS account:** `v0.13.0` requires all active processes to share one canonical `CBM_CACHE_DIR`. A process with a different root fails admission and records the conflict in `logs/daemon-conflicts.ndjson` under its own root, not the active one. This repository therefore sets no lane-specific `CBM_CACHE_DIR`.
     - Each indexed project has its own SQLite `.db` file in the shared root.
@@ -47,6 +50,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | :--- | :--- | :--- | :--- |
 | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp/releases/tag/v0.13.0) | MIT | `0.13.0` | Released 2026-12-09. Its [configuration reference](https://github.com/DeusData/codebase-memory-mcp/blob/v0.13.0/docs/CONFIGURATION.md) documents the single canonical cache root, `daemon-conflicts.ndjson`, and `ignore_worktrees`. The [source](https://github.com/DeusData/codebase-memory-mcp/blob/v0.13.0/src/daemon/version_cohort.c) shows which root gets the conflict log. |
 | [xerj-org/xerj](https://github.com/xerj-org/xerj/releases/tag/v1.0.0-rc.107) | Apache-2.0 (engine source); proprietary model crates in the prebuilt binary | `1.0.0-rc.107` | Released 2026-12-13 as a release candidate. Its [README](https://github.com/xerj-org/xerj/blob/v1.0.0-rc.107/README.md) says release binaries since rc.101 include proprietary model crates that are not in the public source. Accepted under the license exception above. The binary's own `--help` output (`xerj`, `xerj service`, `xerj autoindex`, `xerj search`, `xerj def`) documents the named node, its ports, `--insecure`, and the `--url` defaults. |
+| [XERJ external embeddings](https://github.com/xerj-org/xerj/blob/v1.0.0-rc.107/docs/examples/external-embeddings/README.md) | Apache-2.0 | `1.0.0-rc.107` | Documents `[embedding]` `mode = "proxy"`, `default_endpoint`, `default_model`, and the OpenAI-compatible `/v1/embeddings` contract, with a key-free local example and Ollama as a supported provider. `xerj --help` documents the `auto` default and its model download. On 2026-12-22, throwaway `rc.107` nodes reproduced the `503`, the refused journal, both ways to switch, and key-free `768d` vectors from Ollama. |
 | [gastownhall/beads](https://github.com/gastownhall/beads), [hindsightai/hindsight](https://github.com/hindsightai/hindsight) | MIT | — | Candidates, not adopted. |
 | [lancedb/lancedb](https://github.com/lancedb/lancedb) | Apache-2.0 | — | Candidate, not adopted. |
 | [mksglu/context-mode](https://github.com/mksglu/context-mode) | Elastic-2.0 | — | Excluded. Not OSI-approved; identifier taken from its `LICENSE` file. |

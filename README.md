@@ -18,16 +18,16 @@ just check
 Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start this repository's own XERJ node at `http://127.0.0.1:9210` before using XERJ search tools:
 
 ```bash
-xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --data-dir ~/.local/share/xerj/sota-harness-data
+xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --config <repo-checkout>/configs/memory/xerj.sota-harness.toml --data-dir ~/.local/share/xerj/sota-harness-data
 ```
 
-The node listens on loopback only and has its own data directory, so searches through `.mcp.json` stay isolated from other lanes. `--insecure` means any local process can reach it without a key. In a shell, pass `--url http://127.0.0.1:9210` to `xerj autoindex`, `xerj search` and `xerj def`, because they default to port `9200` and `autoindex` ignores `XERJ_URL`.
+The node listens on loopback only and has its own data directory, so searches through `.mcp.json` stay isolated from other lanes. `--insecure` means any local process can reach it without a key. In a shell, `xerj autoindex`, `xerj status`, `xerj search` and `xerj def` need `--prefix sota-harness` alongside `--url http://127.0.0.1:9210`, because they default to prefix `ax` and port `9200`, and `autoindex` ignores `XERJ_URL`. `xerj search` is lexical-only, while `sota-harness-docs` stores `768d` `semantic_text` vectors served by local Ollama `embeddinggemma-2:740m` through a key-free loopback proxy. The service rereads the `--config` file at every start, so point it at a persistent checkout.
 
 ## Architecture Principles
 
 1. **Zero Self-Invention:** `0` custom frameworks, wrappers, or scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`, `#!` shebangs, `100755` executables). Every check runs through native upstream OSI tools (`mise`, `uv`, `prek`, `ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`, `zensical`, `pytest-xdist`). The two bounded personal-workspace license exceptions, `just` (`CC0-1.0`) and the `xerj` prebuilt binary, are recorded as `license_exceptions` in `UPSTREAM_MANIFEST.toml`.
 2. **Frontier Models Only:** `claude-opus-5-6` / `claude-sonnet-5-6` (`Claude Code 2.1.355`), `gpt-6.3-astra` (`Codex 0.179.0`, `reasoning_effort=high` by default, `service_tier=default`, `fast_mode=false`), `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-hydrogen` (`AGY 1.6.1`), and sole local Ollama embeddings `embeddinggemma-2:740m` (`Apache-2.0`, `127.0.0.1:11434`).
-3. **Fail-Closed Hygiene:** Strict `127.0.0.1` loopback binds, `MAC_BROKER_PORTS=0`, `0` secrets in git, `exclude-newer = "7 days"` lockfile cooldown, SHA-pinned GitHub Actions, and opposite-family blind review (`REVIEW.md`).
+3. **Fail-Closed Hygiene:** Strict `127.0.0.1` loopback binds (sole exception: the Mac Orca Tailscale CGNAT `100.64.0.0/10:6768` `--bind` in [ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md)), `MAC_BROKER_PORTS=0`, `0` secrets in git, `exclude-newer = "7 days"` lockfile cooldown, SHA-pinned GitHub Actions, and opposite-family blind review (`REVIEW.md`).
 4. **Bounded ADRs:** Exactly `10` living MADR 4.0 records (`docs/adrs/ADR-0001`..`ADR-0010`) covering `L0`–`L11` — see [docs/adrs/CATALOG.md](docs/adrs/CATALOG.md).
 5. **Primary-Source Convergence:** Before any model, library, or tool is recommended or adopted, its dates (`createdAt`/`published_at`), SPDX license, official tag or registry entry, and host and hardware fit must be checked at live primary sources and recorded in a falsification table.
 6. **Clean Start:** Open a brand-new agent session using [HANDOFF_BOOTSTRAP.md](HANDOFF_BOOTSTRAP.md).
