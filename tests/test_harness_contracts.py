@@ -276,6 +276,13 @@ EXPECTED_FLEET_POOL_KEYS = {
         "freeze_lift_signal",
     },
 }
+WORKTREE_RULE = (
+    "only if it is clean and all its commits are merged or pushed. "
+    "Count only commits reachable from a merged PR's final head or a branch or "
+    "PR head still on the remote. Keep worktrees with uncommitted or unpushed work "
+    "(including ignored results, excluding caches, virtual environments and build output) "
+    "and flag them for owner review before removal."
+)
 REQUIRED_SOUL_BASE_REFS = (
     "AGENTS.md",
     "REVIEW.md",
@@ -284,10 +291,8 @@ REQUIRED_SOUL_BASE_REFS = (
     "just check",
     "MAC_BROKER_PORTS=0",
     "author_family != reviewer_family",
-    "destroyed on merge or close (`destroy_on_merge_or_close`) only if it is clean "
-    "and all its commits are merged or pushed. "
-    "Keep any worktree with uncommitted or unpushed work and flag it for owner review "
-    "before removal.",
+    "Execute each task in its own isolated ephemeral worktree. "
+    f"Remove it on merge or close (`destroy_on_merge_or_close`) {WORKTREE_RULE}",
 )
 LEGACY_NEGATIVE_FIXTURE_FILES = {
     "policy/sota_harness.rego",
@@ -686,9 +691,12 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     tomllib.loads(
         (REPO_ROOT / "configs" / "fnox" / "fnox.template.toml").read_text(encoding="utf-8")
     )
-    fleet = tomllib.loads(
-        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
-    )
+    fleet_text = (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    assert (
+        "# Remove only clean worktrees with all commits merged or pushed. "
+        "Keep and flag others for owner review."
+    ) in fleet_text.splitlines()
+    fleet = tomllib.loads(fleet_text)
     l2 = manifest["layers"]["L2"]
     l10_l11 = manifest["layers"]["L10_L11"]
     assert fleet.keys() == EXPECTED_FLEET_KEYS
@@ -759,6 +767,10 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     soul = (REPO_ROOT / "configs" / "fleet" / "SOUL_BASE.md").read_text(encoding="utf-8")
     for ref in REQUIRED_SOUL_BASE_REFS:
         assert ref in soul, f"Missing {ref!r} in configs/fleet/SOUL_BASE.md"
+    adr = REPO_ROOT / "docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md"
+    assert f"Destroy the worktree on merge or close {WORKTREE_RULE}" in adr.read_text(
+        encoding="utf-8"
+    )
 
     for rel in (BASE_GATEWAY, BANKED_GATEWAY):
         hosts, ports = _gateway_hosts_and_ports(rel)

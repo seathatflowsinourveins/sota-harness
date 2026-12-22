@@ -275,7 +275,10 @@ jobs:
           yq -e '[.pools.wsl.freeze_until_utc] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
           yq -e '[.layers.L10_L11.freeze_until_utc] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
           # Mirrors the fleet assertions in tests/test_harness_contracts.py, including the ADR-0010 custody constants.
-          grep -Fq "destroyed on merge or close (\`destroy_on_merge_or_close\`) only if it is clean and all its commits are merged or pushed. Keep any worktree with uncommitted or unpushed work and flag it for owner review before removal." configs/fleet/SOUL_BASE.md
+          WORKTREE_RULE="only if it is clean and all its commits are merged or pushed. Count only commits reachable from a merged PR's final head or a branch or PR head still on the remote. Keep worktrees with uncommitted or unpushed work (including ignored results, excluding caches, virtual environments and build output) and flag them for owner review before removal."
+          grep -Fq "Execute each task in its own isolated ephemeral worktree. Remove it on merge or close (\`destroy_on_merge_or_close\`) $WORKTREE_RULE" configs/fleet/SOUL_BASE.md
+          grep -Fq "Destroy the worktree on merge or close $WORKTREE_RULE" docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md
+          grep -Fxq '# Remove only clean worktrees with all commits merged or pushed. Keep and flag others for owner review.' configs/fleet/ORCA_FLEET_MANIFEST.toml
           jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" '
             def is_int($v): type == "number" and (tojson | test("^-?[0-9]+$")) and . == $v;
             def is_bool($v): type == "boolean" and . == $v;
