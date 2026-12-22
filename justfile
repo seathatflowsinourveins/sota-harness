@@ -90,8 +90,27 @@ doctor: gateway-validate prek-validate
     ' "$settings" 2>/dev/null); then reason="bad or unreadable settings"
     fi
     if [[ -n "$reason" ]]; then echo "${source_name:-default} $settings — $reason" >&2; exit 1; fi
-    echo "Validated gateway and prek configs. Codex profile and Claude rule comparison passed. This does not prove security." \
-      "Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams, Ollama, strict parsing and file races."
+    charter="$HOME/.agents/CHARTER.md"
+    for link in "$HOME"/{.claude/CLAUDE,.codex/AGENTS,.gemini/GEMINI}.md; do
+      if [[ ! -L "$link" || ! -f "$link" || ! "$link" -ef "$charter" ]]; then
+        echo "$link is not a link to an existing file $charter" >&2
+        exit 1
+      fi
+    done
+    pins=$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)
+    # The address is fixed here so that no edit of the manifest can send this request anywhere else.
+    if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags | jq -se --argjson pins "$pins" '
+      length == 1 and (.[0].models | type == "array"
+        and any(.[]; .name == $pins.local_embedding_only)
+        and all(.[]; .digest | IN($pins.local_embedding_digests[])))
+      ' >/dev/null
+    then
+      echo "Ollama on 127.0.0.1:11434 did not answer, lacks the pinned embedding model, or has a model with another digest" >&2
+      exit 1
+    fi
+    echo "Validated gateway and prek configs. Codex profile, Claude rule, default-folder charter link and Ollama model comparison passed." \
+      "This does not prove security. Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams," \
+      "listening ports, strict parsing and file races."
 
 prek-validate:
     prek validate-config .pre-commit-config.yaml
