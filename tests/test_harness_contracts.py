@@ -1076,10 +1076,25 @@ def test_task_matched_effort_routing() -> None:
     assert claude["effortLevel"] == routing["default"]
 
 
+def _exact_type_equal(actual: object, expected: object) -> bool:
+    """Compare JSON-like structures without equating int with float or bool."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _exact_type_equal(actual[k], expected[k]) for k in actual
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _exact_type_equal(a, e) for a, e in zip(actual, expected, strict=True)
+        )
+    return actual == expected
+
+
 def _check_banked_gateway(text: str) -> None:
     """Fail unless `text` is a banked gateway config with exactly the expected structure."""
     expected = {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}
-    if _loads_yaml_strict(text, BANKED_GATEWAY) != expected:
+    if not _exact_type_equal(_loads_yaml_strict(text, BANKED_GATEWAY), expected):
         pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
 
 
@@ -1113,6 +1128,7 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
     ("old", "new"),
     [
         ("maxTokens: 60\n", "maxTokens: 6000\n"),
+        ("tokensPerFill: 60\n", "tokensPerFill: 60.0\n"),
         ("fillInterval: 1h", "fillInterval: 1s"),
         ("      - type: tokens\n", "      - type: requests\n"),
         # Without this metadata the key can't be evaluated, so all callers would share one bucket.
@@ -1140,7 +1156,7 @@ def test_banked_gateway_and_eval_contract() -> None:
         ):
             if "$" in line and not GATEWAY_KEY_LINE_RE.fullmatch(line):
                 pytest.fail(f"Only key lines may contain $ in {rel}:{number}", pytrace=False)
-    if _load_yaml_mapping(BASE_GATEWAY) != EXPECTED_BASE_GATEWAY:
+    if not _exact_type_equal(_load_yaml_mapping(BASE_GATEWAY), EXPECTED_BASE_GATEWAY):
         pytest.fail(f"Unexpected structure in {BASE_GATEWAY}", pytrace=False)
     banked = _load_yaml_mapping(BANKED_GATEWAY)
     client_auth = banked["llm"]["policies"]["apiKey"]
