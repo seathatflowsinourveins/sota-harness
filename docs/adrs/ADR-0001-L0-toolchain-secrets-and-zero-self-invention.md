@@ -20,7 +20,7 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 Adopt a strictly declarative `L0` foundation powered solely by verified upstream tools. Every tool is OSI-licensed except `just`, which has the recorded license exception below:
 
-- **`mise` (`2026.12.8` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
+- **`mise` (`2026.12.9` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an offline check that `mise.lock` is complete and consistent with `mise.toml`. It downloads nothing and does not verify any artifact digest.
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`).
   - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It does not filter exact pins. With `python.compile` unset, as here, it also does not consider the age of a `python-build-standalone` build.
@@ -44,7 +44,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.8) | MIT | `2026.12.8` | Released 2026-12-14T11:49:23Z. Pinned in both CI jobs (`v2026.12.9` clears 7d cooldown 2026-12-22T11:30:45Z). |
+| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.9) | MIT | `2026.12.9` | Released 2026-12-15T11:30:45Z; cleared the 7d cooldown 2026-12-22T11:30:45Z. Pinned in both CI jobs (`v2026.12.10` clears 2026-12-23T12:24:19Z). |
 | [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.15) | MIT OR Apache-2.0 | `0.13.15` | Released 2026-12-12T10:36:16Z. License from its `Cargo.toml`. `mise.lock` digests and `setup-uv` checksums match GitHub for both platforms. |
 | [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.53.0) | MIT | `1.53.0` | Released 2026-12-15T07:31:45Z. `mise.lock` digests match GitHub for both platforms; PQ `age` round-trip verified. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | Released 2026-12-01T14:22:08Z. Pinned in `mise.toml` + `mise.lock`; `age-keygen` defaults to post-quantum `age1pq1...` keys. |
