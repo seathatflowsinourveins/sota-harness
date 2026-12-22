@@ -21,7 +21,7 @@ Agents waste context window tokens re-reading entire repositories when structura
 - **Adopted:**
   - `DeusData/codebase-memory-mcp` (`MIT`, observed `0.13.0`) for AST/symbol call-graph indexing.
   - `xerj-org/xerj` (`Apache-2.0` engine source, observed `1.0.0-rc.107`) for local code/hybrid search over stdio MCP.
-- **Dedicated XERJ node:** `sota-harness` uses its own loopback-only node at `http://127.0.0.1:9210`, which `.mcp.json` sets as `XERJ_URL`. Its separate data directory keeps `sota-harness` searches isolated from `noesis` and `noesis-atelier`, which stay on the default node (`:9200`). This decision changes nothing in those two lanes.
+- **Dedicated XERJ node:** `sota-harness` uses its own loopback-only node at `http://127.0.0.1:9210`, which `.mcp.json` sets as `XERJ_URL`. Its separate data directory isolates `sota-harness` from the default `:9200` node used by other local workspaces.
     - Install it with `xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --data-dir ~/.local/share/xerj/sota-harness-data`. `--port 9210` also claims `9211` (native REST) and `9212` (gRPC).
     - In a shell, pass `--url http://127.0.0.1:9210`. `xerj autoindex` ignores `XERJ_URL` and would index this repository into the default node. `xerj search` and `xerj def` also use the default node when `XERJ_URL` is unset.
     - `--insecure` turns off TLS and API-key authentication. The split separates data, not access: any local process can still reach either node.
