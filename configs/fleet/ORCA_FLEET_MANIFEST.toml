@@ -3,6 +3,7 @@ topology = "stateless_ephemeral_workers"
 target_ecosystem_front_door_bots = 1
 air_gapped_personal_bots = 1
 transition_freeze_active_bot_cap = 13
+# Remove only clean worktrees with all commits merged or pushed. Keep and flag others for owner review.
 ephemeral_worktree_lifecycle = "destroy_on_merge_or_close"
 cold_start_opposite_family_review = true
 deterministic_sensor_gate = "just check"

@@ -275,6 +275,7 @@ jobs:
           yq -e '[.pools.wsl.freeze_until_utc] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
           yq -e '[.layers.L10_L11.freeze_until_utc] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
           # Mirrors the fleet assertions in tests/test_harness_contracts.py, including the ADR-0010 custody constants.
+          grep -Fq "destroyed on merge or close (\`destroy_on_merge_or_close\`) only if it is clean and all its commits are merged or pushed. Keep any worktree with uncommitted or unpushed work and flag it for owner review before removal." configs/fleet/SOUL_BASE.md
           jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" '
             def is_int($v): type == "number" and (tojson | test("^-?[0-9]+$")) and . == $v;
             def is_bool($v): type == "boolean" and . == $v;
