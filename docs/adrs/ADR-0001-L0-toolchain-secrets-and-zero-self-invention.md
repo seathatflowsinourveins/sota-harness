@@ -27,8 +27,8 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **Python cooldown exemption:** For the floating request `python = "3.13"`, `mise`'s Python backend resolves the latest upstream build tag regardless of `minimum_release_age` (with `python.compile` unset, as here). `mise lock` therefore selected `python-build-standalone` build `20261215` (published `2026-12-15T21:46:23Z`) over the already-cooled build `20261211`.
   - Both builds deliver Python `3.13.18`, the [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) of 2026-10-25. Build `20261215` adds packaging fixes, not a new Python 3.13 CVE patch.
   - It is an explicit Lockfiles-7d exemption. The 7d cooldown clears `2026-12-22T21:46:23Z`, recorded conservatively as `2026-12-22T21:47:00Z`.
-- **`uv` (`0.13.14`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`).
-- **`fnox` (`1.52.0`) + `age`** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git.
+- **`uv` (`0.13.15`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`).
+- **`fnox` (`1.53.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. Note `age` `1.4.0` defaults `age-keygen` to post-quantum `age1pq1...` keys; round-trip encryption/decryption with `fnox` `1.53.0` (`age` crate `0.13`) was empirically verified in a temporary directory on `2026-12-22`.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
 - **Hard Rule:** `0` tracked non-test scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`, tracked `#!` shebang files, and `100755` executables), enforced by OPA (`policy/sota_harness.rego`), `prek` (`.pre-commit-config.yaml`, file extensions only), CI (`.github/workflows/ci.yml`), and `tests/test_harness_contracts.py`.
@@ -44,10 +44,10 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.8) | MIT | `2026.12.8` | Released 2026-12-14. Pinned in both CI jobs. |
-| [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.14) | MIT OR Apache-2.0 | `0.13.14` | Released 2026-12-10. License from its `Cargo.toml`. `mise.lock` digests match GitHub's for both platforms. |
-| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.52.0) | MIT | `1.52.0` | Released 2026-12-07. `mise.lock` digests match GitHub's for both platforms. |
-| [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | — | Active, not archived. |
+| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.8) | MIT | `2026.12.8` | Released 2026-12-14T11:49:23Z. Pinned in both CI jobs (`v2026.12.9` clears 7d cooldown 2026-12-22T11:30:45Z). |
+| [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.15) | MIT OR Apache-2.0 | `0.13.15` | Released 2026-12-12T10:36:16Z. License from its `Cargo.toml`. `mise.lock` digests and `setup-uv` checksums match GitHub for both platforms. |
+| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.53.0) | MIT | `1.53.0` | Released 2026-12-15T07:31:45Z. `mise.lock` digests match GitHub for both platforms; PQ `age` round-trip verified. |
+| [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | Released 2026-12-01T14:22:08Z. Pinned in `mise.toml` + `mise.lock`; `age-keygen` defaults to post-quantum `age1pq1...` keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | Released 2026-12-07. `mise.lock` digests match GitHub's for both platforms. |
 | [casey/just](https://github.com/casey/just/releases/tag/1.59.0) | CC0-1.0 | `1.59.0` | Released 2026-10-15. `mise.lock` digests match GitHub's for both platforms. CC0-1.0 is a public-domain dedication that is not OSI-approved; accepted under the license exception above. |
 | [mikefarah/yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | MIT | `4.55.1` | Released 2026-12-13. `mise.lock` digests match GitHub's for both platforms. |

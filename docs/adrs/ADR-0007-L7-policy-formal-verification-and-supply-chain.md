@@ -45,7 +45,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1) | MIT | `1.33.1` | Released 2026-11-22. `mise.lock` digests match GitHub's for both platforms. |
 | [rhysd/actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12) | MIT | `1.7.12` | Released 2026-03-30. `mise.lock` digests match GitHub's for both platforms. |
 | [google/osv-scanner](https://github.com/google/osv-scanner/releases/tag/v2.7.1) | Apache-2.0 | `2.7.1` | Released 2026-11-09. `mise.lock` digests match GitHub's for both platforms. |
-| [aquasecurity/trivy](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0) | Apache-2.0 | `0.77.0` | Released 2026-12-01. Pinned in CI, not in `mise.lock`. |
+| [aquasecurity/trivy](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0) | Apache-2.0 | `0.77.0` | Released 2026-12-01T10:54:41Z. Pinned in `mise.toml`/`mise.lock` and CI `trivy-action` (CI runs `trivy-action`; `just security` omits local `trivy` to keep offline checks fast). |
 | [anchore/syft](https://github.com/anchore/syft/releases/tag/v1.57.2) | Apache-2.0 | `1.57.2` | Released 2026-11-16. `mise.lock` digests match GitHub's for both platforms. |
 | [github/gh-aw](https://github.com/github/gh-aw) | MIT | — | Held. [GHSA-x3gj-fvw8-g4j9](https://github.com/github/gh-aw/security/advisories/GHSA-x3gj-fvw8-g4j9) (high, published 2026-12-07) lists no patched version. |
 | [cedar-policy/cedar](https://github.com/cedar-policy/cedar), [sigstore/cosign](https://github.com/sigstore/cosign), [anchore/grype](https://github.com/anchore/grype) | Apache-2.0 | — | Candidates, not adopted. |

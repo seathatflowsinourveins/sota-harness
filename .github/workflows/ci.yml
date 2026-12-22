@@ -39,8 +39,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.14"
-          checksum: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+          version: "0.13.15"
+          checksum: "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -163,7 +163,7 @@ jobs:
           # eval-banked must give promptfoo the gateway client key and no provider key.
           EVAL_BANKED="fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" OMNIROUTE_MASTER_API_KEY=\"\$OMNIROUTE_MASTER_API_KEY\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'"
           just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
-          git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml"]' >/dev/null
+          git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
@@ -249,9 +249,8 @@ jobs:
           CLAUDE_JQ='
             def is_anthropic: . == "claude-opus-5-6" or . == "claude-sonnet-5-6";
             if (type == "object")
-              and ((keys | sort) == ["advisorModel","availableModels","effortLevel","env","fallbackModel","fastMode","model","permissions"])
+              and ((keys | sort) == ["availableModels","effortLevel","env","fallbackModel","fastMode","model","permissions"])
               and (.model | is_anthropic)
-              and (.advisorModel | is_anthropic)
               and (.fastMode == false)
               and (.effortLevel == "high")
               and ((.permissions | type) == "object")
@@ -269,7 +268,7 @@ jobs:
               and ((.availableModels | type) == "array")
               and ((.availableModels | length) > 0)
               and all(.availableModels[]; is_anthropic)
-            then [.model, .advisorModel, .fallbackModel[], .availableModels[], .env[]]
+            then [.model, .fallbackModel[], .availableModels[], .env[]]
             else error("invalid claude settings structure") end
           '
           jq -ne --stream "$NO_DUP_KEYS_JQ" < configs/claude/settings.template.json >/dev/null
@@ -481,8 +480,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.14"
-          checksum: "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+          version: "0.13.15"
+          checksum: "fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
