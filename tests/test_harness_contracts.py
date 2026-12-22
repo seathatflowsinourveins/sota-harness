@@ -979,26 +979,43 @@ def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
     assert plist["Label"] == "local.sota.banked-gateway-tunnel"
     assert plist["RunAtLoad"] is True
     assert plist["KeepAlive"] is True
-    args = plist["ProgramArguments"]
-    assert isinstance(args, list) and all(isinstance(a, str) for a in args)
-    assert args[0] == "/usr/bin/ssh"
-    assert args[-1] == "REPLACE_WITH_SSH_HOST"
-    required_opts = {
+    expected_args = [
+        "/usr/bin/ssh",
+        "-F",
+        "none",
+        "-N",
+        "-T",
+        "-p",
+        "REPLACE_WITH_PORT",
+        "-i",
+        "REPLACE_WITH_IDENTITY_FILE",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "UserKnownHostsFile=REPLACE_WITH_KNOWN_HOSTS",
+        "-o",
         "BatchMode=yes",
+        "-o",
         "StrictHostKeyChecking=yes",
+        "-o",
         "GatewayPorts=no",
+        "-o",
         "ExitOnForwardFailure=yes",
+        "-o",
         "ControlMaster=no",
+        "-o",
         "ControlPath=none",
+        "-o",
         "ControlPersist=no",
-    }
-    opts = {args[i + 1] for i, tok in enumerate(args[:-1]) if tok == "-o"}
-    assert required_opts <= opts, f"Missing SSH hardening options: {sorted(required_opts - opts)}"
-    forwards = [args[i + 1] for i, tok in enumerate(args[:-1]) if tok == "-L"]
-    assert forwards == ["127.0.0.1:20128:127.0.0.1:20128"], f"Unexpected forwards: {forwards}"
-    assert not any(tok in {"-R", "-D", "-W"} for tok in args)
-    for bad_port in FORBIDDEN_PORTS | {15000, 15010, 15020, 15021}:
-        assert not any(f":{bad_port}" in tok for tok in args), f"Disallowed port {bad_port}"
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-L",
+        "127.0.0.1:20128:127.0.0.1:20128",
+        "REPLACE_WITH_USER@REPLACE_WITH_HOST",
+    ]
+    assert plist["ProgramArguments"] == expected_args
 
 
 def test_install_hooks(tmp_path: Path) -> None:

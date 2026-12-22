@@ -4,12 +4,12 @@
   Loopback-only macOS LaunchAgent template forwarding the banked-key agentgateway listener
   (127.0.0.1:20128) from a remote Linux/WSL host over SSH.
   Copy outside git to ~/Library/LaunchAgents/local.sota.banked-gateway-tunnel.plist and replace
-  REPLACE_WITH_SSH_HOST with your SSH host alias (for example, your WSL host alias).
-  Do NOT add a persistent forward for adminAddr 127.0.0.1:15010: the agentgateway admin API has
-  no authentication (see ADR-0005). Confirm your SSH host alias defines no LocalForward exposing
-  15010, and ensure nothing already listens on local 127.0.0.1:20128 (or ExitOnForwardFailure
-  will cause launchd to restart the tunnel repeatedly). If you need 15010 briefly for debugging,
-  open a one-off tunnel manually and close it immediately after.
+  REPLACE_WITH_PORT, REPLACE_WITH_IDENTITY_FILE, REPLACE_WITH_KNOWN_HOSTS, REPLACE_WITH_USER, and
+  REPLACE_WITH_HOST with explicit values (avoid relying on ~/.ssh/config).
+  `-F none` skips both user and system SSH config files so no inherited LocalForward can expose
+  the unauthenticated admin API (127.0.0.1:15010; see ADR-0005). Ensure nothing already listens
+  on local 127.0.0.1:20128 (or ExitOnForwardFailure will cause launchd to restart repeatedly).
+  If you need 15010 briefly for debugging, open a one-off tunnel manually and close it right after.
 -->
 <plist version="1.0">
 <dict>
@@ -18,8 +18,13 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/ssh</string>
+    <string>-F</string><string>none</string>
     <string>-N</string>
     <string>-T</string>
+    <string>-p</string><string>REPLACE_WITH_PORT</string>
+    <string>-i</string><string>REPLACE_WITH_IDENTITY_FILE</string>
+    <string>-o</string><string>IdentitiesOnly=yes</string>
+    <string>-o</string><string>UserKnownHostsFile=REPLACE_WITH_KNOWN_HOSTS</string>
     <string>-o</string><string>BatchMode=yes</string>
     <string>-o</string><string>StrictHostKeyChecking=yes</string>
     <string>-o</string><string>GatewayPorts=no</string>
@@ -30,7 +35,7 @@
     <string>-o</string><string>ServerAliveInterval=15</string>
     <string>-o</string><string>ServerAliveCountMax=3</string>
     <string>-L</string><string>127.0.0.1:20128:127.0.0.1:20128</string>
-    <string>REPLACE_WITH_SSH_HOST</string>
+    <string>REPLACE_WITH_USER@REPLACE_WITH_HOST</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
