@@ -58,7 +58,7 @@ transition_freeze_active_bot_cap = 13
 name = "Agentic SDKs & Durable Workflows"
 adr = "ADR-0004"
 winners = ["pydantic/pydantic-ai", "dbos-inc/dbos-transact-py"]
-pins = { pydantic_ai_slim = "2.81.0", dbos = "3.7.0" }
+pins = { pydantic_ai_slim = "2.81.0", dbos = "3.8.0" }
 candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "aaif-goose/goose", "OpenHands/OpenHands", "openai/symphony"]
 rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "restatedev/restate"]
 
