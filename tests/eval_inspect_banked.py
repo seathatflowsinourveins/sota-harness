@@ -1,13 +1,13 @@
-"""Pure-upstream Inspect AI eval verifying Frontier Triad routing through the banked gateway."""
+"""Pure-upstream Inspect AI smoke eval for single-route (gemini-4-hydrogen) gateway forwarding."""
 
 from inspect_ai import Task, task
 from inspect_ai.dataset import Sample
-from inspect_ai.scorer import includes
+from inspect_ai.scorer import exact
 from inspect_ai.solver import generate
 
 
 @task
-def banked_gateway_triad() -> Task:
+def banked_gateway_hydrogen_smoke() -> Task:
     return Task(
         dataset=[
             Sample(
@@ -19,5 +19,5 @@ def banked_gateway_triad() -> Task:
             )
         ],
         solver=generate(),
-        scorer=includes(),
+        scorer=exact(),
     )

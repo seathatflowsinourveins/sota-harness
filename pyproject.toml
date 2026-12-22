@@ -33,7 +33,7 @@ evals = [
 ]
 
 [tool.uv]
-default-groups = ["dev"]
+default-groups = ["dev", "agents", "evals"]
 exclude-newer = "7 days"
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",

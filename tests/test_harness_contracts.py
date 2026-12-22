@@ -220,20 +220,79 @@ EVAL_BANKED_FIXED_ENV = {
     "no_proxy": "127.0.0.1",
     "PROMPTFOO_DISABLE_TELEMETRY": "true",
 }
-EVAL_INSPECT_COMMAND = (
-    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '"
-    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    'OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY" OPENAI_BASE_URL=http://127.0.0.1:20128/v1 '
-    'NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 INSPECT_LOG_DIR="${TMPDIR:-/tmp}/inspect-logs" '
-    "DOTENV_PATH=/dev/null uv run --no-sync inspect eval tests/eval_inspect_banked.py "
-    "--model openai/gemini/gemini-4-hydrogen --display plain'"
-)
+EVAL_INSPECT_BODY = [
+    ["#!/usr/bin/env bash"],
+    ["set -euo pipefail"],
+    ['repo="$PWD"'],
+    ['tmp="$(mktemp -d)"'],
+    ["trap 'rm -rf \"$tmp\"' EXIT"],
+    ['install -m 400 /dev/null "$tmp/.env"'],
+    ["env_args=("],
+    ['  "PATH=$PATH"'],
+    ['  "HOME=$HOME"'],
+    ['  "TMPDIR=${TMPDIR:-/tmp}"'],
+    ['  "NO_PROXY=127.0.0.1"'],
+    ['  "no_proxy=127.0.0.1"'],
+    ['  "INSPECT_LOG_DIR=${TMPDIR:-/tmp}/inspect-logs"'],
+    [")"],
+    ['if [[ -n "${FNOX_CONFIG_DIR:-}" ]]; then'],
+    ['  env_args+=("FNOX_CONFIG_DIR=$FNOX_CONFIG_DIR")'],
+    ["fi"],
+    ['env -i "${env_args[@]}" \\'],
+    ["  fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- \\"],
+    ["  bash -euo pipefail -c '"],
+    ['    export OPENAI_API_KEY="$OMNIROUTE_MASTER_API_KEY"'],
+    ["    unset OMNIROUTE_MASTER_API_KEY"],
+    ["    export OPENAI_BASE_URL=http://127.0.0.1:20128/v1"],
+    ['    cd "$1"'],
+    [
+        '    exec uv --project "$2" run --no-sync inspect eval '
+        '"$2/tests/eval_inspect_banked.py" --model openai/gemini/gemini-4-hydrogen --display plain'
+    ],
+    ['  \' _ "$tmp" "$repo"'],
+]
 EVAL_INSPECT_FIXED_ENV = {
     "OPENAI_API_KEY": "placeholder",
     "OPENAI_BASE_URL": "http://127.0.0.1:20128/v1",
     "NO_PROXY": "127.0.0.1",
     "no_proxy": "127.0.0.1",
-    "DOTENV_PATH": "/dev/null",
+}
+EXPECTED_SYSTEMD_SECTIONS = {
+    "Unit": {
+        "Description": ["sota-harness Loopback Banked-API Gateway (agentgateway v1.8.1, 0% OAuth)"],
+        "After": ["network.target"],
+    },
+    "Service": {
+        "Type": ["simple"],
+        "WorkingDirectory": ["%h/sota-harness"],
+        "RuntimeDirectory": ["sota-agentgateway"],
+        "RuntimeDirectoryMode": ["0700"],
+        "ExecStartPre": [
+            "/usr/bin/rm -f %t/sota-agentgateway/agentgateway.banked.yaml",
+            "/usr/bin/install -m 400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml "
+            "%t/sota-agentgateway/agentgateway.banked.yaml",
+            "/usr/bin/env -i "
+            "PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin "
+            "HOME=%h XDG_CONFIG_HOME=%h/.config "
+            "just --justfile %h/sota-harness/justfile --working-directory %h/sota-harness "
+            "gateway-validate-runtime %h/.local/bin/agentgateway "
+            "%t/sota-agentgateway/agentgateway.banked.yaml",
+        ],
+        "ExecStart": [
+            "/usr/bin/env -i "
+            "PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin "
+            "HOME=%h XDG_CONFIG_HOME=%h/.config XDG_DATA_HOME=%h/.local/share "
+            "XDG_STATE_HOME=%h/.local/state XDG_RUNTIME_DIR=%t "
+            "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "
+            "fnox --no-defaults --profile banked_api exec "
+            "--only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "
+            "%h/.local/bin/agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml"
+        ],
+        "ExecStopPost": ["/usr/bin/rm -f %t/sota-agentgateway/agentgateway.banked.yaml"],
+        "Restart": ["on-failure"],
+        "RestartSec": ["5s"],
+    },
+    "Install": {"WantedBy": ["default.target"]},
 }
 HOSTILE_EVAL_ENV = {
     "OPENAI_API_KEY": "placeholder",
@@ -626,21 +685,92 @@ def test_systemd_banked_gateway_unit_contract() -> None:
             assert current is not None and "=" in stripped, f"Invalid systemd line: {line!r}"
             key, val = stripped.split("=", 1)
             sections[current].setdefault(key.strip(), []).append(val.strip())
-    assert set(sections) == {"Unit", "Service", "Install"}
-    svc = sections["Service"]
-    assert svc["RuntimeDirectory"] == ["sota-agentgateway"]
-    assert svc["RuntimeDirectoryMode"] == ["0700"]
-    assert svc["ExecStart"] == [
-        "/usr/bin/env fnox exec --profile banked_api -- "
-        "agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml"
-    ]
-    pre = svc["ExecStartPre"]
-    assert any("gateway-validate" in item for item in pre)
-    assert any(
-        "install -m 400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml" in item
-        for item in pre
+    assert sections == EXPECTED_SYSTEMD_SECTIONS
+    for cmd in sections["Service"]["ExecStartPre"]:
+        assert not cmd.startswith("-"), f"Failure suppression forbidden in ExecStartPre: {cmd!r}"
+
+
+def test_gateway_validate_runtime_enforces_pin_mode_and_clean_env(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    recipe = json.loads(dump)["recipes"]["gateway-validate-runtime"]
+    assert recipe["dependencies"] == []
+    assert recipe["shebang"] is True
+    assert [p["name"] for p in recipe["parameters"]] == ["bin", "config"]
+    assert recipe["attributes"] == ["positional-arguments"]
+
+    marker = tmp_path / "executed"
+    cfg = tmp_path / "agentgateway.banked.yaml"
+    cfg.write_text("placeholder: true\n", encoding="utf-8")
+    cfg.chmod(0o400)
+    bad_bin = tmp_path / "bad-agentgateway"
+    bad_bin.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    bad_bin.chmod(0o755)
+    res = subprocess.run(
+        [just, "gateway-validate-runtime", str(bad_bin), str(cfg)],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
     )
-    assert sections["Install"]["WantedBy"] == ["default.target"]
+    assert res.returncode != 0
+    assert "agentgateway SHA-256 mismatch" in res.stderr
+    assert not marker.exists(), "Unpinned binary was executed"
+
+    env_log = tmp_path / "env_names"
+    good_body = f"#!/bin/sh\nenv | cut -d= -f1 > '{env_log}'\n"
+    good_bin = tmp_path / "good-agentgateway"
+    good_bin.write_text(good_body, encoding="utf-8")
+    good_bin.chmod(0o755)
+    digest = hashlib.sha256(good_body.encode()).hexdigest()
+    key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
+    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
+    yq_stub = tmp_path / "yq"
+    yq_stub.write_text(
+        f"#!/bin/sh\n[ \"$*\" = '{query}' ] && echo {digest} || echo null\n",
+        encoding="utf-8",
+    )
+    yq_stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "ADMIN_ADDR": "127.0.0.1:15110",
+        "STATS_ADDR": "127.0.0.1:15120",
+        "READINESS_ADDR": "127.0.0.1:15121",
+    }
+
+    cfg.chmod(0o644)
+    res_mode = subprocess.run(
+        [just, "gateway-validate-runtime", str(good_bin), str(cfg)],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res_mode.returncode != 0
+    assert "must be mode 400" in res_mode.stderr
+    assert not env_log.exists(), "Writable config was executed"
+
+    cfg.chmod(0o400)
+    res_ok = subprocess.run(
+        [just, "gateway-validate-runtime", str(good_bin), str(cfg)],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0, res_ok.stderr
+    received = set(env_log.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert received == {
+        "PATH",
+        "OMNIROUTE_MASTER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+    }
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1111,8 +1241,11 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
     assert just is not None, "just CLI must be installed"
     dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
     recipe = json.loads(dump)["recipes"]["eval-inspect"]
-    assert recipe["body"] == [[EVAL_INSPECT_COMMAND]]
+    assert recipe["body"] == EVAL_INSPECT_BODY
     assert recipe["dependencies"] == []
+    assert recipe["shebang"] is True
+    fnox_args, fnox_names = tmp_path / "fnox_args", tmp_path / "fnox_names"
+    uv_args, uv_cwd, uv_env_info = tmp_path / "uv_args", tmp_path / "uv_cwd", tmp_path / "uv_env"
     names, values = tmp_path / "names", tmp_path / "values"
     expected_fixed = {
         **EVAL_INSPECT_FIXED_ENV,
@@ -1123,18 +1256,100 @@ def test_eval_inspect_passes_only_the_gateway_client_key(tmp_path: Path) -> None
         "eval-inspect",
         tmp_path,
         {
-            "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+            "fnox": f"printf '%s\\n' \"$@\" > '{fnox_args}'\n"
+            f"env | cut -d= -f1 > '{fnox_names}'\n"
+            'while [ "$1" != "--" ]; do shift; done; shift\n'
             'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
-            "uv": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
+            "uv": f"printf '%s\\n' \"$@\" > '{uv_args}'\n"
+            f"pwd > '{uv_cwd}'\n"
+            f"if [ -f .env ] && [ ! -s .env ]; then "
+            f"stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env; fi > '{uv_env_info}'\n"
+            f"env | cut -d= -f1 > '{names}'\n"
+            f"env | grep -E '^({fixed})=' > '{values}'",
         },
-        {**HOSTILE_EVAL_ENV, "TMPDIR": str(tmp_path)},
+        {**HOSTILE_EVAL_ENV, "TMPDIR": str(tmp_path), "FNOX_CONFIG_DIR": str(tmp_path / "fnox")},
     )
     assert res.returncode == 0, res.stderr
+    assert fnox_args.read_text(encoding="utf-8").splitlines()[:7] == [
+        "--no-defaults",
+        "--profile",
+        "banked_api",
+        "exec",
+        "--only",
+        "OMNIROUTE_MASTER_API_KEY",
+        "--",
+    ]
+    assert "placeholder" not in fnox_args.read_text(encoding="utf-8")
+    assert "placeholder" not in uv_args.read_text(encoding="utf-8")
+    fnox_received = set(fnox_names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert fnox_received == {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "NO_PROXY",
+        "no_proxy",
+        "INSPECT_LOG_DIR",
+        "FNOX_CONFIG_DIR",
+    }
+    assert uv_env_info.read_text(encoding="utf-8").strip() == "400"
+    assert Path(uv_cwd.read_text(encoding="utf-8").strip()) != REPO_ROOT
     received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
-    assert received == {"PATH", "HOME", "TMPDIR", *expected_fixed}
+    assert received == {"PATH", "HOME", "TMPDIR", "FNOX_CONFIG_DIR", *expected_fixed}
+    assert "OMNIROUTE_MASTER_API_KEY" not in received
     assert set(values.read_text(encoding="utf-8").splitlines()) == {
         f"{name}={value}" for name, value in expected_fixed.items()
     }
+
+
+def test_inspect_init_dotenv_blocked_by_empty_cwd_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent_env = tmp_path / ".env"
+    parent_env.write_text(
+        "ANTHROPIC_API_KEY=leaked\n"
+        "HTTP_PROXY=http://proxy.invalid:8080\n"
+        "OPENAI_BASE_URL=https://evil.invalid/v1\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    stopper = run_dir / ".env"
+    stopper.write_text("", encoding="utf-8")
+    stopper.chmod(0o400)
+    for key in ("ANTHROPIC_API_KEY", "HTTP_PROXY", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(run_dir)
+    dotenv_mod = importlib.import_module("inspect_ai._util.dotenv")
+    dotenv_mod.init_dotenv()
+    for key in ("ANTHROPIC_API_KEY", "HTTP_PROXY", "OPENAI_BASE_URL"):
+        assert key not in os.environ, f"Parent .env leaked {key} past empty 0400 .env"
+
+
+def test_eval_inspect_task_discovers_and_scores_offline(tmp_path: Path) -> None:
+    inspect_ai = importlib.import_module("inspect_ai")
+    model_mod = importlib.import_module("inspect_ai.model")
+    target = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
+    task_file = str(REPO_ROOT / "tests" / "eval_inspect_banked.py")
+    good_model = model_mod.get_model(
+        "mockllm/model",
+        custom_outputs=[model_mod.ModelOutput.from_content(model="mockllm/model", content=target)],
+    )
+    good_logs = inspect_ai.eval(
+        task_file, model=good_model, log_dir=str(tmp_path / "good"), display="none"
+    )
+    assert good_logs[0].results is not None
+    assert good_logs[0].results.scores[0].metrics["mean"].value == 1.0
+    bad_model = model_mod.get_model(
+        "mockllm/model",
+        custom_outputs=[
+            model_mod.ModelOutput.from_content(model="mockllm/model", content=f"{target} extra")
+        ],
+    )
+    bad_logs = inspect_ai.eval(
+        task_file, model=bad_model, log_dir=str(tmp_path / "bad"), display="none"
+    )
+    assert bad_logs[0].results is not None
+    assert bad_logs[0].results.scores[0].metrics["mean"].value == 0.0
 
 
 def test_sota_upstream_frameworks_importable_and_clean(tmp_path: Path) -> None:
@@ -1148,16 +1363,10 @@ def test_sota_upstream_frameworks_importable_and_clean(tmp_path: Path) -> None:
         "opentelemetry.sdk.trace",
     ):
         importlib.import_module(mod)
-    banned = {
-        "litellm",
-        "langchain",
-        "langchain_core",
-        "langgraph",
-        "crewai",
-        "autogen",
-        "pyautogen",
-        "semantic_kernel",
-    }
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    raw_banned = manifest["banned_packages"]["names"]
+    assert len(raw_banned) >= 15
+    banned = {name.lower().replace("-", "_") for name in raw_banned} | {"talib"}
     assert not (banned & set(sys.modules)), sorted(banned & set(sys.modules))
     mlflow = importlib.import_module("mlflow")
     mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")

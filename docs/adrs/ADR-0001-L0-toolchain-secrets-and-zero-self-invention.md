@@ -35,7 +35,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Consequences
 
-- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --group dev`).
+- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`).
 - GitHub Pro on personal account `seathatflowsinourveins` (public repos) provides unlimited free CI minutes and full rulesets at `$0.00/mo`.
 
 ## Primary-Source Evidence

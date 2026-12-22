@@ -6,7 +6,7 @@ Pure-upstream December 2026 SOTA agentic harness foundation (`L0`–`L10`), with
 
 ```bash
 mise install
-uv sync --locked --group dev
+uv sync --locked --all-groups
 just check
 ```
 
