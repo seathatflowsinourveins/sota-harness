@@ -1097,16 +1097,36 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     assert endpoint.port not in FORBIDDEN_PORTS
 
     # Without --config the node falls back to `auto`, which downloads all-MiniLM-L6-v2.
-    install = re.compile(
-        rf"xerj service install [^`\n]*--config <repo-checkout>/{re.escape(rel)}(?=[ `\n])"
+    expected_install = (
+        "xerj service install --name sota-harness --insecure --bind 127.0.0.1 "
+        f"--port 9210 --config <repo-checkout>/{rel} "
+        "--data-dir ~/.local/share/xerj/sota-harness-data"
     )
+    install_re = re.compile(rf"(?:^|[`\s]){re.escape(expected_install)}(?:$|[`\s])", re.MULTILINE)
+    prefix_re = re.compile(r"--prefix sota-harness(?![A-Za-z0-9_-])")
     for doc in ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md"):
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
-        assert install.search(text), f"XERJ install command without --config in {doc}"
-        assert "--prefix sota-harness" in text, f"Missing --prefix sota-harness in {doc}"
+        assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
+        assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
+        assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
+        assert "xerj service uninstall --name sota-harness" in text, (
+            f"Migration uninstall step missing in {doc}"
+        )
+        assert "embedding backend: external proxy" in text, (
+            f"Active backend verification missing in {doc}"
+        )
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
+    required_parts = (
+        "127.0.0.1",
+        "sole exception",
+        "Mac Orca",
+        "Tailscale CGNAT",
+        "100.64.0.0/10:6768",
+        "--bind",
+        "ADR-0003",
+    )
     for rel in (
         "README.md",
         "HANDOFF_BOOTSTRAP.md",
@@ -1115,10 +1135,9 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         ".claude/agents/sota-architect.md",
     ):
         lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        assert any(
-            all(part in line for part in ("127.0.0.1", "ADR-0003", "100.64.0.0/10:6768"))
-            for line in lines
-        ), f"Missing the ADR-0003 bind exception beside the loopback rule in {rel}"
+        assert any(all(part in line for part in required_parts) for line in lines), (
+            f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
+        )
 
 
 def test_task_matched_effort_routing() -> None:
