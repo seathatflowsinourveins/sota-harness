@@ -1071,8 +1071,11 @@ def test_project_claude_settings_and_agents() -> None:
 def test_project_claude_skills_contract() -> None:
     # Claude Code also loads skills from nested folders, so none may hide in one.
     # _git_tracked_entries fails on a symlink, even one that exists only in the index.
+    # Case is folded because macOS opens .claude/Skills/ and .claude/ſkills/ as .claude/skills/.
     modes = {
-        rel: mode for mode, _, rel in _git_tracked_entries() if "/.claude/skills/" in f"/{rel}"
+        rel: mode
+        for mode, _, rel in _git_tracked_entries()
+        if "/.claude/skills/" in f"/{rel.casefold()}"
     }
     assert modes == dict.fromkeys(EXPECTED_CLAUDE_SKILL_PATHS, "100644"), (
         f"Unexpected tracked Claude skills or modes: {modes}"
@@ -1087,11 +1090,21 @@ def test_project_claude_skills_contract() -> None:
         assert meta["name"] == Path(rel).parent.name
         assert isinstance(meta["description"], str) and meta["description"].strip()
         for ref in ("just gateway-validate", "just check", "REVIEW.md"):
-            assert ref in match.group(2), f"Missing {ref} reference in {rel}"
-        ports = FORBIDDEN_PORTS & {int(number) for number in re.findall(r"\d+", text)}
-        assert not ports, f"Forbidden port in {rel}: {sorted(ports)}"
-        legacy = [hit.group(0) for hit in LEGACY_PROSE_RE.finditer(text)]
-        assert legacy == [], f"Legacy references in {rel}: {legacy}"
+            exact_ref = rf"(?<![A-Za-z0-9_.-]){re.escape(ref)}(?![A-Za-z0-9_.-])"
+            assert re.search(exact_ref, match.group(2)), f"Missing {ref} reference in {rel}"
+        # YAML escapes such as "\x34001" hide a value from the raw text, so scan decoded fields too.
+        for scanned in (text, meta["name"], meta["description"]):
+            # Skip digits inside a longer token (a hex digest) or after "#" (a PR number),
+            # while still matching attached port forms such as -p4001, port4001, and PORT_4001.
+            port_re = (
+                r"(?:(?<![A-Za-z0-9_#])|(?i:(?<![A-Za-z0-9_])(?:-p|port[_-]?)))"
+                r"(\d+)(?![A-Za-z0-9_])"
+            )
+            numbers = re.findall(port_re, scanned)
+            ports = FORBIDDEN_PORTS & {int(number) for number in numbers}
+            assert not ports, f"Forbidden port in {rel}: {sorted(ports)}"
+            legacy = [hit.group(0) for hit in LEGACY_PROSE_RE.finditer(scanned)]
+            assert legacy == [], f"Legacy references in {rel}: {legacy}"
 
 
 def test_project_mcp_json_strict_stdio_allowlist() -> None:
