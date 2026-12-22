@@ -6,7 +6,7 @@ This repository (`seathatflowsinourveins/sota-harness`) is the sole declarative 
 
 1. **Zero Self-Invention:** Use verified OSI upstream tools and native declarative configs (`mise.toml`, `pyproject.toml`, `justfile`, `.pre-commit-config.yaml`, OPA Rego, `ast-grep`, GitHub Actions, native CLI tools). Never add custom `.py` frameworks, wrappers, or validator scripts under `scripts/` or `src/`. Only two bounded personal-workspace license exceptions apply: `just` (`CC0-1.0`, ADR-0001) and the `xerj` prebuilt binary (ADR-0006), recorded as `license_exceptions` in `UPSTREAM_MANIFEST.toml`.
 2. **Frontier Triad Only:** Route active work exclusively to:
-   - Anthropic: `claude-opus-5-6` (primary autonomous coding & architecture), `claude-sonnet-5-6` (fast companion) via `Claude Code 2.1.354`.
+   - Anthropic: `claude-opus-5-6` (primary autonomous coding & architecture), `claude-sonnet-5-6` (fast companion) via `Claude Code 2.1.355`.
    - OpenAI: `gpt-6.3-astra` (`model_reasoning_effort="high"` by default, `service_tier="default"`, `fast_mode=false`) via `Codex 0.179.0`.
    - Google: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` via `AGY 1.6.1`.
    - Local embeddings only: `embeddinggemma-2:740m` (`Apache-2.0`) on `http://127.0.0.1:11434`.
