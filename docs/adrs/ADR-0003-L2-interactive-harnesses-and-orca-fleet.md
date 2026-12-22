@@ -1,18 +1,19 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L2
 ---
 
-# ADR-0003: Interactive Harnesses and Consolidated Orca Fleet
+# ADR-0003: Interactive Harnesses and Stateless Agentic Loops
 
 ## Context and Problem Statement
 
-Interactive agent CLIs auto-update independently of lockfile cooldowns, and fragmented bot rosters create routing confusion and stale profile drift.
+Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-lived, stateful multi-bot rosters add a second problem: each bot's chat history becomes an unversioned source of truth that drifts from the repository, creates routing confusion, and cannot be reviewed or reproduced.
 
 ## Considered Options
 
-- **Upstream-stable per-machine interactive harnesses (`orca`, `claude`, `codex`, `agy`) + `13`-bot consolidated fleet + clean `Read`/`Edit` denies** — Chosen to stop profile drift and modal friction while keeping live auto-updates decoupled from lockfile cooldowns.
+- **Upstream-stable per-machine interactive harnesses (`orca`, `claude`, `codex`, `agy`) + stateless task-bound loops in ephemeral worktrees + clean `Read`/`Edit` denies** — Chosen to keep all persistent state in git, GitHub, and ADRs, give every task a cold start, and keep live auto-updates decoupled from lockfile cooldowns.
+- **Long-lived stateful `13`-bot consolidated fleet (the previous decision in this ADR)** — Superseded because standing bots accumulate private chat state, stale profiles, and routing overhead, and a reviewer that shares that history is not blind. `13` survives only as a temporary transition cap while the `seathatflowsinourveins/noesis#622` freeze is active.
 - **Lockfile-freezing interactive CLIs on a 7-day lag** — Rejected because desktop/CLI harnesses update independently and create false-red drift.
 - **Nested Seatbelt sandbox wrappers over SSH workflows** — Rejected because they broke legitimate remote SSH and GitHub CLI operations.
 
@@ -27,11 +28,20 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns, and frag
   - `.claude/settings.json` pinning `claude-opus-5-6` / `claude-sonnet-5-6`, `effortLevel: "xhigh"`, `fastMode: false`, exact `env` routing keys, zero `sandbox` key, and the `Read`/`Edit` secret-deny baseline matching `configs/claude/settings.template.json` (zero `Write()` rules across `permissions`). Note that project-level `availableModels` requires managed settings for hard runtime enforcement.
   - `.claude/agents/sota-architect.md`, `.claude/agents/adversarial-verifier.md`, and `.claude/agents/upstream-researcher.md` pinned to `model: claude-opus-5-6` and grounded in `AGENTS.md`, `REVIEW.md`, and `UPSTREAM_MANIFEST.toml`.
   - `.mcp.json` strictly wiring `codebase-memory-mcp` and `xerj` over local `stdio` (`<= 3` eager server cap, zero broker/CDP servers).
-- Cap the cross-host fleet at strictly `13` active Orca bots (`configs/fleet/ORCA_FLEET_MANIFEST.toml`), with `MASTER` (WSL, `claude-opus-5-6` `xhigh`) as single human-facing lead, `MAC MASter` as Mac orchestrator, and `ASTRA-SOTA-ORCHESTRATOR` as Codex orchestrator.
-- Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (covering `.env*`, `age.txt`, `live-age.txt`, and `~/.ssh/id_*`, with zero deprecated `Write()` rules) in the committed repository settings and templates. Installed Mac/WSL profile parity is verified separately, and file-permission rules do not replace shell/OS isolation against indirect shell operations.
+- Adopt the **4-plane stateless task-bound agentic loop architecture** (December 2026), declared in `configs/fleet/ORCA_FLEET_MANIFEST.toml` (`topology = "stateless_ephemeral_workers"`):
+  1. **Externalized control plane:** The repository, GitHub, and ADRs are the sole persistent state: `AGENTS.md`, `REVIEW.md`, `UPSTREAM_MANIFEST.toml`, and the bounded `ADR-0001`..`ADR-0010`. Bot chats and session memory are never authoritative.
+  2. **Deterministic sensor plane (zero LLM):** `just check`, GitHub Actions CI, and OPA decide pass or fail. Scheduling and durable triggers belong to deterministic runners (DBOS per ADR-0004, or Dagster and systemd where a lane already operates them), never to a standing chat agent. This ADR adds no new runtime dependency.
+  3. **Ephemeral worker and review plane:** Each task runs in its own isolated worktree (`ephemeral_worktree_lifecycle = "destroy_on_merge_or_close"`), followed by a cold-start opposite-family blind review per ADR-0008 and `REVIEW.md`: `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `cold_start_required = true`, `max_fix_rounds = 2`, and `pass_threshold = "P0=0 AND P1=0"`.
+  4. **Lane isolation and minimal front door:** `seathatflowsinourveins/sota-harness` owns `L0`–`L10`, `seathatflowsinourveins/noesis` owns `L11`, and `noesis-atelier` is air-gapped. The target topology is `1` thin stateless ecosystem front-door dispatcher (`MASTER`, WSL, `claude-opus-5-6` `xhigh`) plus `1` air-gapped personal studio bot (`ATELIER-MASTER`).
+- Bound the transition: `transition_freeze_active_bot_cap = 13` is a ceiling, not a target, and applies strictly while the `seathatflowsinourveins/noesis#622` freeze is active (ADR-0010). Consolidation to the target topology starts only after the explicit freeze-lift comment on `seathatflowsinourveins/noesis#622`, not by the clock alone.
+- Use subagents for task-bound delegation inside a session. Claude Code agent teams are experimental and disabled by default upstream, and the committed settings do not enable them; `openai/symphony` stays an architectural reference only (ADR-0004).
+- Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (covering `.env*`, `age.txt`, `live-age.txt`, and `~/.ssh/id_*`, with zero deprecated `Write()` rules) in the committed repository settings and templates, and keep `mac_broker_ports = 0`. Installed Mac/WSL profile parity is verified separately, and file-permission rules do not replace shell/OS isolation against indirect shell operations.
 
 ## Consequences
 
+- Any worker can be destroyed and replaced without losing state, and every decision is reviewable in git. The cost is that each task re-reads its context from the repository, so anything not committed or recorded on GitHub is lost when its worktree is destroyed.
+- Long-lived multi-bot rosters no longer define the architecture. Up to `13` existing bots may stay active until the freeze-lift comment on `seathatflowsinourveins/noesis#622`, so live `L11` protection is not disturbed by fleet consolidation. After that comment, a follow-up PR retires the transition cap and its contract assertions.
+- The contract tests and CI verify the declared topology and its parity with `UPSTREAM_MANIFEST.toml`. They do not observe which bots or worktrees are actually running on Mac or WSL.
 - Minimal startup modal friction (Claude Code may still prompt once for first-use project `.mcp.json` approval per native client rules), zero stale bot references, and a version-controlled secret-deny baseline ready to propagate to Mac and WSL Claude profiles.
 
 ## Primary-Source Evidence
@@ -45,6 +55,10 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [openai/codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0) | Apache-2.0 | `0.179.0` | Released 2026-12-17. |
 | [google-antigravity/antigravity-cli](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.1) | None declared on GitHub | `1.6.1` | Released 2026-12-18. First-party vendor CLI. |
 | [Claude Code permissions](https://code.claude.com/docs/en/permissions) | Vendor docs | — | States that file rules do not cover a subprocess that opens files itself. The vendor's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off by default, is not enabled here, and is described there as not being a security boundary. The subprocess gap stays open at repository level. |
+| [Claude Code subagents](https://code.claude.com/docs/en/sub-agents) | Vendor docs | — | Isolated context and task-bound subagent execution. |
+| [Claude Code agent teams](https://code.claude.com/docs/en/agent-teams) | Vendor docs | — | Coordinator-dispatched multi-agent team patterns. |
+| [OpenAI Harness Engineering](https://openai.com/index/harness-engineering/) | Vendor engineering report | — | Repository-as-system-of-record, deterministic checks, and ephemeral agent loop practices. |
+| [openai/symphony](https://github.com/openai/symphony) | Apache-2.0 | — | Architectural reference only (pushed 2026-09-15); not adopted as a runtime dependency per ADR-0004. |
 
 - Versions are the Mac observations in `[layers.L2].observed_mac`, not lockfile pins.
 - `Claude Code` and `Antigravity` are not OSI-licensed. They are used as first-party vendor harnesses for their own model families.

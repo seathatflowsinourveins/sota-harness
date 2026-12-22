@@ -112,6 +112,21 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
 }
+EXPECTED_FLEET_BOT_COUNTS = {
+    "target_ecosystem_front_door_bots": 1,
+    "air_gapped_personal_bots": 1,
+    "transition_freeze_active_bot_cap": 13,
+}
+REQUIRED_SOUL_BASE_REFS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "UPSTREAM_MANIFEST.toml",
+    "ORCA_FLEET_MANIFEST.toml",
+    "just check",
+    "MAC_BROKER_PORTS=0",
+    "author_family != reviewer_family",
+    "destroy_on_merge_or_close",
+)
 LEGACY_NEGATIVE_FIXTURE_FILES = {
     "policy/sota_harness.rego",
     "policy/sota_harness_test.rego",
@@ -454,14 +469,59 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     fleet = tomllib.loads(
         (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
     )
-    assert fleet["active_bot_cap"] == 13
-    assert fleet["mac_broker_ports"] == 0
-    assert fleet["lead"]["runtime"] in RUNTIME_MODELS
-    assert fleet["lead"]["model"] in RUNTIME_MODELS[fleet["lead"]["runtime"]]
-    assert fleet["local_embeddings"]["model"] in EMBEDDING_MODELS
+    l2 = manifest["layers"]["L2"]
+    l10_l11 = manifest["layers"]["L10_L11"]
+    assert fleet["schema_version"] == "2.0.0"
+    assert "active_bot_cap" not in fleet
+    assert "fleet_active_bots" not in l2
+    assert fleet["topology"] == "stateless_ephemeral_workers"
+    assert l2["fleet_topology"] == fleet["topology"]
+    # bool is an int subclass and True == 1, so counts are checked by exact type as well as value.
+    for key, expected in EXPECTED_FLEET_BOT_COUNTS.items():
+        assert type(fleet[key]) is int and fleet[key] == expected, f"Fleet drift: {key}"
+        assert type(l2[key]) is int and l2[key] == fleet[key], f"[layers.L2] drift: {key}"
+    assert fleet["ephemeral_worktree_lifecycle"] == "destroy_on_merge_or_close"
+    assert fleet["cold_start_opposite_family_review"] is True
+    assert fleet["deterministic_sensor_gate"] == "just check"
+    assert type(fleet["mac_broker_ports"]) is int and fleet["mac_broker_ports"] == 0
+
+    lanes = fleet["lanes"]
+    assert set(lanes.keys()) == {"harness_l0_l10", "trading_l11", "air_gapped_personal"}
+    assert lanes["harness_l0_l10"] == f"{manifest['owner']}/sota-harness"
+    assert lanes["trading_l11"] == l10_l11["trading_repo"]
+    assert lanes["air_gapped_personal"] == "noesis-atelier"
+
+    lead = fleet["lead"]
+    assert lead["role"] == "thin_stateless_front_door_dispatcher"
+    assert lead["runtime"] in RUNTIME_MODELS
+    assert lead["model"] in RUNTIME_MODELS[lead["runtime"]]
+
+    review = fleet["review_plane"]
+    assert review["author_reviewer_rule"] == "author_family != reviewer_family"
+    assert review["same_family_waiver_permitted"] is False
+    assert review["cold_start_required"] is True
+    assert type(review["max_fix_rounds"]) is int and review["max_fix_rounds"] == 2
+    assert review["pass_threshold"] == "P0=0 AND P1=0"  # noqa: S105
+
     for pool_name in ("mac", "wsl"):
-        for model in fleet["pools"][pool_name]["primary_models"]:
+        pool = fleet["pools"][pool_name]
+        assert pool["worker_mode"] == "ephemeral_worktree"
+        assert isinstance(pool["primary_models"], list) and pool["primary_models"]
+        for model in pool["primary_models"]:
             assert model in CHAT_FRONTIER_MODELS
+    wsl = fleet["pools"]["wsl"]
+    assert wsl["trading_repo_isolation"] == l10_l11["trading_repo"]
+    assert wsl["freeze_until_utc"] == l10_l11["freeze_until_utc"]
+    assert wsl["freeze_lift_signal"] == l10_l11["freeze_lift_signal"]
+
+    embeddings = fleet["local_embeddings"]
+    assert embeddings["model"] in EMBEDDING_MODELS
+    assert embeddings["local_chat_models"] is False
+    assert embeddings["endpoint"] == "http://127.0.0.1:11434"
+
+    soul = (REPO_ROOT / "configs" / "fleet" / "SOUL_BASE.md").read_text(encoding="utf-8")
+    for ref in REQUIRED_SOUL_BASE_REFS:
+        assert ref in soul, f"Missing {ref!r} in configs/fleet/SOUL_BASE.md"
 
     gw = _loads_yaml_strict(
         (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8"),
