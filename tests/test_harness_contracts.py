@@ -158,7 +158,7 @@ EXPECTED_EFFORT_TASKS = {
 EXPECTED_BASE_GATEWAY = {
     "config": {
         "enableIpv6": False,
-        "adminAddr": "127.0.0.1:15010",
+        "adminAddr": "off",
         "statsAddr": "127.0.0.1:15020",
         "readinessAddr": "127.0.0.1:15021",
     },
@@ -537,7 +537,9 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     assert set(gw["config"]) == set(expected), rel
     assert gw["config"]["enableIpv6"] is False, rel
     assert gw["gateways"], f"gateways must be non-empty in {rel}"
-    addresses = [gw["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
+    # Only the admin port may be off, and it must be. The others need a host and a port.
+    assert gw["config"]["adminAddr"] == "off", rel
+    addresses = [gw["config"][key] for key in ("statsAddr", "readinessAddr")]
     addresses += [b["host"] for route in gw["routes"] for b in route.get("backends", [])]
     pairs = [_split_host_port(address) for address in addresses]
     pairs += [(g["bindAddress"], int(g["port"])) for g in gw["gateways"].values()]
@@ -661,8 +663,8 @@ def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
 
 
 def test_split_host_port_supports_ipv4_and_ipv6() -> None:
-    assert _split_host_port("127.0.0.1:15010") == ("127.0.0.1", 15010)
-    assert _split_host_port("[::1]:15010") == ("::1", 15010)
+    assert _split_host_port("127.0.0.1:15020") == ("127.0.0.1", 15020)
+    assert _split_host_port("[::1]:15020") == ("::1", 15020)
 
 
 def test_zero_non_test_scripts() -> None:
@@ -1085,8 +1087,9 @@ def test_banked_gateway_and_eval_contract() -> None:
     _check_banked_gateway(banked_text)
     banked = _load_yaml_mapping(BANKED_GATEWAY)
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    admin = [banked["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
-    assert manifest["layers"]["L5"]["gateway_admin_addrs"] == admin
+    assert manifest["layers"]["L5"]["gateway_admin_addr"] == banked["config"]["adminAddr"] == "off"
+    addresses = [banked["config"][key] for key in ("statsAddr", "readinessAddr")]
+    assert manifest["layers"]["L5"]["gateway_stats_readiness_addrs"] == addresses
     assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
     digest = hashlib.sha256((REPO_ROOT / BANKED_GATEWAY).read_bytes()).hexdigest()
     assert manifest["layers"]["L5"]["gateway_banked_config_sha256"] == digest
@@ -1592,6 +1595,9 @@ ALTERED_BANKED_CONFIGS = {
     "count in memory": ('"sqlite://$STATE_DIRECTORY/budgets.db"', '"sqlite::memory:"'),
     "request logging on": ("enabled: false", "enabled: true"),
     "key sent to embeddings": ("          - authorization\n", ""),
+    "admin port on": ('adminAddr: "off"', 'adminAddr: "127.0.0.1:15010"'),
+    "stats port off": ('statsAddr: "127.0.0.1:15020"', 'statsAddr: "off"'),
+    "readiness port off": ('readinessAddr: "127.0.0.1:15021"', 'readinessAddr: "off"'),
     "base file only": ("\nllm:\n", "\nother:\n"),
 }
 

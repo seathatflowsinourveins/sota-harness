@@ -1,11 +1,12 @@
 # Loopback-only agentgateway v1.8.1 config for banked API keys (0% consumer OAuth permitted).
 # Never start it from this path: `agentgateway -f` writes config.session.key into the file.
 # Run `just gateway-validate`, then start it through configs/systemd/sota-agentgateway.service (ADR-0005).
-# Its copy is read-only: the admin port has no login and can rewrite a writable config, including the
-# keys and budgets below. LLM callers must send `Authorization: Bearer <client key of that provider>`.
+# Its copy is read-only, so the gateway can't change the pinned file. LLM callers must send
+# `Authorization: Bearer <client key of that provider>`.
 config:
   enableIpv6: false
-  adminAddr: "127.0.0.1:15010"
+  # Off, because an open admin port has no login and shows the headers of passing requests, keys included.
+  adminAddr: "off"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
   # Holds the used tokens of each budget. The gateway starts a missing, empty, or foreign file at zero, so
@@ -40,7 +41,8 @@ routes:
     matches:
       - path:
           pathPrefix: /v1/embeddings
-    # Embeddings need no key, so a key that a caller sends anyway must not reach Ollama.
+    # Embeddings need no key. A key sent anyway in one of these three headers doesn't reach Ollama. Never
+    # put a key into a URL: the gateway passes it on and logs the path with its query.
     policies:
       requestHeaderModifier:
         remove:
