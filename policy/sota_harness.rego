@@ -39,7 +39,7 @@ default allow := false
 normalize_pkg(name) := regex.replace(regex.replace(lower(trim_space(name)), `[\s\[(<>=!~;@].*$`, ""), `[-_.]+`, "-")
 
 allow if {
-	is_array(input.non_test_py_files)
+	is_array(input.non_test_script_files)
 	is_array(input.dependencies)
 	count(input.dependencies) > 0
 	is_array(input.bind_hosts)
@@ -54,8 +54,8 @@ allow if {
 }
 
 deny contains msg if {
-	not is_array(object.get(input, "non_test_py_files", null))
-	msg := "missing required array field: non_test_py_files"
+	not is_array(object.get(input, "non_test_script_files", null))
+	msg := "missing required array field: non_test_script_files"
 }
 
 deny contains msg if {
@@ -108,15 +108,15 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	some x in input.non_test_py_files
+	some x in input.non_test_script_files
 	not is_string(x)
-	msg := sprintf("non_test_py_files entries must be strings, got %v", [x])
+	msg := sprintf("non_test_script_files entries must be strings, got %v", [x])
 }
 
 deny contains msg if {
-	some path in input.non_test_py_files
+	some path in input.non_test_script_files
 	is_string(path)
-	msg := sprintf("zero self-invention violation: non-test Python file %s is forbidden", [path])
+	msg := sprintf("zero self-invention violation: non-test script file %s is forbidden outside tests/", [path])
 }
 
 deny contains msg if {

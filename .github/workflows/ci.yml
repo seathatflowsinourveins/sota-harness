@@ -44,14 +44,16 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Sync locked dev environment
-        run: uv sync --locked --group dev --no-progress
+      - name: Sync locked environment (all dependency groups)
+        run: |
+          uv lock --check
+          uv sync --locked --all-groups --no-progress
 
       - name: Set up pinned upstream CLIs via mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: "2026.12.8"
-          install_args: "just ast-grep actionlint osv-scanner syft gitleaks yq fnox"
+          install_args: "just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -79,6 +81,9 @@ jobs:
           actionlint -version
           actionlint
 
+      - name: Validate prek hook configuration
+        run: prek validate-config .pre-commit-config.yaml
+
       - name: Strict Zensical docs build
         run: |
           uv run --no-sync zensical build --clean --strict
@@ -92,7 +97,49 @@ jobs:
         run: |
           set -euo pipefail
           opa test --fail-on-empty policy -v
-          NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
+          # Reads the git index, not the working tree, so a symlink cannot hide a script. NUL-safe and fail-closed.
+          INDEX_LIST_FILE="$(mktemp)"
+          git ls-files -s -z > "$INDEX_LIST_FILE"
+          NON_TEST_SCRIPTS='[]'
+          while IFS= LC_ALL=C read -r -d '' entry; do
+            meta="${entry%%$'\t'*}"
+            rel="${entry#*$'\t'}"
+            if [[ "$entry" != *$'\t'* || -z "$rel" || ! "$meta" =~ ^[0-7]{6}\ ([0-9a-f]{40}|[0-9a-f]{64})\ [0-3]$ ]]; then
+              printf 'Malformed git index entry: %q\n' "$entry" >&2
+              exit 1
+            fi
+            read -r mode oid stage <<<"$meta"
+            if [[ "$mode" == "120000" ]]; then
+              printf 'Tracked symlink forbidden: %q\n' "$rel" >&2
+              exit 1
+            fi
+            if [[ "$stage" != "0" ]]; then
+              printf 'Unmerged git index entry: %q\n' "$rel" >&2
+              exit 1
+            fi
+            if [[ "$rel" == tests/* ]]; then continue; fi
+            is_script=false
+            lower="$(printf '%s' "$rel" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+            if [[ "$mode" == "100755" || "$lower" =~ \.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$ ]]; then
+              is_script=true
+            else
+              # awk reads the whole blob, so git never gets SIGPIPE. Exit 0 means a shebang and 1 means none.
+              if git cat-file blob "$oid" | LC_ALL=C awk 'NR==1 && substr($0, 1, 2) == "#!" { found=1 } END { exit(found ? 0 : 1) }'; then
+                codes=("${PIPESTATUS[@]}")
+              else
+                codes=("${PIPESTATUS[@]}")
+              fi
+              if (( codes[0] != 0 || codes[1] > 1 )); then
+                printf 'Shebang check failed: %q\n' "$rel" >&2
+                exit 1
+              fi
+              if (( codes[1] == 0 )); then is_script=true; fi
+            fi
+            if [[ "$is_script" == true ]]; then
+              NON_TEST_SCRIPTS="$(jq -c --arg f "$rel" '. + [$f]' <<<"$NON_TEST_SCRIPTS")"
+            fi
+          done < "$INDEX_LIST_FILE"
+          rm -f "$INDEX_LIST_FILE"
           DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
           if grep -nE '^[[:space:]]*<<:' configs/gateway/*.yaml configs/evals/*.yaml .claude/agents/*.md; then
@@ -353,13 +400,13 @@ jobs:
             --argjson g "$BANKED_MODELS" \
             '($a + $b + $c + $d + $e + $f + $g) | unique')"
           jq -n \
-            --argjson non_test_py_files "$NON_TEST_PY" \
+            --argjson non_test_script_files "$NON_TEST_SCRIPTS" \
             --argjson dependencies "$DEPS" \
             --argjson bind_hosts "$HOSTS" \
             --argjson bound_ports "$PORTS" \
             --argjson adr_count "$ADR_COUNT" \
             --argjson active_models "$MODELS" \
-            '{non_test_py_files: $non_test_py_files, dependencies: $dependencies, bind_hosts: $bind_hosts, bound_ports: $bound_ports, adr_count: $adr_count, active_models: $active_models}' \
+            '{non_test_script_files: $non_test_script_files, dependencies: $dependencies, bind_hosts: $bind_hosts, bound_ports: $bound_ports, adr_count: $adr_count, active_models: $active_models}' \
             > /tmp/opa-input.json
           ALLOW="$(opa eval --format raw -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.allow')"
           if [ "$ALLOW" != "true" ]; then
@@ -438,8 +485,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
-      - name: Sync locked dev environment (darwin/arm64)
-        run: uv sync --locked --group dev --no-progress
+      - name: Sync locked environment (all dependency groups, darwin/arm64)
+        run: |
+          uv lock --check
+          uv sync --locked --all-groups --no-progress
 
       - name: Set up pinned OPA, just, yq, and fnox via mise (macos-arm64)
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1

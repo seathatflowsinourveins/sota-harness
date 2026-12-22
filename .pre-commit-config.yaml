@@ -43,3 +43,9 @@ repos:
         entry: gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
         language: system
         pass_filenames: false
+      - id: ban-non-test-scripts
+        name: ban non-test scripts outside tests/
+        entry: "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
+        language: fail
+        files: (?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$
+        exclude: ^tests/

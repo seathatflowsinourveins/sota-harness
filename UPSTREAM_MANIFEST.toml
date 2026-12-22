@@ -97,7 +97,7 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.297", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.174.1" }
+pins = { inspect_ai = "0.3.297", openai = "3.69.1", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.174.1" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]

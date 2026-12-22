@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -34,6 +37,18 @@ CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
+BANNED_SCRIPT_EXTENSIONS = {
+    ".py",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+}
 EXPECTED_CLAUDE_AGENT_PATHS = {
     ".claude/agents/sota-architect.md",
     ".claude/agents/adversarial-verifier.md",
@@ -343,18 +358,53 @@ IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
 
-def _git_tracked_files() -> list[str]:
+def _git_tracked_entries() -> list[tuple[str, str, str]]:
+    """Return (mode, oid, path) for each index entry. Symlinks and unmerged entries fail."""
     out = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT).decode("utf-8")
-    paths: list[str] = []
+    entries: list[tuple[str, str, str]] = []
     for entry in out.split("\0"):
         if not entry:
             continue
         meta, rel = entry.split("\t", 1)
-        mode = meta.split(" ", 1)[0]
+        mode, oid, stage = meta.split(" ")
         if mode == "120000":
             pytest.fail(f"Tracked symlink forbidden: {rel}", pytrace=False)
-        paths.append(rel)
-    return paths
+        if stage != "0":
+            pytest.fail(f"Unmerged git index entry: {rel}", pytrace=False)
+        entries.append((mode, oid, rel))
+    return entries
+
+
+def _git_tracked_files() -> list[str]:
+    return [rel for _, _, rel in _git_tracked_entries()]
+
+
+def _has_shebang(oid: str, path: Path) -> bool:
+    """Check the git blob and, when it exists, the working-tree file."""
+    if subprocess.check_output(["git", "cat-file", "blob", oid], cwd=REPO_ROOT)[:2] == b"#!":
+        return True
+    if not path.is_file():
+        return False
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        return handle.read(2) == b"#!"
+
+
+def _non_test_script_files() -> list[str]:
+    scripts: list[str] = []
+    for mode, oid, rel in _git_tracked_entries():
+        if rel.startswith("tests/"):
+            continue
+        path = REPO_ROOT / rel
+        assert not path.is_symlink() and path.resolve() == path, (
+            f"Tracked file replaced by a symlink: {rel}"
+        )
+        if (
+            mode == "100755"
+            or rel.lower().endswith(tuple(BANNED_SCRIPT_EXTENSIONS))
+            or _has_shebang(oid, path)
+        ):
+            scripts.append(rel)
+    return scripts
 
 
 def _split_host_port(addr: str) -> tuple[str, int]:
@@ -568,9 +618,40 @@ def test_split_host_port_supports_ipv4_and_ipv6() -> None:
     assert _split_host_port("[::1]:15010") == ("::1", 15010)
 
 
-def test_zero_non_test_python_files() -> None:
-    non_test = [p for p in _git_tracked_files() if p.endswith(".py") and not p.startswith("tests/")]
-    assert non_test == [], f"Unexpected non-test Python files: {non_test}"
+def test_zero_non_test_scripts() -> None:
+    scripts = _non_test_script_files()
+    assert scripts == [], f"Unexpected non-test script files: {scripts}"
+
+
+def test_script_detector_flags_every_banned_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path.resolve()
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo)
+    (repo / "tests").mkdir()
+    scripts = {"blob-shebang": "#!/bin/sh\n", "executable": "x\n", "UPPER.PY": "x\n"}
+    clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
+    for rel, text in (scripts | clean).items():
+        (repo / rel).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "update-index", "--chmod=+x", "executable"], cwd=repo, check=True)
+    assert sorted(_non_test_script_files()) == sorted(scripts)
+    (repo / "blob-shebang").write_text("x\n", encoding="utf-8")
+    (repo / "worktree-shebang").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert sorted(_non_test_script_files()) == sorted([*scripts, "worktree-shebang"])
+
+
+def test_governance_docs_enforce_evidence_and_script_ban() -> None:
+    extensions = ".py, .sh, .bash, .zsh, .js, .mjs, .cjs, .ts, .rb, .pl"
+    assert set(extensions.split(", ")) == BANNED_SCRIPT_EXTENSIONS
+    script_ban = (extensions, "#!", "100755", "wrappers", "outside tests/")
+    evidence = ("primary source", "createdAt/published_at", "SPDX license", "falsification table")
+    for rel in ("AGENTS.md", "REVIEW.md", "HANDOFF_BOOTSTRAP.md", "configs/fleet/SOUL_BASE.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        text = text.replace("`", "").replace("rimary-source", "rimary source").lower()
+        for phrase in (*script_ban, *evidence):
+            assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1185,6 +1266,190 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     }
 
 
+def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from inspect_ai import eval as inspect_eval
+    from inspect_ai.model import ModelOutput, ModelUsage, get_model
+
+    from eval_inspect_banked import banked_gateway_hydrogen_smoke
+
+    connections: list[object] = []
+
+    def refuse_connection(*args: object, **_: object) -> None:
+        connections.append(args)
+        raise ConnectionRefusedError("network access is not allowed in this test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse_connection)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse_connection)
+    monkeypatch.setattr(socket.socket, "sendto", refuse_connection)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse_connection)
+    for name in [name for name in os.environ if name.endswith("_API_KEY")]:
+        monkeypatch.delenv(name)
+    # Inspect loads the nearest .env at or above the working directory, so an empty one stops there.
+    (tmp_path / ".env").touch(mode=0o400)
+    monkeypatch.chdir(tmp_path)
+    for name in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("INSPECT_LOG_DIR", str(tmp_path / "logs"))
+    # A cold cache makes any tiktoken use try the network, even on a machine that has the file.
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-tiktoken"))
+    env_names = set(os.environ)
+
+    exact = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
+    cases = {
+        exact: 1.0,
+        f"{exact} done": 0.0,
+        exact.upper(): 0.0,
+        exact.replace("gemini-4-neon", "gemini-4 neon"): 0.0,
+    }
+    for completion, expected in cases.items():
+        output = ModelOutput.from_content("mockllm/model", completion)
+        # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
+        output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
+        model = get_model("mockllm/model", memoize=False, custom_outputs=[output])
+        logs = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
+        assert logs[0].status == "success", logs[0].error
+        assert logs[0].results is not None
+        assert logs[0].results.scores[0].metrics["accuracy"].value == expected, completion
+    assert len(list((tmp_path / "logs").iterdir())) == len(cases)
+    assert set(os.environ) == env_names
+    assert connections == []
+
+
+def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
+    fences = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
+    blocks = [textwrap.dedent(body) for _, body in fences if "inspect eval" in body]
+    assert len(blocks) == 1, "ADR-0008 must document exactly one live inspect eval command"
+
+    marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
+    fixed = {
+        "OMNIROUTE_MASTER_BASE_URL": base_url,
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+    allowed = {"PATH", "HOME", "TMPDIR", *fixed}
+    root = tmp_path.resolve()
+    repo_tmp, stubs, tmp, home = (root / name for name in ("repo", "stubs", "tmp", "home"))
+    for folder in (repo_tmp, stubs, tmp, home):
+        folder.mkdir()
+    for folder in (root, repo_tmp):
+        (folder / ".env").write_text("INSPECT_LOG_DIR=canary\n", encoding="utf-8")
+    report = root / "uv.json"
+    # The stubs report environment names and comparison results only, never values.
+    # macOS and Python add __CF_USER_TEXT_ENCODING and LC_CTYPE to every process on their own.
+    prelude = (
+        f"#!{sys.executable} -IS\n"
+        "import json, os, stat, sys\n"
+        "names = set(os.environ) - {'__CF_USER_TEXT_ENCODING', 'LC_CTYPE'}\n"
+    )
+    fnox = f"""\
+if names != {allowed!r}:
+    sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
+options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
+if options != ["exec", "--profile", "banked_api", "--only", "OMNIROUTE_MASTER_API_KEY"]:
+    sys.exit("fnox got unexpected options")
+if command[0] != "uv":
+    sys.exit("fnox must start uv directly, not through a shell or env")
+os.execvpe("uv", command, {{**os.environ, "OMNIROUTE_MASTER_API_KEY": {marker!r}}})
+"""
+    uv = f"""\
+argv = sys.argv[1:]
+os.chdir(argv[argv.index("--directory") + 1])  # Real uv changes directory itself.
+folder = os.getcwd()  # Like Inspect, use the nearest .env at or above the working directory.
+while not os.path.lexists(os.path.join(folder, ".env")):
+    folder = os.path.dirname(folder)
+dotenv = os.lstat(os.path.join(folder, ".env"))
+with open({str(report)!r}, "w", encoding="utf-8") as file:
+    json.dump({{
+        "names": sorted(names),
+        "key_matches": os.environ.get("OMNIROUTE_MASTER_API_KEY") == {marker!r},
+        "fixed_matches": all(os.environ.get(k) == v for k, v in {fixed!r}.items()),
+        "key_in_argv": any({marker!r} in arg for arg in argv),
+        "cwd": os.getcwd(),
+        "dotenv_folder": folder,
+        "dotenv": [stat.S_ISREG(dotenv.st_mode), stat.S_IMODE(dotenv.st_mode), dotenv.st_size],
+        "argv": [arg.replace({marker!r}, "<key>") for arg in argv],
+    }}, file)
+"""
+    for name, body in {"fnox": fnox, "uv": uv}.items():
+        (stubs / name).write_text(prelude + body, encoding="utf-8")
+        (stubs / name).chmod(0o755)
+
+    # Nothing here comes from the real environment, so a failure cannot print any of it.
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", blocks[0]],
+        cwd=repo_tmp,
+        env={
+            "PATH": f"{stubs}:/usr/bin:/bin",
+            "HOME": str(home),
+            "TMPDIR": str(tmp),
+            "SHELLOPTS": "xtrace",
+            "BASHOPTS": "xtrace",
+            "PS4": "+ TRACE ",
+            "INSPECT_EVAL_MODEL_BASE_URL": "http://127.0.0.1:30001/v1",
+            "OPENAI_API_KEY": "hostile",
+            "ANTHROPIC_API_KEY": "hostile",
+            "GEMINI_API_KEY": "hostile",
+            "OMNIROUTE_MASTER_API_KEY": "hostile",
+            "HTTP_PROXY": "http://proxy.invalid:8080",
+            "HTTPS_PROXY": "http://proxy.invalid:8080",
+            "ALL_PROXY": "socks5://proxy.invalid:1080",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    output = res.stdout + res.stderr
+    assert res.returncode == 0, output.replace(marker, "<key>")
+    assert "fnox exec" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the command"
+    assert marker not in output, "The key was printed"
+    assert "hostile" not in output, "An inherited key was printed"
+
+    got = json.loads(report.read_text(encoding="utf-8"))
+    assert set(got["names"]) == allowed | {"OMNIROUTE_MASTER_API_KEY"}
+    assert got["key_matches"] and got["fixed_matches"] and not got["key_in_argv"]
+    cwd = got["cwd"]
+    assert Path(cwd).parent == tmp
+    assert got["dotenv_folder"] == cwd and got["dotenv"] == [True, 0o400, 0]
+    assert got["argv"] == [
+        *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
+        *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
+        *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
+        *("--model-base-url", base_url, "--log-dir", f"{tmp}/inspect-logs"),
+    ]
+    assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
+
+
+def test_mlflow_client_scoped_sqlite_experiment(tmp_path: Path) -> None:
+    from mlflow import MlflowClient
+
+    client = MlflowClient(tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}")
+    experiment_id = client.create_experiment(
+        "offline-contract", artifact_location=(tmp_path / "artifacts").as_uri()
+    )
+    run_id = client.create_run(experiment_id).info.run_id
+    client.log_param(run_id, "effort", "high")
+    client.log_metric(run_id, "accuracy", 1.0)
+    client.set_terminated(run_id)
+    run = client.get_run(run_id)
+    assert run.info.status == "FINISHED"
+    assert run.data.params == {"effort": "high"}
+    assert run.data.metrics == {"accuracy": 1.0}
+
+
+def test_banned_packages_not_importable_in_venv() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    names = manifest["banned_packages"]["names"]
+    assert names, "[banned_packages].names must be non-empty"
+    modules = {name.replace("-", new) for name in names for new in ("_", "")}
+    assert {"ta_lib", "talib", "semantic_kernel", "langchain_core"} <= modules
+    importable = sorted(m for m in modules if importlib.util.find_spec(m) is not None)
+    assert importable == [], f"Banned packages importable in the environment: {importable}"
+
+
 @pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
     config = tmp_path / "fnox.toml"
@@ -1247,6 +1512,7 @@ def test_manifest_matches_locked_uv_versions() -> None:
         "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
         "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
         "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "openai": manifest["layers"]["L8"]["pins"]["openai"],
         "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
         "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
         "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
@@ -1286,8 +1552,6 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
 def test_opa_live_policy_allows_repo() -> None:
     opa = shutil.which("opa")
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
-    tracked = _git_tracked_files()
-    non_test_py = [p for p in tracked if p.endswith(".py") and not p.startswith("tests/")]
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
@@ -1322,7 +1586,7 @@ def test_opa_live_policy_allows_repo() -> None:
     )
     assert isinstance(claude, dict) and isinstance(project_claude, dict)
     agent_models: list[str] = []
-    tracked_agents = sorted(p for p in tracked if _is_claude_agent_path(p))
+    tracked_agents = sorted(p for p in _git_tracked_files() if _is_claude_agent_path(p))
     assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
     for rel in tracked_agents:
         match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
@@ -1367,7 +1631,7 @@ def test_opa_live_policy_allows_repo() -> None:
     )
 
     payload = {
-        "non_test_py_files": non_test_py,
+        "non_test_script_files": _non_test_script_files(),
         "dependencies": deps,
         "bind_hosts": sorted(hosts),
         "bound_ports": sorted(ports),

@@ -31,11 +31,11 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **`fnox` (`1.53.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. Note `age` `1.4.0` defaults `age-keygen` to post-quantum `age1pq1...` keys; round-trip encryption/decryption with `fnox` `1.53.0` (`age` crate `0.13`) was empirically verified in a temporary directory on `2026-12-22`.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
-- **Hard Rule:** `0` non-test `.py` files under `scripts/` or `src/`, enforced by OPA (`policy/sota_harness.rego`) and `tests/test_harness_contracts.py`.
+- **Hard Rule:** `0` tracked non-test scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`, tracked `#!` shebang files, and `100755` executables), enforced by OPA (`policy/sota_harness.rego`), `prek` (`.pre-commit-config.yaml`, file extensions only), CI (`.github/workflows/ci.yml`), and `tests/test_harness_contracts.py`.
 
 ## Consequences
 
-- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --group dev`).
+- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`).
 - GitHub Pro on personal account `seathatflowsinourveins` (public repos) provides unlimited free CI minutes and full rulesets at `$0.00/mo`.
 
 ## Primary-Source Evidence
