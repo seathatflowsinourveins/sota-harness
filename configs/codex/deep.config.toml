@@ -1,0 +1,5 @@
+# Codex profile "deep": complex engineering and standard blind reviews.
+# Copy to $CODEX_HOME/deep.config.toml, then select it with `codex -p deep`.
+model = "gpt-6.3-astra"
+model_reasoning_effort = "high"
+service_tier = "default"

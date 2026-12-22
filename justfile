@@ -29,6 +29,9 @@ test:
 sync:
     uv sync --locked --group dev --no-progress
 
+sync-all:
+    uv sync --locked --all-groups --no-progress
+
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
 
@@ -37,3 +40,41 @@ eval-promptfoo:
 
 prek-validate:
     prek validate-config .pre-commit-config.yaml
+
+# Refuses to run an agentgateway binary whose SHA-256 is not the one pinned in UPSTREAM_MANIFEST.toml.
+# Validates temporary copies with placeholder keys, so the tracked configs are never written to.
+gateway-validate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) platform=darwin_arm64 ;;
+      Linux-x86_64) platform=linux_amd64 ;;
+      *) echo "No agentgateway SHA-256 is pinned for $(uname -sm)" >&2; exit 1 ;;
+    esac
+    bin="$(command -v agentgateway)" || { echo "agentgateway is not installed" >&2; exit 1; }
+    want="$(yq -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
+    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
+    got="${got%% *}"
+    if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$got" != "$want" ]]; then
+      echo "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)" >&2
+      exit 1
+    fi
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
+    "$bin" --validate-only -f "$tmp/agentgateway.yaml"
+    OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+      "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
+
+# Calls a real model through the running banked gateway. `env -i` starts promptfoo with only the variables
+# listed here, so no provider key or proxy setting reaches it. DOTENV_PATH stops it from loading a local .env.
+eval-banked:
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'
+
+# OpenAI review for changes authored by another model family.
+review-codex:
+    codex review --base main
+
+# Anthropic cloud review for changes authored by another model family. May use paid credits.
+review-ultra:
+    claude ultrareview --no-post

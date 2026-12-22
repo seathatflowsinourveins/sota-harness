@@ -1,0 +1,91 @@
+# Loopback-only agentgateway v1.8.1 config for banked API keys (0% consumer OAuth permitted).
+# Never start it from this path: `agentgateway -f` writes config.session.key into the file.
+# Run `just gateway-validate`, then start a read-only copy outside git with the keys injected:
+#   install -m 400 configs/gateway/agentgateway.banked.yaml <runtime-copy>
+#   fnox exec --profile banked_api -- agentgateway -f <runtime-copy>
+# Keep the copy read-only: the admin port has no login and can rewrite a writable config, including
+# the apiKey policy below. LLM callers must send `Authorization: Bearer <OMNIROUTE_MASTER_API_KEY>`.
+config:
+  enableIpv6: false
+  adminAddr: "127.0.0.1:15010"
+  statsAddr: "127.0.0.1:15020"
+  readinessAddr: "127.0.0.1:15021"
+
+gateways:
+  banked-api-loopback:
+    port: 20128
+    bindAddress: "127.0.0.1"
+    protocol: HTTP
+
+routes:
+  - name: health
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          exact: /healthz
+    policies:
+      directResponse:
+        status: 200
+        body: ok
+  - name: ollama-embeddings
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          pathPrefix: /v1/embeddings
+    backends:
+      - host: "127.0.0.1:11434"
+
+llm:
+  gateways:
+    - banked-api-loopback
+  policies:
+    apiKey:
+      mode: strict
+      keys:
+        - key: "$OMNIROUTE_MASTER_API_KEY"
+    # Other paths would reach the provider with its key while only the body's model name is checked.
+    authorization:
+      rules:
+        - allow: 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages", "/v1/responses"]'
+        - allow: 'request.method == "GET" && request.path == "/v1/models"'
+        # An empty key would otherwise accept an empty bearer token over HTTP/2.
+        - require: 'apiKey.key.unredacted().trim() != ""'
+  models:
+    - name: "openai/gpt-6.3-astra"
+      provider: openai
+      params:
+        apiKey: "$OPENAI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("openai/")'
+    - name: "anthropic/claude-opus-5-6"
+      provider: anthropic
+      params:
+        apiKey: "$ANTHROPIC_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("anthropic/")'
+    - name: "anthropic/claude-sonnet-5-6"
+      provider: anthropic
+      params:
+        apiKey: "$ANTHROPIC_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("anthropic/")'
+    - name: "gemini/gemini-4-neon"
+      provider: gemini
+      params:
+        apiKey: "$GEMINI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("gemini/")'
+    - name: "gemini/gemini-4-carbon"
+      provider: gemini
+      params:
+        apiKey: "$GEMINI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("gemini/")'
+    - name: "gemini/gemini-4-hydrogen"
+      provider: gemini
+      params:
+        apiKey: "$GEMINI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("gemini/")'

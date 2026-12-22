@@ -1,4 +1,4 @@
-# Declarative Promptfoo offline/banked-API evaluation template.
+# Declarative Promptfoo offline evaluation (echo provider, no model calls).
 description: "sota-harness zero-legacy & pure-upstream contract check"
 
 providers:

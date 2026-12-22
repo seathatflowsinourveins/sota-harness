@@ -21,6 +21,12 @@ local_embedding_only = "embeddinggemma-2:740m"
 local_embedding_endpoint = "http://127.0.0.1:11434"
 local_chat_models_permitted = false
 
+[effort_routing]
+default = "high"
+tasks = { low = "routine hygiene and checks", medium = "straightforward edits and PRs", high = "complex engineering and standard blind reviews", xhigh = "deep architecture, security, concurrency, and high-stakes blind reviews" }
+claude_agents = { sota-architect = "xhigh", adversarial-verifier = "xhigh", upstream-researcher = "high" }
+codex_profiles = { fast = "low", standard = "medium", deep = "high", adversarial = "xhigh" }
+
 [layers.L0]
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
@@ -60,7 +66,7 @@ pins = { mcp = "2.3.0" }
 agentgateway_version = "1.8.1"
 agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945", linux_amd64 = "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191" }
 gateway_bind = "127.0.0.1:20128"
-gateway_admin_addrs = ["127.0.0.1:15000", "127.0.0.1:15020", "127.0.0.1:15021"]
+gateway_admin_addrs = ["127.0.0.1:15010", "127.0.0.1:15020", "127.0.0.1:15021"]
 oauth_on_gateway_permitted = false
 rejected = ["litellm", "tensorzero", "Portkey-AI/gateway", "CLIProxyAPI"]
 

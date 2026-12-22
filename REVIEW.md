@@ -16,3 +16,24 @@ Every pull request merging into `main` must pass:
    - Zero wildcard (`0.0.0.0`) binds or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
    - Exact `10` bounded MADR 4.0 ADRs (`ADR-0001`..`ADR-0010`) with strict `zensical build --clean --strict`.
    - Merge mode: `--squash --delete-branch` (never `--admin`, never `--no-verify`).
+
+## Always Check
+
+- **Lockstep:** a pin, port, model slug, or effort level that changed in some but not all of the configs, `UPSTREAM_MANIFEST.toml`, the ADRs, `tests/test_harness_contracts.py`, and `.github/workflows/ci.yml`.
+- **Credentials:** a key that is not a `$ENV_VAR` reference, or consumer OAuth on the `:20128` gateway.
+- **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port.
+- **Gates:** a check that was weakened, skipped, or can no longer fail.
+- **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
+- **`L11` boundary:** wording that weakens the `noesis#622` freeze signal, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.
+
+Report each finding with a severity (`P0`, `P1`, `P2`), a `file:line`, and a failure someone else can reproduce. In `/code-review`, `P0` and `P1` are Important and `P2` is a Nit.
+
+## Skip / Low-Value Noise
+
+This list never overrides the gates or the Always Check rules above, and never hides a `P0` or `P1`.
+
+- Formatting, lint, type, and file-syntax problems that CI already reports.
+- Routine resolver version bumps in `uv.lock` and `mise.lock`. Still report a changed digest or URL for an unchanged version, a hand edit, or a new banned or non-OSI package.
+- Banned names and wildcard binds used on purpose as negative fixtures in `tests/`, `policy/`, and `rules/`.
+- Existing use of the two recorded `license_exceptions` and of the first-party vendor CLIs listed in ADR-0003.
+- Style, naming, or refactoring preferences that do not change behavior or meaning.
