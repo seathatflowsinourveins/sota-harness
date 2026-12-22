@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 from packaging.requirements import Requirement
@@ -26,6 +27,14 @@ CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
+EXPECTED_CLAUDE_AGENTS = {
+    "sota-architect",
+    "adversarial-verifier",
+    "upstream-researcher",
+}
+EXPECTED_MCP_SERVERS = {"codebase-memory-mcp", "xerj"}
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
     "## Considered Options",
@@ -167,12 +176,106 @@ def test_zero_personal_home_literals_tracked_only() -> None:
     assert hits == [], f"Personal home path literal found: {hits}"
 
 
+def test_project_claude_settings_and_agents() -> None:
+    template = json.loads(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
+    project = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert project["model"] in ANTHROPIC_MODELS
+    assert project["advisorModel"] in ANTHROPIC_MODELS
+    assert project["fastMode"] is False
+    assert project["effortLevel"] == "xhigh"
+    assert isinstance(project["fallbackModel"], list)
+    assert project["fallbackModel"]
+    assert set(project["fallbackModel"]) <= ANTHROPIC_MODELS
+    assert isinstance(project["availableModels"], list)
+    assert project["availableModels"]
+    assert set(project["availableModels"]) <= ANTHROPIC_MODELS
+    assert isinstance(project["env"], dict)
+    assert project["env"]
+    assert set(project["env"].values()) <= ANTHROPIC_MODELS
+    assert "sandbox" not in project
+    deny = project["permissions"]["deny"]
+    assert not any(rule.startswith("Write(") for rule in deny)
+    assert deny == template["permissions"]["deny"]
+    assert project == template
+
+    agent_files = sorted((REPO_ROOT / ".claude" / "agents").glob("*.md"))
+    assert {p.stem for p in agent_files} == EXPECTED_CLAUDE_AGENTS
+    for agent_path in agent_files:
+        text = agent_path.read_text(encoding="utf-8")
+        match = FRONTMATTER_RE.match(text)
+        assert match is not None, f"Invalid YAML frontmatter in {agent_path.name}"
+        meta = yaml.safe_load(match.group(1))
+        body = match.group(2)
+        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {agent_path.name}"
+        assert meta.get("name") == agent_path.stem
+        assert isinstance(meta.get("description"), str) and meta["description"].strip()
+        assert meta.get("model") == "claude-opus-5-6"
+        tools = meta.get("tools")
+        assert isinstance(tools, list) and tools and all(isinstance(t, str) for t in tools)
+        if agent_path.stem in {"adversarial-verifier", "upstream-researcher"}:
+            disallowed = meta.get("disallowedTools")
+            assert isinstance(disallowed, list)
+            assert {"Edit", "Write"} <= set(disallowed)
+            assert not ({"Edit", "Write"} & set(tools))
+            if agent_path.stem == "upstream-researcher":
+                assert "Bash" in disallowed
+                assert "Bash" not in tools
+        for ref in ("AGENTS.md", "REVIEW.md", "UPSTREAM_MANIFEST.toml"):
+            assert ref in body, f"Missing {ref} reference in {agent_path.name}"
+
+
+def test_project_mcp_json_strict_stdio_allowlist() -> None:
+    raw = json.loads((REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    assert set(raw.keys()) == {"mcpServers"}
+    servers = raw["mcpServers"]
+    assert isinstance(servers, dict)
+    assert len(servers) <= 3
+    assert set(servers.keys()) == EXPECTED_MCP_SERVERS
+    for name, cfg in servers.items():
+        assert isinstance(cfg, dict), f"MCP server {name} must be an object"
+        assert cfg.get("type") == "stdio", f"MCP server {name} must use stdio transport"
+        assert "url" not in cfg, f"Remote URL forbidden for stdio server {name}"
+        cmd = cfg.get("command")
+        assert isinstance(cmd, str) and cmd and "/" not in cmd and "\\" not in cmd
+        args = cfg.get("args", [])
+        assert isinstance(args, list) and all(isinstance(a, str) for a in args)
+        env = cfg.get("env", {})
+        assert isinstance(env, dict) and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in env.items()
+        )
+    xerj_cfg = servers["xerj"]
+    assert {"mcp", "--no-autostart", "--disable-feedback"} <= set(xerj_cfg["args"])
+    xerj_url = urlparse(xerj_cfg["env"]["XERJ_URL"])
+    assert xerj_url.scheme == "http"
+    assert xerj_url.hostname in ALLOWED_HOSTS
+    assert xerj_url.port is not None and xerj_url.port not in FORBIDDEN_PORTS
+
+
+def test_agentgateway_sha256_digests_pinned() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    l5 = manifest["layers"]["L5"]
+    assert l5["agentgateway_version"] == "1.8.1"
+    digests = l5["agentgateway_sha256"]
+    assert set(digests.keys()) == {"darwin_arm64", "linux_amd64"}
+    adr5 = (
+        REPO_ROOT / "docs" / "adrs" / "ADR-0005-L5-protocols-mcp-and-loopback-gateways.md"
+    ).read_text(encoding="utf-8")
+    for arch, digest in digests.items():
+        assert isinstance(digest, str) and SHA256_HEX_RE.match(digest), (
+            f"Invalid SHA-256 hex digest for {arch}: {digest!r}"
+        )
+        assert digest in adr5, f"ADR-0005 missing pinned {arch} digest {digest}"
+
+
 def test_zero_legacy_prose_in_tracked_surface() -> None:
     legacy_re = re.compile(
         r"(?i)\b(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
         r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
         r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-        r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack)\b"
+        r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
+        r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)\b"
     )
     hits: list[str] = []
     for rel in _git_tracked_files():
@@ -250,6 +353,15 @@ def test_opa_live_policy_allows_repo() -> None:
     claude = json.loads(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
+    project_claude = json.loads(
+        (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    )
+    agent_models: list[str] = []
+    for agent_path in sorted((REPO_ROOT / ".claude" / "agents").glob("*.md")):
+        match = FRONTMATTER_RE.match(agent_path.read_text(encoding="utf-8"))
+        assert match is not None
+        meta = yaml.safe_load(match.group(1))
+        agent_models.append(meta["model"])
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
     )
@@ -270,6 +382,12 @@ def test_opa_live_policy_allows_repo() -> None:
             *claude["fallbackModel"],
             *claude["availableModels"],
             *claude["env"].values(),
+            project_claude["model"],
+            project_claude["advisorModel"],
+            *project_claude["fallbackModel"],
+            *project_claude["availableModels"],
+            *project_claude["env"].values(),
+            *agent_models,
             codex["model"],
             codex["agents"]["default_subagent_model"],
             fleet["lead"]["model"],

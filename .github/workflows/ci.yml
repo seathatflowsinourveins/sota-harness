@@ -96,9 +96,12 @@ jobs:
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
+          AGENT_MODELS="$(for f in .claude/agents/*.md; do test -f "$f"; yq --front-matter=extract -o=json "$f" | jq -ec '.model'; done | jq -sc .)"
           MODELS="$(jq -sc 'add | unique' \
             <(yq -o=json UPSTREAM_MANIFEST.toml | jq -c '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only]') \
             <(jq -c '[.model, .advisorModel, (.fallbackModel // [])[], (.availableModels // [])[], .env.CLAUDE_CODE_SUBAGENT_MODEL, .env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL, .env.ANTHROPIC_DEFAULT_HAIKU_MODEL]' configs/claude/settings.template.json) \
+            <(jq -c '[.model, .advisorModel, (.fallbackModel // [])[], (.availableModels // [])[], (.env // {})[]]' .claude/settings.json) \
+            <(printf '%s\n' "$AGENT_MODELS") \
             <(yq -o=json configs/codex/config.template.toml | jq -c '[.model, .agents.default_subagent_model]') \
             <(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml | jq -c '[.lead.model, (.pools.mac.primary_models // [])[], (.pools.wsl.primary_models // [])[], .local_embeddings.model]'))"
           jq -n \

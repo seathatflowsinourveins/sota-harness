@@ -55,6 +55,8 @@ name = "Protocols, MCP & Loopback Gateways"
 adr = "ADR-0005"
 winners = ["modelcontextprotocol/python-sdk", "modelcontextprotocol/typescript-sdk", "agentgateway/agentgateway"]
 pins = { mcp = "2.3.0" }
+agentgateway_version = "1.8.1"
+agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945", linux_amd64 = "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191" }
 gateway_bind = "127.0.0.1:20128"
 gateway_admin_addrs = ["127.0.0.1:15000", "127.0.0.1:15020", "127.0.0.1:15021"]
 oauth_on_gateway_permitted = false

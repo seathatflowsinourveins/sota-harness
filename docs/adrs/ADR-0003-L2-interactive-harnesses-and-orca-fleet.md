@@ -20,9 +20,13 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns, and frag
 
 - Classify interactive harnesses as **upstream-stable per machine** (distinct from 7-day-cooled lockfiles):
   - `stablyai/orca` (observed Mac `1.4.315`)
-  - `Claude Code` (`2.1.354`, `configs/claude/settings.template.json`)
+  - `Claude Code` (`2.1.354`, `configs/claude/settings.template.json` and project-level `.claude/settings.json`)
   - `Codex CLI` (`0.179.0`, `configs/codex/config.template.toml`)
   - `Antigravity` (`AGY 1.6.1`)
+- Commit native Claude Code `2.1.354` declarative project assets at the repository root:
+  - `.claude/settings.json` pinning `claude-opus-5-6` / `claude-sonnet-5-6`, `effortLevel: "xhigh"`, `fastMode: false`, zero `sandbox` key, and the `Read`/`Edit` secret-deny baseline matching `configs/claude/settings.template.json` (zero deprecated `Write()` rules).
+  - `.claude/agents/sota-architect.md`, `.claude/agents/adversarial-verifier.md`, and `.claude/agents/upstream-researcher.md` pinned to `model: claude-opus-5-6` and grounded in `AGENTS.md`, `REVIEW.md`, and `UPSTREAM_MANIFEST.toml`.
+  - `.mcp.json` strictly wiring `codebase-memory-mcp` and `xerj` over local `stdio` (`<= 3` eager server cap, zero broker/CDP servers).
 - Cap the cross-host fleet at strictly `13` active Orca bots (`configs/fleet/ORCA_FLEET_MANIFEST.toml`), with `MASTER` (WSL, `claude-opus-5-6` `xhigh`) as single human-facing lead, `MAC MASter` as Mac orchestrator, and `ASTRA-SOTA-ORCHESTRATOR` as Codex orchestrator.
 - Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (zero deprecated `Write()` rules) across every Orca Claude profile on Mac and WSL.
 
