@@ -1,0 +1,294 @@
+# Pure-upstream cross-lane Zero-Self-Invention reusable workflow (workflow_call).
+# Pin callers by full 40-char commit SHA with `permissions: { contents: read }`.
+name: Reusable Zero-Self-Invention Guard
+
+on:
+  workflow_call:
+    inputs:
+      allow_regex:
+        description: "Anchored (^...) ERE matching paths allowed to contain scripts or executables."
+        type: string
+        required: false
+        default: "^tests/"
+      run_ast_grep:
+        description: "Run ast-grep scan using ast_grep_config."
+        type: boolean
+        required: false
+        default: false
+      ast_grep_config:
+        description: "Relative path to sgconfig.yml (required when run_ast_grep is true)."
+        type: string
+        required: false
+        default: ""
+      run_opa:
+        description: "Run opa test --fail-on-empty on opa_policy_dir."
+        type: boolean
+        required: false
+        default: false
+      opa_policy_dir:
+        description: "Relative path to OPA policy directory (required when run_opa is true)."
+        type: string
+        required: false
+        default: ""
+      gitleaks_config:
+        description: "Optional relative path to .gitleaks.toml."
+        type: string
+        required: false
+        default: ""
+      run_prek_validate:
+        description: "Run prek validate-config when .pre-commit-config.yaml exists."
+        type: boolean
+        required: false
+        default: true
+
+permissions: {}
+
+jobs:
+  zero-self-invention:
+    name: Zero Self-Invention, AST, Policy & Secret Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate workflow inputs fail-closed
+        shell: bash
+        env:
+          ALLOW_REGEX: ${{ inputs.allow_regex }}
+          RUN_AST_GREP: ${{ inputs.run_ast_grep }}
+          AST_GREP_CONFIG: ${{ inputs.ast_grep_config }}
+          RUN_OPA: ${{ inputs.run_opa }}
+          OPA_POLICY_DIR: ${{ inputs.opa_policy_dir }}
+          GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
+        run: |
+          set -euo pipefail
+          check_rel_path() {
+            local label="$1" path="$2" kind="$3"
+            if [[ -z "$path" || "$path" == -* || "$path" == /* || "$path" == *$'\n'* || "$path" == *$'\r'* || "$path" =~ (^|/)\.\.(/|$) ]]; then
+              printf 'Invalid %s path: %q\n' "$label" "$path" >&2
+              exit 1
+            fi
+            if [[ -L "$path" ]]; then
+              printf 'Symlink not allowed for %s: %q\n' "$label" "$path" >&2
+              exit 1
+            fi
+            if [[ "$kind" == "file" && ! -f "$path" ]]; then
+              printf 'Missing %s file: %q\n' "$label" "$path" >&2
+              exit 1
+            fi
+            if [[ "$kind" == "dir" && ! -d "$path" ]]; then
+              printf 'Missing %s directory: %q\n' "$label" "$path" >&2
+              exit 1
+            fi
+          }
+
+          if [[ -z "$ALLOW_REGEX" || "$ALLOW_REGEX" != "^"* || "$ALLOW_REGEX" == *$'\n'* || "$ALLOW_REGEX" == *$'\r'* ]]; then
+            printf 'allow_regex must be non-empty, single-line, and ^-anchored: %q\n' "$ALLOW_REGEX" >&2
+            exit 1
+          fi
+          if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< ""; then
+            regex_rc=0
+          else
+            regex_rc=$?
+          fi
+          if (( regex_rc > 1 )); then
+            printf 'Invalid allow_regex syntax (grep exit %d): %q\n' "$regex_rc" "$ALLOW_REGEX" >&2
+            exit 1
+          fi
+
+          if [[ "$RUN_AST_GREP" == "true" ]]; then
+            check_rel_path "ast_grep_config" "$AST_GREP_CONFIG" "file"
+          elif [[ -n "$AST_GREP_CONFIG" ]]; then
+            check_rel_path "ast_grep_config" "$AST_GREP_CONFIG" "file"
+          fi
+
+          if [[ "$RUN_OPA" == "true" ]]; then
+            check_rel_path "opa_policy_dir" "$OPA_POLICY_DIR" "dir"
+          elif [[ -n "$OPA_POLICY_DIR" ]]; then
+            check_rel_path "opa_policy_dir" "$OPA_POLICY_DIR" "dir"
+          fi
+
+          if [[ -n "$GITLEAKS_CONFIG" ]]; then
+            check_rel_path "gitleaks_config" "$GITLEAKS_CONFIG" "file"
+          fi
+
+      - name: Enforce 3-vector zero non-test script guard
+        shell: bash
+        env:
+          ALLOW_REGEX: ${{ inputs.allow_regex }}
+        run: |
+          set -euo pipefail
+          # Validate allow_regex independently so this step fails closed even if run standalone.
+          if [[ -z "$ALLOW_REGEX" || "$ALLOW_REGEX" != "^"* || "$ALLOW_REGEX" == *$'\n'* || "$ALLOW_REGEX" == *$'\r'* ]]; then
+            printf 'allow_regex must be non-empty, single-line, and ^-anchored: %q\n' "$ALLOW_REGEX" >&2
+            exit 1
+          fi
+          if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< ""; then
+            regex_rc=0
+          else
+            regex_rc=$?
+          fi
+          if (( regex_rc > 1 )); then
+            printf 'Invalid allow_regex syntax (grep exit %d): %q\n' "$regex_rc" "$ALLOW_REGEX" >&2
+            exit 1
+          fi
+
+          INDEX_LIST_FILE="$(mktemp)"
+          trap 'rm -f "$INDEX_LIST_FILE"' EXIT
+          git ls-files -s -z > "$INDEX_LIST_FILE"
+          violations=()
+          while IFS= LC_ALL=C read -r -d '' entry; do
+            meta="${entry%%$'\t'*}"
+            rel="${entry#*$'\t'}"
+            if [[ "$entry" != *$'\t'* || -z "$rel" || ! "$meta" =~ ^[0-7]{6}\ ([0-9a-f]{40}|[0-9a-f]{64})\ [0-3]$ ]]; then
+              printf 'Malformed git index entry: %q\n' "$entry" >&2
+              exit 1
+            fi
+            if [[ "$rel" == *$'\n'* || "$rel" == *$'\r'* ]]; then
+              printf 'Control character in tracked path forbidden: %q\n' "$rel" >&2
+              exit 1
+            fi
+            read -r mode oid stage <<<"$meta"
+            if [[ "$mode" == "120000" ]]; then
+              printf 'Tracked symlink forbidden: %q\n' "$rel" >&2
+              exit 1
+            fi
+            if [[ "$stage" != "0" ]]; then
+              printf 'Unmerged git index entry: %q\n' "$rel" >&2
+              exit 1
+            fi
+            if [[ "$mode" == "160000" ]]; then
+              continue
+            fi
+            if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< "$rel"; then
+              allow_rc=0
+            else
+              allow_rc=$?
+            fi
+            if (( allow_rc > 1 )); then
+              printf 'allow_regex match error (grep exit %d) on %q\n' "$allow_rc" "$rel" >&2
+              exit 1
+            fi
+            if (( allow_rc == 0 )); then
+              continue
+            fi
+            lower="$(printf '%s' "$rel" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+            if [[ "$mode" == "100755" || "$lower" =~ \.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$ ]]; then
+              violations+=("$rel")
+            else
+              if git cat-file blob "$oid" | LC_ALL=C awk 'NR==1 && substr($0, 1, 2) == "#!" { found=1 } END { exit(found ? 0 : 1) }'; then
+                codes=("${PIPESTATUS[@]}")
+              else
+                codes=("${PIPESTATUS[@]}")
+              fi
+              if (( codes[0] != 0 || codes[1] > 1 )); then
+                printf 'Shebang check failed: %q\n' "$rel" >&2
+                exit 1
+              fi
+              if (( codes[1] == 0 )); then
+                violations+=("$rel")
+              fi
+            fi
+          done < "$INDEX_LIST_FILE"
+
+          if (( ${#violations[@]} > 0 )); then
+            printf 'Zero self-invention violation — forbidden non-test script/executable/shebang files:\n' >&2
+            printf '  %s\n' "${violations[@]}" >&2
+            exit 1
+          fi
+
+      - name: Install SHA-256 verified pinned upstream scanners
+        shell: bash
+        env:
+          RUN_AST_GREP: ${{ inputs.run_ast_grep }}
+          RUN_OPA: ${{ inputs.run_opa }}
+          RUN_PREK_VALIDATE: ${{ inputs.run_prek_validate }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          curl -fsSL -o "$tmp/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks
+          install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks
+
+          if [[ "$RUN_PREK_VALIDATE" == "true" && -e .pre-commit-config.yaml ]]; then
+            curl -fsSL -o "$tmp/prek.tar.gz" \
+              https://github.com/j178/prek/releases/download/v0.6.1/prek-x86_64-unknown-linux-gnu.tar.gz
+            echo "4b227c3b6c6d0cba663971b1e0ad5a9c10eae0cc40bf5690778201e08be5c9b5  $tmp/prek.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/prek.tar.gz" -C "$tmp" prek-x86_64-unknown-linux-gnu/prek
+            install -m 0755 "$tmp/prek-x86_64-unknown-linux-gnu/prek" /usr/local/bin/prek
+          fi
+
+          if [[ "$RUN_AST_GREP" == "true" ]]; then
+            curl -fsSL -o "$tmp/ast-grep.zip" \
+              https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip
+            echo "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1  $tmp/ast-grep.zip" | sha256sum -c -
+            unzip -q "$tmp/ast-grep.zip" ast-grep -d "$tmp"
+            install -m 0755 "$tmp/ast-grep" /usr/local/bin/ast-grep
+          fi
+
+          if [[ "$RUN_OPA" == "true" ]]; then
+            curl -fsSL -o "$tmp/opa" \
+              https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static
+            echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  $tmp/opa" | sha256sum -c -
+            install -m 0755 "$tmp/opa" /usr/local/bin/opa
+          fi
+
+      - name: Validate prek configuration
+        if: inputs.run_prek_validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -L .pre-commit-config.yaml ]]; then
+            echo "Symlink not allowed for .pre-commit-config.yaml" >&2
+            exit 1
+          fi
+          if [[ -f .pre-commit-config.yaml ]]; then
+            prek validate-config .pre-commit-config.yaml
+          fi
+
+      - name: Run ast-grep structural guard
+        if: inputs.run_ast_grep
+        shell: bash
+        env:
+          AST_GREP_CONFIG: ${{ inputs.ast_grep_config }}
+        run: |
+          set -euo pipefail
+          ast-grep scan --config "$AST_GREP_CONFIG"
+
+      - name: Run OPA policy tests
+        if: inputs.run_opa
+        shell: bash
+        env:
+          OPA_POLICY_DIR: ${{ inputs.opa_policy_dir }}
+        run: |
+          set -euo pipefail
+          opa test --fail-on-empty "$OPA_POLICY_DIR" -v
+
+      - name: Scan git history and working tree with Gitleaks
+        shell: bash
+        env:
+          GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$GITLEAKS_CONFIG" ]]; then
+            gitleaks git --redact --config "$GITLEAKS_CONFIG" --no-banner --no-color --log-opts="--all" .
+            gitleaks dir --redact --config "$GITLEAKS_CONFIG" --no-banner --no-color .
+          else
+            gitleaks git --redact --no-banner --no-color --log-opts="--all" .
+            gitleaks dir --redact --no-banner --no-color .
+          fi

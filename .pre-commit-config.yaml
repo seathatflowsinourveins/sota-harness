@@ -49,3 +49,13 @@ repos:
         language: fail
         files: (?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$
         exclude: ^tests/
+      - id: ban-non-test-executables
+        name: ban non-test executables outside tests/
+        entry: "Executable files (100755) are forbidden outside tests/ (use native upstream configs/CLIs)."
+        language: fail
+        types: [executable]
+        exclude: ^tests/
+  - repo: builtin
+    hooks:
+      - id: check-shebang-scripts-are-executable
+        exclude: ^tests/

@@ -2124,3 +2124,166 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
         "active freeze gates (such as the `seathatflowsinourveins/noesis#622` freeze-lift comment)"
     )
     assert freeze in gates.partition("pause only for irreducible gates")[2]
+
+
+def test_prek_enforces_all_three_non_test_script_vectors(tmp_path: Path) -> None:
+    prek = shutil.which("prek")
+    assert prek is not None, "prek CLI is required"
+    cfg = _load_yaml_mapping(".pre-commit-config.yaml")
+    local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
+    assert local_hooks["ban-non-test-scripts"] == {
+        "id": "ban-non-test-scripts",
+        "name": "ban non-test scripts outside tests/",
+        "entry": (
+            "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
+        ),
+        "language": "fail",
+        "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$",
+        "exclude": "^tests/",
+    }
+    assert local_hooks["ban-non-test-executables"] == {
+        "id": "ban-non-test-executables",
+        "name": "ban non-test executables outside tests/",
+        "entry": (
+            "Executable files (100755) are forbidden outside tests/ "
+            "(use native upstream configs/CLIs)."
+        ),
+        "language": "fail",
+        "types": ["executable"],
+        "exclude": "^tests/",
+    }
+    assert cfg["repos"][1] == {
+        "repo": "builtin",
+        "hooks": [{"id": "check-shebang-scripts-are-executable", "exclude": "^tests/"}],
+    }
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / ".pre-commit-config.yaml", repo / ".pre-commit-config.yaml")
+    (repo / "UPPER.PY").write_text("x = 1\n", encoding="utf-8")
+    (repo / "exec-bin").write_text("x\n", encoding="utf-8")
+    (repo / "exec-bin").chmod(0o755)
+    (repo / "shebang-noexec").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    (repo / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
+    (repo / "tests" / "allowed").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo / "tests" / "allowed").chmod(0o755)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    res = subprocess.run(
+        [
+            prek,
+            "run",
+            "--all-files",
+            "ban-non-test-scripts",
+        ],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode != 0 and "UPPER.PY" in res.stdout + res.stderr
+    for hook_id, expected_file in (
+        ("ban-non-test-executables", "exec-bin"),
+        ("check-shebang-scripts-are-executable", "shebang-noexec"),
+    ):
+        hook_res = subprocess.run(
+            [prek, "run", "--all-files", hook_id],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        out = hook_res.stdout + hook_res.stderr
+        assert hook_res.returncode != 0 and expected_file in out, f"{hook_id}: {out}"
+        assert "clean.txt" not in out and "tests/allowed" not in out
+
+
+def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
+    rel = ".github/workflows/reusable-zero-self-invention.yml"
+    wf = _load_yaml_mapping(rel)
+    # PyYAML SafeLoader parses bare `on` as boolean True.
+    triggers = wf.get("on", wf.get(True))
+    assert isinstance(triggers, dict) and set(triggers) == {"workflow_call"}
+    assert "banned_script_ext_regex" not in triggers["workflow_call"]["inputs"]
+    assert wf["permissions"] == {}
+    assert "concurrency" not in wf
+    job = wf["jobs"]["zero-self-invention"]
+    assert job["permissions"] == {"contents": "read"}
+    assert isinstance(job["name"], str) and job["name"].strip()
+
+    raw_lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+    for line in raw_lines:
+        stripped = line.strip()
+        if stripped.startswith("uses:"):
+            assert re.fullmatch(
+                r"uses:\s+[A-Za-z0-9._/-]+@[0-9a-f]{40}\s+#\s+v\d+\.\d+\.\d+", stripped
+            ), f"Unpinned or untagged action: {stripped!r}"
+    for step in job["steps"]:
+        run = step.get("run", "")
+        assert "${{" not in run, f"Direct expression interpolation in run: of {step['name']!r}"
+
+    mise_lock = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
+    install_run = next(
+        s["run"]
+        for s in job["steps"]
+        if s["name"] == "Install SHA-256 verified pinned upstream scanners"
+    )
+    for tool in ("gitleaks", "prek", "ast-grep", "opa"):
+        entry = mise_lock[tool][0]
+        digest = entry["platforms.linux-x64"]["checksum"].removeprefix("sha256:")
+        assert entry["version"] in install_run, f"Missing pinned version for {tool}"
+        assert digest in install_run, f"Missing linux-x64 sha256 digest for {tool}"
+
+    # Execute the extracted 3-vector guard step directly against clean and hostile synthetic repos.
+    guard_run = next(
+        s["run"] for s in job["steps"] if s["name"] == "Enforce 3-vector zero non-test script guard"
+    )
+    base_env = {**os.environ, "ALLOW_REGEX": "^tests/"}
+
+    def run_guard(cwd: Path, allow_regex: str = "^tests/") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", guard_run],
+            cwd=cwd,
+            env={**base_env, "ALLOW_REGEX": allow_regex},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    assert run_guard(REPO_ROOT).returncode == 0
+    for bad_regex in ("", "tests/", "[invalid", "^tests/\nfoo"):
+        assert run_guard(REPO_ROOT, bad_regex).returncode != 0, f"Accepted bad regex: {bad_regex!r}"
+
+    hostile = tmp_path / "hostile"
+    (hostile / "tests").mkdir(parents=True)
+    (hostile / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
+    (hostile / "tests" / "ok.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=hostile, check=True)
+    subprocess.run(["git", "add", "."], cwd=hostile, check=True)
+    assert run_guard(hostile).returncode == 0
+
+    for name, content, mode in (
+        ("ext.PY", "x\n", None),
+        ("exec-file", "x\n", "+x"),
+        ("shebang-noexec", "#!/bin/sh\n", None),
+    ):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        (case_dir / name).write_text(content, encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=case_dir, check=True)
+        subprocess.run(["git", "add", "."], cwd=case_dir, check=True)
+        if mode == "+x":
+            subprocess.run(["git", "update-index", "--chmod=+x", name], cwd=case_dir, check=True)
+        res = run_guard(case_dir)
+        assert res.returncode != 0 and name in res.stderr, f"Guard missed {name}: {res.stderr}"
+
+    sym_dir = tmp_path / "sym"
+    sym_dir.mkdir()
+    (sym_dir / "link").symlink_to("clean.txt")
+    subprocess.run(["git", "init", "-q"], cwd=sym_dir, check=True)
+    subprocess.run(["git", "add", "."], cwd=sym_dir, check=True)
+    sym_res = run_guard(sym_dir)
+    assert sym_res.returncode != 0 and "symlink" in sym_res.stderr.lower()
