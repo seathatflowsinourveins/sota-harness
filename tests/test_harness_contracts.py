@@ -40,6 +40,23 @@ RUNTIME_MODELS = {
 }
 CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
+FRONTIER_MODEL_KEYS = {
+    "anthropic_primary",
+    "anthropic_companion",
+    "openai_primary",
+    "google_primary",
+    "google_long_horizon",
+    "google_fast",
+    "local_embedding_only",
+}
+FRONTIER_NON_MODEL_KEYS = {
+    "openai_reasoning_effort",
+    "openai_service_tier",
+    "openai_fast_mode",
+    "local_embedding_digests",
+    "local_embedding_endpoint",
+    "local_chat_models_permitted",
+}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
 BANNED_SCRIPT_EXTENSIONS = {
@@ -416,8 +433,31 @@ def _clean_git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
+def _fail_if_git_is_redirected() -> None:
+    """Fail if GIT_* variables point git at another index, repository, or worktree than REPO_ROOT's.
+
+    The scan drops GIT_*, so it would otherwise pass without reading the index the caller named.
+    Honoring GIT_INDEX_FILE is no safer: git lists a missing index file as an empty one.
+    """
+    command = ["git", "rev-parse", "--path-format=absolute"]
+    command += ["--git-dir", "--git-path", "index", "--show-toplevel"]
+    inherited, default = (
+        subprocess.run(
+            command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False
+        ).stdout
+        for env in (dict(os.environ), _clean_git_env())
+    )
+    if not default or inherited != default:
+        pytest.fail(
+            "GIT_* variables redirect git. Unset GIT_INDEX_FILE, GIT_DIR and GIT_WORK_TREE: "
+            f"got {inherited.split()}, expected {default.split()}",
+            pytrace=False,
+        )
+
+
 def _git_tracked_entries() -> list[tuple[str, str, str]]:
     """Return (mode, oid, path) for each index entry. Symlinks and unmerged entries fail."""
+    _fail_if_git_is_redirected()
     out = subprocess.check_output(
         ["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT, env=_clean_git_env()
     ).decode("utf-8")
@@ -755,6 +795,48 @@ def test_script_detector_flags_every_banned_kind(
     assert sorted(_non_test_script_files()) == sorted([*scripts, "worktree-shebang"])
 
 
+def test_script_detector_refuses_a_redirected_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, other = tmp_path.resolve() / "repo", tmp_path.resolve() / "other"
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo)
+    clean_env = _clean_git_env()
+    for folder in (repo, other):
+        folder.mkdir()
+        (folder / "clean.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=folder, env=clean_env, check=True)
+        subprocess.run(["git", "add", "clean.txt"], cwd=folder, env=clean_env, check=True)
+    # Staged only in the alternate index, so the default index still looks clean.
+    alternate = tmp_path.resolve() / "alternate-index"
+    alternate_env = {**clean_env, "GIT_INDEX_FILE": str(alternate)}
+    (repo / "tool.sh").write_text("echo hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tool.sh"], cwd=repo, env=alternate_env, check=True)
+    (repo / "tool.sh").unlink()
+    listed = subprocess.check_output(["git", "ls-files"], cwd=repo, env=alternate_env, text=True)
+    assert listed == "tool.sh\n"
+
+    # Git hooks set these variables to the default paths, which must keep working.
+    defaults = {"GIT_DIR": repo / ".git", "GIT_INDEX_FILE": repo / ".git/index"}
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
+        monkeypatch.delenv(name, raising=False)
+    assert _non_test_script_files() == []
+    for name, value in defaults.items():
+        with monkeypatch.context() as patch:
+            patch.setenv(name, str(value))
+            assert _non_test_script_files() == [], name
+    for name, value in (
+        ("GIT_INDEX_FILE", alternate),
+        ("GIT_INDEX_FILE", tmp_path / "missing-index"),
+        ("GIT_DIR", other / ".git"),
+        ("GIT_DIR", tmp_path / "missing-dir"),
+        ("GIT_WORK_TREE", other),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, str(value))
+            with pytest.raises(pytest.fail.Exception, match="GIT_\\* variables redirect git"):
+                _non_test_script_files()
+
+
 def test_governance_docs_enforce_evidence_and_script_ban() -> None:
     extensions = ".py, .sh, .bash, .zsh, .js, .mjs, .cjs, .ts, .rb, .pl"
     assert set(extensions.split(", ")) == BANNED_SCRIPT_EXTENSIONS
@@ -775,10 +857,14 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         "install, integrate, and reference verified OSI SOTA upstream frameworks directly "
         f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
     )
-    exceptions = ("license_exceptions", "CC0-1.0", "xerj prebuilt binary")
-    for rel in ("AGENTS.md", "REVIEW.md", "HANDOFF_BOOTSTRAP.md"):
+    # The character after the last lane is checked, so a longer lane name can't match.
+    for rel, end, just_license in (
+        ("AGENTS.md", ")", "just (CC0-1.0,"),
+        ("REVIEW.md", ")", "just CC0-1.0,"),
+        ("HANDOFF_BOOTSTRAP.md", ";", "just CC0-1.0 and"),
+    ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
-        for phrase in (rule, *exceptions):
+        for phrase in (rule + end, just_license, "license_exceptions", "xerj prebuilt binary"):
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
 
 
@@ -815,7 +901,11 @@ def test_zensical_nav_entries_exist() -> None:
     config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
     entries = _nav_entries(config["project"]["nav"])
     assert entries, "zensical.toml nav must list at least one page"
-    missing = [entry for entry in entries if not (REPO_ROOT / "docs" / entry).is_file()]
+    docs_dir = (REPO_ROOT / "docs").resolve()
+    pages = {entry: (docs_dir / entry).resolve() for entry in entries}
+    outside = [entry for entry, page in pages.items() if not page.is_relative_to(docs_dir)]
+    assert outside == [], f"zensical.toml nav names pages outside docs/: {outside}"
+    missing = [entry for entry, page in pages.items() if not page.is_file()]
     assert missing == [], f"zensical.toml nav names missing pages: {missing}"
 
 
@@ -1035,22 +1125,25 @@ def test_zero_personal_home_literals_tracked_only() -> None:
 
 def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
     for name in ("age.txt", "live-age.txt"):
-        res = subprocess.run(
-            ["git", "check-ignore", "--verbose", name],
-            cwd=REPO_ROOT,
-            env=_clean_git_env(),
-            text=True,
-            capture_output=True,
-            check=False,
+        # `--verbose` also exits 0 for a `!` rule that un-ignores the file, but `--quiet` does not.
+        quiet, verbose = (
+            subprocess.run(
+                ["git", "check-ignore", flag, name],
+                cwd=REPO_ROOT,
+                env=_clean_git_env(),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            for flag in ("--quiet", "--verbose")
         )
+        assert quiet.returncode == 0, f"{name} is not ignored: {verbose.stdout!r}"
         # The source is checked too, so a developer's global gitignore can't satisfy this.
-        assert res.returncode == 0 and res.stdout.startswith(".gitignore:"), (
-            f"{name} is not ignored by the tracked .gitignore: {res.stdout!r}"
+        assert re.match(r"\.gitignore:[0-9]+:[^!]", verbose.stdout), (
+            f"{name} is not ignored by the tracked .gitignore: {verbose.stdout!r}"
         )
 
     gitleaks = shutil.which("gitleaks")
-    if gitleaks is None and sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true":
-        pytest.skip("the hosted macOS job does not install gitleaks; the Linux job runs this part")
     assert gitleaks is not None, "gitleaks CLI is required"
     # Joined at run time: Python folds `"a" + "b"` into one constant in the .pyc file, which
     # `gitleaks dir .` would then report as a leaked key.
@@ -1170,6 +1263,9 @@ def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
     port_check = "if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN"
     for snippet in (guard, port_check):
         assert text.count(snippet) == 1, f"{snippet!r} must appear exactly once"
+    assert re.search(rf"^ *{re.escape(guard)}$", text, re.MULTILINE), (
+        "The lsof guard must be a whole line, not a comment"
+    )
     assert text.index(guard) < text.index(port_check), "The lsof guard must precede the port check"
     assert "with the **Must fail** column below" in text
     assert "the right column" not in text, "The table has three columns, so name the one meant"
@@ -1230,8 +1326,8 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     migration_steps = (
         f'`{identity}` returns `"backend":"proxy"`',
         "before rebuilding indexes",
-        "after indexing",
-        "embedding backend: external proxy",
+        "After indexing",
+        "`node.log` reports `embedding backend: external proxy`",
         f'`{identity}?index=sota-harness-docs` returns `"backend":"proxy"`',
     )
     status_note = "(`xerj_status` takes an empty input schema)"
@@ -1244,13 +1340,16 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
         folded = text.casefold()
         for step in migration_steps:
+            # URL paths are case-sensitive, but a second copy in another case is still a duplicate.
+            assert step in text, f"{step!r} missing in {doc}"
             assert folded.count(step.casefold()) == 1, f"{step!r} must appear once in {doc}"
-        positions = [folded.index(step.casefold()) for step in migration_steps]
+        positions = [text.index(step) for step in migration_steps]
         assert positions == sorted(positions), f"Migration checks out of order in {doc}"
-        # Each paragraph is one line, so this catches the pair in any word order.
-        for line in text.replace(status_note, "").splitlines():
-            assert not ("xerj_status" in line and "prefix" in line.casefold()), (
-                f"xerj_status takes no prefix, but one line in {doc} names both"
+        # Whole paragraphs are checked, so neither word order nor a line break can hide the pair.
+        for block in re.split(r"\n[ \t]*\n", text):
+            paragraph = " ".join(block.split()).replace(status_note, "")
+            assert not ("xerj_status" in paragraph and "prefix" in paragraph.casefold()), (
+                f"xerj_status takes no prefix, but one paragraph in {doc} names both"
             )
 
 
@@ -1363,6 +1462,10 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
         ("tokensPerFill: 60\n", "tokensPerFill: 60.0\n"),
         ("maxTokens: 200000\n", "maxTokens: 2.00000e+5\n"),
         ("maxTokens: 200000\n", "maxTokens: 200_000\n"),
+        ("maxTokens: 60\n", "maxTokens: 0x3c\n"),
+        ("maxTokens: 60\n", "maxTokens: 074\n"),
+        ("maxTokens: 60\n", "maxTokens: true\n"),
+        ("maxTokens: 60\n", 'maxTokens: !!int "60"\n'),
         ("fillInterval: 1h", "fillInterval: 1s"),
         ("      - type: tokens\n", "      - type: requests\n"),
         ('          metadata: { client: "banked-master" }\n', ""),
@@ -2292,19 +2395,24 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
 def test_ci_mise_version_matches_manifest_pin() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     pin = manifest["layers"]["L0"]["pins"]["mise"]
+    jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
     versions = {
         job_name: [
             step["with"]["version"]
             for step in job["steps"]
             if step.get("uses", "").startswith("jdx/mise-action@")
         ]
-        for job_name, job in _load_yaml_mapping(".github/workflows/ci.yml")["jobs"].items()
+        for job_name, job in jobs.items()
     }
     assert len(versions) == 2, f"Expected the Linux and macOS jobs, got {sorted(versions)}"
+    assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-latest", "macos-15"}
     for job_name, found in versions.items():
         assert found == [pin], f"mise pin drift in {job_name}: {found} != [{pin!r}]"
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
-    assert f"https://github.com/jdx/mise/releases/tag/v{pin}" in adr
+    # The closing parenthesis keeps a longer version, with an extra digit, from matching.
+    assert f"https://github.com/jdx/mise/releases/tag/v{pin})" in adr
+    decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
+    assert f"`mise` (`{pin}`" in decision, f"mise {pin} missing in the ADR-0001 Decision Outcome"
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
@@ -2443,6 +2551,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]
+    assert set(fm) == FRONTIER_MODEL_KEYS | FRONTIER_NON_MODEL_KEYS, sorted(fm)
     claude = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
         "configs/claude/settings.template.json",
@@ -2469,13 +2578,8 @@ def test_opa_live_policy_allows_repo() -> None:
     )
     models = sorted(
         {
-            fm["anthropic_primary"],
-            fm["anthropic_companion"],
-            fm["openai_primary"],
-            fm["google_primary"],
-            fm["google_long_horizon"],
-            fm["google_fast"],
-            fm["local_embedding_only"],
+            # Every key not listed as a non-model is sent, so OPA also sees a newly added model.
+            *(value for key, value in fm.items() if key not in FRONTIER_NON_MODEL_KEYS),
             claude["model"],
             *claude["fallbackModel"],
             *claude["availableModels"],
