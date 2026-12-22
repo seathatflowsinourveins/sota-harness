@@ -1136,24 +1136,32 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     assert endpoint.port not in FORBIDDEN_PORTS
 
     # Without --config the node falls back to `auto`, which downloads all-MiniLM-L6-v2.
+    staged = "~/.local/share/xerj/xerj.sota-harness.toml"
+    expected_stage = f"mkdir -p ~/.local/share/xerj && install -m 0644 {rel} {staged}"
     expected_install = (
         "xerj service install --name sota-harness --insecure --bind 127.0.0.1 "
-        f"--port 9210 --config <repo-checkout>/{rel} "
+        f"--port 9210 --config {staged} "
         "--data-dir ~/.local/share/xerj/sota-harness-data"
     )
-    install_re = re.compile(rf"(?:^|[`\s]){re.escape(expected_install)}(?:$|[`\s])", re.MULTILINE)
+    install_re = re.compile(rf"(?:^|`){re.escape(expected_install)}(?:$|`)", re.MULTILINE)
+    uninstall_re = re.compile(r"xerj service uninstall --name sota-harness(?![A-Za-z0-9_-])")
     prefix_re = re.compile(r"--prefix sota-harness(?![A-Za-z0-9_-])")
     for doc in ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md"):
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
+        assert expected_stage in text, f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
+        assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
         assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
-        assert "xerj service uninstall --name sota-harness" in text, (
-            f"Migration uninstall step missing in {doc}"
-        )
         assert "embedding backend: external proxy" in text, (
             f"Active backend verification missing in {doc}"
         )
+    adr_text = (REPO_ROOT / "docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md").read_text(
+        encoding="utf-8"
+    )
+    assert not re.search(r"xerj_def`,? and `xerj_status`", adr_text), (
+        "xerj_status takes an empty input schema and must not be grouped with prefix calls"
+    )
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
@@ -1162,10 +1170,10 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         "sole exception",
         "Mac Orca",
         "Tailscale CGNAT",
-        "100.64.0.0/10:6768",
         "--bind",
         "ADR-0003",
     )
+    port_re = re.compile(r"100\.64\.0\.0/10:6768(?![0-9-])")
     for rel in (
         "README.md",
         "HANDOFF_BOOTSTRAP.md",
@@ -1174,9 +1182,9 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         ".claude/agents/sota-architect.md",
     ):
         lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        assert any(all(part in line for part in required_parts) for line in lines), (
-            f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
-        )
+        assert any(
+            all(part in line for part in required_parts) and port_re.search(line) for line in lines
+        ), f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
 
 
 def test_task_matched_effort_routing() -> None:
