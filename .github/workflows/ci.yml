@@ -96,6 +96,21 @@ jobs:
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
+          # shellcheck disable=SC2016
+          NO_DUP_KEYS_JQ='
+            reduce inputs as $ev (
+              { seen: {}, closed: {} };
+              . as $st
+              | if ($ev | length) == 2 then
+                  ($ev[0]) as $p
+                  | if any(range(1; ($p | length) + 1); ($p[0:.] | tojson) as $k | ($st.closed[$k] or $st.seen[$k]))
+                    then error("duplicate mapping key")
+                    else .seen[($p | tojson)] = true end
+                elif ($ev | length) == 1 then
+                  .closed[($ev[0][:-1] | tojson)] = true
+                else . end
+            ) | true
+          '
           AGENT_LIST_FILE="$(mktemp)"
           trap 'rm -f "$AGENT_LIST_FILE"' EXIT
           git ls-files -z > "$AGENT_LIST_FILE"
@@ -112,27 +127,54 @@ jobs:
             '.claude/agents/adversarial-verifier.md' \
             '.claude/agents/sota-architect.md' \
             '.claude/agents/upstream-researcher.md'; do
-            if [ "$f" = '.claude/agents/sota-architect.md' ]; then
-              AGENT_KEYS='["description","model","name","tools"]'
-            else
-              AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
-            fi
-            m="$(yq --front-matter=extract -o=json "$f" | jq -ec --argjson req "$AGENT_KEYS" '
+            case "$f" in
+              '.claude/agents/sota-architect.md')
+                AGENT_NAME='sota-architect'
+                AGENT_KEYS='["description","model","name","tools"]'
+                AGENT_TOOLS='["Read","Grep","Glob","Bash","Edit","Write"]'
+                AGENT_DISALLOWED='null'
+                ;;
+              '.claude/agents/adversarial-verifier.md')
+                AGENT_NAME='adversarial-verifier'
+                AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
+                AGENT_TOOLS='["Read","Grep","Glob"]'
+                AGENT_DISALLOWED='["Bash","Edit","NotebookEdit","Write"]'
+                ;;
+              '.claude/agents/upstream-researcher.md')
+                AGENT_NAME='upstream-researcher'
+                AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
+                AGENT_TOOLS='["Read","Grep","Glob","WebSearch","WebFetch"]'
+                AGENT_DISALLOWED='["Bash","Edit","NotebookEdit","Write"]'
+                ;;
+            esac
+            AGENT_JSON="$(yq --front-matter=extract -o=json "$f")"
+            jq -ne --stream "$NO_DUP_KEYS_JQ" <<<"$AGENT_JSON" >/dev/null
+            m="$(jq -ec \
+              --arg name "$AGENT_NAME" \
+              --argjson req "$AGENT_KEYS" \
+              --argjson tools "$AGENT_TOOLS" \
+              --argjson disallowed "$AGENT_DISALLOWED" '
               if (type == "object") and ((keys | sort) == $req)
-                and ((.name | type) == "string" and (.name | length) > 0)
-                and ((.description | type) == "string" and (.description | length) > 0)
-                and ((.model | type) == "string" and (.model | length) > 0)
-                and ((.tools | type) == "array" and (.tools | length) > 0 and all(.tools[]; type == "string" and length > 0))
-                and (if has("disallowedTools") then ((.disallowedTools | type) == "array" and (.disallowedTools | length) > 0 and all(.disallowedTools[]; type == "string" and length > 0)) else true end)
+                and (.name == $name)
+                and ((.description | type) == "string" and (.description | gsub("^\\s+|\\s+$"; "") | length) > 0)
+                and (.model == "claude-opus-5-6")
+                and (.tools == $tools)
+                and (if $disallowed == null then (has("disallowedTools") | not) else ((.disallowedTools | type) == "array" and ((.disallowedTools | sort) == $disallowed)) end)
               then .model else error("invalid agent frontmatter") end
-            ')"
+            ' <<<"$AGENT_JSON")"
             AGENT_MODELS="$(jq -c --argjson m "$m" '. + [$m]' <<<"$AGENT_MODELS")"
           done
+          jq -ne --stream "$NO_DUP_KEYS_JQ" < .mcp.json >/dev/null
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
           MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
+          REQUIRED_DENIES='["Read(.env)","Read(.env.*)","Read(.env*)","Read(**/.env)","Read(**/.env.*)","Read(**/.env*)","Read(//**/.env)","Read(//**/.env.*)","Read(//**/.env*)","Read(**/age.txt)","Read(//**/age.txt)","Read(**/live-age.txt)","Read(//**/live-age.txt)","Read(~/.ssh/id_*)","Edit(.env)","Edit(.env.*)","Edit(.env*)","Edit(**/.env)","Edit(**/.env.*)","Edit(**/.env*)","Edit(//**/.env)","Edit(//**/.env.*)","Edit(//**/.env*)","Edit(**/age.txt)","Edit(//**/age.txt)","Edit(**/live-age.txt)","Edit(//**/live-age.txt)","Edit(~/.ssh/id_*)"]'
+          # shellcheck disable=SC2016
           CLAUDE_JQ='
+            def is_anthropic: . == "claude-opus-5-6" or . == "claude-sonnet-5-6";
             if (type == "object")
               and ((keys | sort) == ["advisorModel","availableModels","effortLevel","env","fallbackModel","fastMode","model","permissions"])
+              and (.model | is_anthropic)
+              and (.advisorModel | is_anthropic)
               and (.fastMode == false)
               and (.effortLevel == "xhigh")
               and ((.permissions | type) == "object")
@@ -140,18 +182,23 @@ jobs:
               and ((.permissions.deny | type) == "array")
               and ((.permissions.deny | length) > 0)
               and all(.permissions.deny[]; type == "string" and length > 0 and (startswith("Write(") | not))
+              and (($req_denies - .permissions.deny) | length == 0)
               and ((.env | type) == "object")
               and ((.env | keys | sort) == ["ANTHROPIC_DEFAULT_HAIKU_MODEL","CLAUDE_CODE_SUBAGENT_MODEL","CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"])
+              and all(.env[]; is_anthropic)
               and ((.fallbackModel | type) == "array")
               and ((.fallbackModel | length) > 0)
+              and all(.fallbackModel[]; is_anthropic)
               and ((.availableModels | type) == "array")
               and ((.availableModels | length) > 0)
+              and all(.availableModels[]; is_anthropic)
             then [.model, .advisorModel, .fallbackModel[], .availableModels[], .env[]]
-              | if all(type == "string" and length > 0) then . else error("invalid claude model") end
             else error("invalid claude settings structure") end
           '
-          TEMPLATE_CLAUDE_MODELS="$(jq -ec "$CLAUDE_JQ" configs/claude/settings.template.json)"
-          PROJECT_CLAUDE_MODELS="$(jq -ec "$CLAUDE_JQ" .claude/settings.json)"
+          jq -ne --stream "$NO_DUP_KEYS_JQ" < configs/claude/settings.template.json >/dev/null
+          jq -ne --stream "$NO_DUP_KEYS_JQ" < .claude/settings.json >/dev/null
+          TEMPLATE_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" configs/claude/settings.template.json)"
+          PROJECT_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" .claude/settings.json)"
           CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
           CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"

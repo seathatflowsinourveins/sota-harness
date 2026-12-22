@@ -10,7 +10,9 @@ import tomllib
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
+import pytest
 import yaml
+import yaml.resolver
 from packaging.requirements import Requirement
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +112,12 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
 }
+LEGACY_NEGATIVE_FIXTURE_FILES = {
+    "policy/sota_harness.rego",
+    "policy/sota_harness_test.rego",
+    "rules/zero_legacy_and_self_invention.yml",
+    "tests/test_harness_contracts.py",
+}
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
@@ -141,6 +149,47 @@ def _is_claude_agent_path(rel: str) -> bool:
     )
 
 
+class _StrictSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects duplicate mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: _StrictSafeLoader, node: yaml.nodes.MappingNode, deep: bool = False
+) -> dict[object, object]:
+    mapping: dict[object, object] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ValueError(f"Duplicate YAML mapping key: {key!r}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_StrictSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def _loads_json_strict(text: str, label: str) -> object:
+    def _no_dup_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"Duplicate JSON mapping key {key!r} in {label}")
+            obj[key] = value
+        return obj
+
+    return json.loads(text, object_pairs_hook=_no_dup_pairs)
+
+
+def _loads_yaml_strict(text: str, label: str) -> object:
+    try:
+        return yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506
+    except ValueError as exc:
+        raise ValueError(f"{exc} in {label}") from exc
+
+
 def _validate_claude_settings(cfg: object, label: str) -> None:
     assert isinstance(cfg, dict), f"{label} must be a JSON object"
     assert set(cfg.keys()) == EXPECTED_CLAUDE_SETTINGS_KEYS, (
@@ -156,17 +205,37 @@ def _validate_claude_settings(cfg: object, label: str) -> None:
         assert set(vals) <= ANTHROPIC_MODELS
     env = cfg["env"]
     assert isinstance(env, dict) and set(env.keys()) == EXPECTED_CLAUDE_ENV_KEYS, (
-        f"Unexpected or missing env keys in {label}: {env!r}"
+        f"Unexpected or missing env keys in {label}: {sorted(env.keys())!r}"
+        if isinstance(env, dict)
+        else f"env must be an object in {label}"
     )
     assert all(isinstance(v, str) and v in ANTHROPIC_MODELS for v in env.values())
     perms = cfg["permissions"]
     assert isinstance(perms, dict) and set(perms.keys()) == {"deny"}, (
-        f"Unexpected permissions keys in {label}: {perms!r}"
+        f"Unexpected permissions keys in {label}: {sorted(perms.keys())!r}"
+        if isinstance(perms, dict)
+        else f"permissions must be an object in {label}"
     )
     deny = perms["deny"]
     assert isinstance(deny, list) and deny and all(isinstance(r, str) and r for r in deny)
     assert not any(rule.startswith("Write(") for rule in deny)
     assert set(deny) >= REQUIRED_SECRET_DENY_RULES
+
+
+def test_strict_loaders_reject_duplicate_keys() -> None:
+    with pytest.raises(ValueError, match="Duplicate JSON mapping key"):
+        _loads_json_strict('{"model": "gpt-6.3-astra", "model": "claude-opus-5-6"}', "test.json")
+    with pytest.raises(ValueError, match="Duplicate JSON mapping key"):
+        _loads_json_strict(
+            '{"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "a", "CLAUDE_CODE_SUBAGENT_MODEL": "b"}}',
+            "test-env.json",
+        )
+    with pytest.raises(ValueError, match="Duplicate JSON mapping key"):
+        _loads_json_strict('{"mcpServers": {"xerj": {}, "xerj": {}}}', "test.mcp.json")
+    with pytest.raises(ValueError, match="Duplicate YAML mapping key"):
+        _loads_yaml_strict("model: gpt-6.3-astra\nmodel: claude-opus-5-6\n", "test.md")
+    with pytest.raises(ValueError, match="Duplicate YAML mapping key"):
+        _loads_yaml_strict("tools: [Read]\ntools: [Bash]\n", "test-tools.md")
 
 
 def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
@@ -216,8 +285,9 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert fm["google_fast"] in GOOGLE_MODELS
     assert fm["local_embedding_only"] in EMBEDDING_MODELS
 
-    claude = json.loads(
-        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    claude = _loads_json_strict(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
+        "configs/claude/settings.template.json",
     )
     _validate_claude_settings(claude, "configs/claude/settings.template.json")
 
@@ -245,9 +315,11 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         for model in fleet["pools"][pool_name]["primary_models"]:
             assert model in CHAT_FRONTIER_MODELS
 
-    gw = yaml.safe_load(
-        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
+    gw = _loads_yaml_strict(
+        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8"),
+        "configs/gateway/agentgateway.yaml",
     )
+    assert isinstance(gw, dict)
     assert gw.get("binds") is None, "Legacy binds[] omits bindAddress; use gateways[] instead"
     cfg = gw["config"]
     assert cfg["enableIpv6"] is False
@@ -266,9 +338,11 @@ def test_configs_parse_and_stay_loopback_only() -> None:
             assert bhost in ALLOWED_HOSTS
             assert bport not in FORBIDDEN_PORTS
 
-    pf = yaml.safe_load(
-        (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8")
+    pf = _loads_yaml_strict(
+        (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8"),
+        "configs/evals/promptfooconfig.yaml",
     )
+    assert isinstance(pf, dict)
     assert pf["tests"]
 
 
@@ -276,22 +350,25 @@ def test_zero_personal_home_literals_tracked_only() -> None:
     bad_homes = ("/Us" + "ers/", "/ho" + "me/")
     hits: list[str] = []
     for rel in _git_tracked_files():
-        if rel == "tests/test_harness_contracts.py":
+        raw = (REPO_ROOT / rel).read_bytes()
+        if b"\x00" in raw:
             continue
-        path = REPO_ROOT / rel
-        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ".rego", ".py", ""}:
-            text = path.read_text(encoding="utf-8")
-            for bad_home in bad_homes:
-                if bad_home in text:
-                    hits.append(f"{rel}:{bad_home}")
+        text = raw.decode("utf-8")
+        for bad_home in bad_homes:
+            if bad_home in text:
+                hits.append(f"{rel}:{bad_home}")
     assert hits == [], f"Personal home path literal found: {hits}"
 
 
 def test_project_claude_settings_and_agents() -> None:
-    template = json.loads(
-        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    template = _loads_json_strict(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
+        "configs/claude/settings.template.json",
     )
-    project = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    project = _loads_json_strict(
+        (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"),
+        ".claude/settings.json",
+    )
     _validate_claude_settings(project, ".claude/settings.json")
     assert project == template
 
@@ -304,7 +381,7 @@ def test_project_claude_settings_and_agents() -> None:
         text = agent_path.read_text(encoding="utf-8")
         match = FRONTMATTER_RE.match(text)
         assert match is not None, f"Invalid YAML frontmatter in {rel}"
-        meta = yaml.safe_load(match.group(1))
+        meta = _loads_yaml_strict(match.group(1), rel)
         body = match.group(2)
         assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
         assert set(meta.keys()) == EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS[agent_path.stem], (
@@ -323,7 +400,11 @@ def test_project_claude_settings_and_agents() -> None:
 
 
 def test_project_mcp_json_strict_stdio_allowlist() -> None:
-    raw = json.loads((REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))
+    raw = _loads_json_strict(
+        (REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"),
+        ".mcp.json",
+    )
+    assert isinstance(raw, dict)
     assert set(raw.keys()) == {"mcpServers"}
     servers = raw["mcpServers"]
     assert isinstance(servers, dict)
@@ -366,13 +447,14 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
     )
     hits: list[str] = []
     for rel in _git_tracked_files():
-        if rel.startswith(("tests/", "policy/", "rules/")) or rel == "uv.lock":
+        if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
             continue
-        path = REPO_ROOT / rel
-        if path.suffix in {".md", ".toml", ".yaml", ".yml", ".json", ""}:
-            text = path.read_text(encoding="utf-8")
-            for match in legacy_re.finditer(text):
-                hits.append(f"{rel}:{match.group(0)}")
+        raw = (REPO_ROOT / rel).read_bytes()
+        if b"\x00" in raw:
+            continue
+        text = raw.decode("utf-8")
+        for match in legacy_re.finditer(text):
+            hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
 
 
@@ -417,9 +499,11 @@ def test_opa_live_policy_allows_repo() -> None:
         raw_deps.extend(i for i in grp if isinstance(i, str))
     deps = sorted({Requirement(item).name for item in raw_deps})
 
-    gw = yaml.safe_load(
-        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
+    gw = _loads_yaml_strict(
+        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8"),
+        "configs/gateway/agentgateway.yaml",
     )
+    assert isinstance(gw, dict)
     hosts: set[str] = set()
     ports: set[int] = set()
     for key in ("adminAddr", "statsAddr", "readinessAddr"):
@@ -437,19 +521,23 @@ def test_opa_live_policy_allows_repo() -> None:
 
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]
-    claude = json.loads(
-        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    claude = _loads_json_strict(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
+        "configs/claude/settings.template.json",
     )
-    project_claude = json.loads(
-        (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    project_claude = _loads_json_strict(
+        (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"),
+        ".claude/settings.json",
     )
+    assert isinstance(claude, dict) and isinstance(project_claude, dict)
     agent_models: list[str] = []
     tracked_agents = sorted(p for p in tracked if _is_claude_agent_path(p))
     assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
     for rel in tracked_agents:
         match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
         assert match is not None
-        meta = yaml.safe_load(match.group(1))
+        meta = _loads_yaml_strict(match.group(1), rel)
+        assert isinstance(meta, dict)
         agent_models.append(meta["model"])
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")

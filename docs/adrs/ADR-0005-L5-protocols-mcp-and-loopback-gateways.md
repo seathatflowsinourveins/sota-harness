@@ -30,4 +30,4 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 
 ## Consequences
 
-- `ast-grep` rejects wildcard `0.0.0.0` YAML literals, OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`), and `configs/gateway/agentgateway.yaml` explicitly binds IPv4 `127.0.0.1` with `enableIpv6: false`.
+- `ast-grep` rejects wildcard `0.0.0.0` literals across three YAML scalar kinds (`plain_scalar`, `double_quote_scalar`, `single_quote_scalar`; configured scan excludes `.github/**` and `rules/**`), OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`), and `configs/gateway/agentgateway.yaml` explicitly binds IPv4 `127.0.0.1` with `enableIpv6: false`.
