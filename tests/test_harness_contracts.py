@@ -10,6 +10,7 @@ import plistlib
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -175,6 +176,11 @@ EXPECTED_BASE_GATEWAY = {
             "name": "ollama-embeddings",
             "gateways": ["banked-api-loopback"],
             "matches": [{"path": {"pathPrefix": "/v1/embeddings"}}],
+            "policies": {
+                "requestHeaderModifier": {
+                    "remove": ["authorization", "x-api-key", "x-goog-api-key"]
+                }
+            },
             "backends": [{"host": "127.0.0.1:11434"}],
         },
     ],
@@ -241,14 +247,12 @@ EVAL_BANKED_BODY = [
     "  openai/*) key=GATEWAY_OPENAI_API_KEY ;;",
     "  anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;",
     "  gemini/*) key=GATEWAY_GEMINI_API_KEY ;;",
-    '  *) echo "eval-banked: unknown provider in $1" >&2; exit 1 ;;',
     "esac",
-    'exec fnox exec --profile banked_api --only "$key" -- bash -euo pipefail -c '
-    '\'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    'BANKED_EVAL_MODEL="$1" BANKED_EVAL_CLIENT_KEY="${!2}" DOTENV_PATH=/dev/null '
+    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    'BANKED_EVAL_MODEL="$1" BANKED_EVAL_KEY_NAME="$key" DOTENV_PATH=/dev/null '
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share' "
-    'eval-banked "$1" "$key"',
+    'fnox --no-defaults --profile banked_api exec --only "$key" -- '
+    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share",
 ]
 EVAL_BANKED_FIXED_ENV = {
     "DOTENV_PATH": "/dev/null",
@@ -1045,6 +1049,26 @@ def test_task_matched_effort_routing() -> None:
     assert claude["effortLevel"] == routing["default"]
 
 
+def _check_banked_gateway(text: str) -> None:
+    """Fail unless `text` is a banked gateway config with exactly the expected content."""
+    for number, line in enumerate(text.splitlines(), 1):
+        if (
+            "$" in line
+            and not GATEWAY_KEY_LINE_RE.fullmatch(line)
+            and line != GATEWAY_DATABASE_LINE
+        ):
+            pytest.fail(f"Unexpected $ reference in {BANKED_GATEWAY}:{number}", pytrace=False)
+    expected = {
+        **EXPECTED_BASE_GATEWAY,
+        "config": EXPECTED_BANKED_GATEWAY_CONFIG,
+        "llm": EXPECTED_BANKED_LLM,
+    }
+    # Unlike `==` on Python values, JSON text tells `false` from `0` and `200000` from `200000.0`.
+    found = _loads_yaml_strict(text, BANKED_GATEWAY)
+    if json.dumps(found, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
+
+
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
@@ -1052,36 +1076,20 @@ def test_banked_gateway_and_eval_contract() -> None:
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
         assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
-    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
-        for number, line in enumerate(
-            (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines(), 1
-        ):
-            if (
-                "$" in line
-                and not GATEWAY_KEY_LINE_RE.fullmatch(line)
-                and (rel, line) != (BANKED_GATEWAY, GATEWAY_DATABASE_LINE)
-            ):
-                pytest.fail(f"Unexpected $ reference in {rel}:{number}", pytrace=False)
+    base_text, banked_text = (
+        (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in (BASE_GATEWAY, BANKED_GATEWAY)
+    )
+    assert "$" not in base_text, f"Unexpected $ reference in {BASE_GATEWAY}"
     if _load_yaml_mapping(BASE_GATEWAY) != EXPECTED_BASE_GATEWAY:
         pytest.fail(f"Unexpected structure in {BASE_GATEWAY}", pytrace=False)
+    _check_banked_gateway(banked_text)
     banked = _load_yaml_mapping(BANKED_GATEWAY)
-    client_auth = banked["llm"]["policies"]["apiKey"]
-    assert client_auth["mode"] == "strict", "Only strict mode rejects requests without a key"
-    keys = [entry["key"] for entry in client_auth["keys"]]
-    keys += [entry["params"]["apiKey"] for entry in banked["llm"]["models"]]
-    for key in keys:
-        if not isinstance(key, str) or not ENV_REFERENCE_RE.fullmatch(key):
-            pytest.fail(f"Keys must be $ENV_VAR references in {BANKED_GATEWAY}", pytrace=False)
-    if banked != {
-        **EXPECTED_BASE_GATEWAY,
-        "config": EXPECTED_BANKED_GATEWAY_CONFIG,
-        "llm": EXPECTED_BANKED_LLM,
-    }:
-        pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     admin = [banked["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
     assert manifest["layers"]["L5"]["gateway_admin_addrs"] == admin
     assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
+    digest = hashlib.sha256((REPO_ROOT / BANKED_GATEWAY).read_bytes()).hexdigest()
+    assert manifest["layers"]["L5"]["gateway_banked_config_sha256"] == digest
 
     fm = manifest["frontier_models"]
     approved = {
@@ -1101,7 +1109,7 @@ def test_banked_gateway_and_eval_contract() -> None:
             "id": "openai:chat:{{env.BANKED_EVAL_MODEL}}",
             "config": {
                 "apiBaseUrl": "http://127.0.0.1:20128/v1",
-                "apiKeyEnvar": "BANKED_EVAL_CLIENT_KEY",
+                "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
             },
         }
     ]
@@ -1195,6 +1203,11 @@ def _frontier_models() -> dict[str, Any]:
     return tomllib.loads(text)["frontier_models"]
 
 
+def _banked_config_pin() -> str:
+    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    return tomllib.loads(text)["layers"]["L5"]["gateway_banked_config_sha256"]
+
+
 def _doctor_host(home: Path) -> dict[str, str]:
     """Create valid charter links in `home` and return stubs for the commands `just doctor` runs."""
     (home / ".agents").mkdir()
@@ -1215,9 +1228,8 @@ def _doctor_host(home: Path) -> dict[str, str]:
         "agentgateway": gateway,
         "prek": 'echo "prek-called $*"',
         "yq": f'case "$*" in "{query}") cat "$HOME/pins" ;; '
-        f"*sha256*) echo {gateway_digest} ;; "
-        # gateway-validate, which doctor runs first, checks the limits of the client keys with yq.
-        f'"-e "*.apiKey.keys*) exec \'{_real_yq()}\' "$@" ;; *) exit 9 ;; esac',
+        f"*agentgateway_sha256*) echo {gateway_digest} ;; "
+        f"*gateway_banked_config_sha256*) echo {_banked_config_pin()} ;; *) exit 9 ;; esac",
         "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
     }
 
@@ -1412,23 +1424,29 @@ def test_gateway_validate_runs_the_pinned_binary_on_temporary_copies(tmp_path: P
         assert not copy.exists(), "The temporary copy was left behind"
 
 
-def _real_yq() -> str:
-    # A mise shim depends on the folder it runs in, so ask mise for the real binary.
-    mise = shutil.which("mise")
-    real = (
-        subprocess.check_output([mise, "which", "yq"], cwd=REPO_ROOT, text=True).strip()
-        if mise
-        else shutil.which("yq")
-    )
-    assert real, "yq CLI must be installed"
-    return real
-
-
 def _yq_stub(digest: str) -> str:
-    """Answer the digest query with `digest` and pass every other call to the real yq."""
+    """Answer only the two digest queries: `digest` for the binary, the pin for the config."""
     key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
-    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
-    return f"[ \"$*\" = '{query}' ] && echo {digest} && exit\nexec '{_real_yq()}' \"$@\""
+    query = "-r .layers.L5.{} UPSTREAM_MANIFEST.toml"
+    return (
+        f'case "$*" in "{query.format(f"agentgateway_sha256.{key}")}") echo {digest} ;; '
+        f'"{query.format("gateway_banked_config_sha256")}") echo {_banked_config_pin()} ;; '
+        "*) exit 9 ;; esac"
+    )
+
+
+def _prepare_count_file(state_home: Path) -> Path:
+    """Create the count file with the command that ADR-0005 documents."""
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0005-*.md")).read_text(encoding="utf-8")
+    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, "ADR-0005 must document exactly one command block"
+    env = {"PATH": os.environ["PATH"], "HOME": str(state_home), "XDG_STATE_HOME": str(state_home)}
+    command = ["bash", "-euo", "pipefail", "-c", textwrap.dedent(blocks[0][1])]
+    subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)
+    # A second run must not turn an emptied or foreign file into a fresh one.
+    again = subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, check=False)
+    assert again.returncode != 0
+    return state_home / "sota-agentgateway" / "budgets.db"
 
 
 def _run_gateway_validate_runtime(
@@ -1463,12 +1481,24 @@ def _run_gateway_validate_runtime(
     if case in {"bin-link", "config-link"}:
         path = gateway if case == "bin-link" else config
         path.symlink_to(path.rename(tmp_path / "target"))
+    database = _prepare_count_file(tmp_path / "state")
+    assert database.stat().st_mode & 0o777 == 0o600
+    if case in {"count-missing", "count-link", "count-foreign"}:
+        content = database.rename(tmp_path / "moved")
+        if case == "count-link":
+            database.symlink_to(content)
+        elif case == "count-foreign":
+            connection = sqlite3.connect(database)
+            connection.execute("CREATE TABLE other (id INTEGER)")
+            connection.close()
+    elif case in {"count-empty", "count-one-byte", "count-text"}:
+        database.write_bytes({"count-empty": b"", "count-one-byte": b"S"}.get(case, b"SHGB" * 2000))
     # The recipe must use the yq passed to it, not the first one in PATH.
     stubs = {"yq": "exit 1", "pinned yq": _yq_stub(digest)}
     hostile = dict.fromkeys(VALIDATE_RUNTIME_ENV.keys() - {"PATH"}, "inherited")
     env = {**HOSTILE_EVAL_ENV, **hostile, "ADMIN_ADDR": "192.0.2.1:15000"}
     binary = os.path.relpath(gateway, REPO_ROOT) if case == "relative" else str(gateway)
-    args = (binary, str(config), str(tmp_path / "pinned yq"))
+    args = (binary, str(config), str(database), str(tmp_path / "pinned yq"))
     res = _run_just_with_stubs("gateway-validate-runtime", tmp_path, stubs, env, *args)
     return res, calls, config
 
@@ -1495,7 +1525,13 @@ def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> 
         ("bin-link", "binary is a link"),
         ("config-link", "config is a link"),
         ("digest", "agentgateway SHA-256 mismatch"),
-        ("drift", "config differs from the tracked banked config"),
+        ("drift", "config SHA-256 mismatch"),
+        ("count-missing", "count file is a link, missing"),
+        ("count-link", "count file is a link, missing"),
+        ("count-empty", "count file is not this gateway's SQLite file"),
+        ("count-one-byte", "count file is not this gateway's SQLite file"),
+        ("count-text", "count file is not this gateway's SQLite file"),
+        ("count-foreign", "count file is not this gateway's SQLite file"),
         ("relative", "binary path must be absolute"),
     ],
 )
@@ -1514,85 +1550,90 @@ def test_gateway_validate_runtime_keeps_the_exit_code(tmp_path: Path) -> None:
     assert (calls / "args").exists()
 
 
-def _without_hard_stop(case: str) -> dict[str, Any]:
-    """Return the tracked banked config with one part of the hard stop taken out."""
-    config = _load_yaml_mapping(BANKED_GATEWAY)
-    keys = config["llm"]["policies"]["apiKey"]["keys"]
-    key = keys[-1]
-    budget = key["budgets"][0]
-    if case in {"budgets", "allowedModels", "metadata"}:
-        del key[case]
-    elif case in {"no budget in the list", "no model in the list"}:
-        key["budgets" if "budget" in case else "allowedModels"] = []
-    elif case in {"limit", "window", "onBudgetExceeded"}:
-        del budget[case]
-    elif case == "Audit":
-        budget["onBudgetExceeded"] = case
-    elif case == "USD":
-        budget["limit"]["unit"] = case
-    elif case == "1s":
-        budget["window"]["rolling"] = case
-    elif case == "amount 0":
-        budget["limit"]["amount"] = 0
-    elif case == "second budget audits":
-        key["budgets"].append({**budget, "name": "second", "onBudgetExceeded": "Audit"})
-    elif case == "second provider":
-        key["allowedModels"].append("openai/gpt-6.3-astra")
-    elif case == "key without limits":
-        keys.append({"key": "$GATEWAY_EXTRA_API_KEY"})
-    elif case == "no key":
-        keys.clear()
-    elif "*" in case:
-        key["allowedModels"] = [case]
-    else:
-        assert case in {"tracked", "gemini"}
-    return config
+BLANK_RULE = """        - require: 'apiKey.key.unredacted().trim() != ""'\n"""
+BACKGROUND_RULE = "        - require: 'default(llmRequest.background, false) == false'\n"
+BLOCK_LINE = "              onBudgetExceeded: Block\n"
+BUDGET = """            - name: openai-daily-tokens
+              limit:
+                unit: Tokens
+                amount: 200000
+              window:
+                rolling: 24h
+              onBudgetExceeded: Block
+"""
+# Each entry replaces the first occurrence of the first text.
+ALTERED_BANKED_CONFIGS = {
+    "higher amount": ("amount: 200000", "amount: 999999"),
+    "amount zero": ("amount: 200000", "amount: 0"),
+    "amount as float": ("amount: 200000", "amount: 200000.0"),
+    "amount null": ("amount: 200000", "amount: null"),
+    "USD": ("unit: Tokens", "unit: USD"),
+    "short window": ("rolling: 24h", "rolling: 1s"),
+    "Audit": ("onBudgetExceeded: Block", "onBudgetExceeded: Audit"),
+    "missing Block": (BLOCK_LINE, ""),
+    "missing window": ("              window:\n                rolling: 24h\n", ""),
+    "missing budget": ("          budgets:\n" + BUDGET, ""),
+    "null budgets": ("          budgets:\n" + BUDGET, "          budgets: null\n"),
+    "empty budgets": ("          budgets:\n" + BUDGET, "          budgets: []\n"),
+    "two budgets": (BUDGET, BUDGET + BUDGET.replace("openai-daily", "second")),
+    "duplicate field": (BLOCK_LINE, BLOCK_LINE + "          budgets: []\n"),
+    "anchor and alias": ("onBudgetExceeded: Block", "onBudgetExceeded: &other Audit"),
+    "scope of another provider": ('- "openai/gpt-6.3-astra"', '- "anthropic/claude-opus-5-6"'),
+    "wildcard scope": ('- "openai/gpt-6.3-astra"', '- "*"'),
+    "provider wildcard": ('- "openai/gpt-6.3-astra"', '- "openai/*"'),
+    "missing scope": ('          allowedModels:\n            - "openai/gpt-6.3-astra"\n', ""),
+    "missing name": ("          metadata:\n            name: openai-client\n", ""),
+    "same key reference twice": ("$GATEWAY_ANTHROPIC_API_KEY", "$GATEWAY_OPENAI_API_KEY"),
+    "extra key": ("      keys:\n", '      keys:\n        - key: "$GATEWAY_EXTRA_API_KEY"\n'),
+    "wrong provider on a route": ("provider: openai\n", "provider: anthropic\n"),
+    "optional mode": ("mode: strict", "mode: optional"),
+    "blank rule out": (BLANK_RULE, ""),
+    "background rule out": (BACKGROUND_RULE, ""),
+    "count in memory": ('"sqlite://$STATE_DIRECTORY/budgets.db"', '"sqlite::memory:"'),
+    "request logging on": ("enabled: false", "enabled: true"),
+    "key sent to embeddings": ("          - authorization\n", ""),
+    "base file only": ("\nllm:\n", "\nother:\n"),
+}
 
 
-@pytest.mark.parametrize("recipe", ["gateway-validate", "gateway-validate-runtime"])
-@pytest.mark.parametrize(
-    ("case", "accepted"),
-    [
-        ("tracked", True),
-        ("gemini/*", True),
-        *((part, False) for part in ("budgets", "allowedModels", "metadata")),
-        *((part, False) for part in ("limit", "window", "onBudgetExceeded")),
-        *((part, False) for part in ("no budget in the list", "no model in the list", "no key")),
-        *((value, False) for value in ("Audit", "USD", "1s", "amount 0")),
-        *((pattern, False) for pattern in ("*", "g*", "*-neon", "*/gemini-4-neon")),
-        *((f"{what}", False) for what in ("second budget audits", "second provider")),
-        ("key without limits", False),
-    ],
-)
-def test_gateway_validation_refuses_a_client_key_without_a_hard_stop(
-    tmp_path: Path, recipe: str, case: str, accepted: bool
-) -> None:
-    root, runtime, stub_dir = (tmp_path / name for name in ("root", "runtime", "stubs"))
+@pytest.mark.parametrize("case", ["unchanged", *ALTERED_BANKED_CONFIGS])
+def test_altered_banked_config_is_refused(tmp_path: Path, case: str) -> None:
+    text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
+    if case != "unchanged":
+        old, new = ALTERED_BANKED_CONFIGS[case]
+        assert old in text
+        text = text.replace(old, new, 1)
+        # With the pin changed along with the file, this check in the contract test must refuse it.
+        with pytest.raises((pytest.fail.Exception, ValueError)):
+            _check_banked_gateway(text)
+    root, stubs = tmp_path / "root", tmp_path / "stubs"
     (root / "configs" / "gateway").mkdir(parents=True)
-    runtime.mkdir()
-    stub_dir.mkdir()
+    stubs.mkdir()
     for rel in ("justfile", "UPSTREAM_MANIFEST.toml", BASE_GATEWAY):
         shutil.copyfile(REPO_ROOT / rel, root / rel)
-    # Both the tracked and the staged copy carry the change, so only the limit check can refuse it.
-    text = yaml.safe_dump(_without_hard_stop(case), sort_keys=False)
-    staged = runtime / Path(BANKED_GATEWAY).name
+    # Both copies carry the change, so only the pinned digest can refuse it.
+    staged = tmp_path / "staged.yaml"
     for path in (root / BANKED_GATEWAY, staged):
         path.write_text(text, encoding="utf-8")
     staged.chmod(0o400)
     marker = tmp_path / "executed"
-    body = f"touch '{marker}'"
-    digest = hashlib.sha256(f"#!/bin/sh\n{body}\n".encode()).hexdigest()
-    args: tuple[str, ...] = ()
-    if recipe == "gateway-validate-runtime":
-        gateway = runtime / "agentgateway"
-        gateway.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        gateway.chmod(0o500)
-        args = (str(gateway), str(staged))
-    stubs = {"agentgateway": body, "yq": _yq_stub(digest)}
-    res = _run_just_with_stubs(recipe, stub_dir, stubs, {}, *args, root=root)
-    assert marker.exists() == accepted, res.stderr
-    assert (res.returncode == 0) == accepted, res.stderr
-    assert ("client key has no hard stop" in res.stderr) != accepted, res.stderr
+    gateway = tmp_path / "agentgateway"
+    gateway.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    gateway.chmod(0o500)
+    commands = {"yq": _yq_stub(hashlib.sha256(gateway.read_bytes()).hexdigest())}
+    commands["agentgateway"] = f"touch '{marker}'"
+    database = _prepare_count_file(tmp_path / "state")
+    for recipe, *args in (
+        ["gateway-validate"],
+        ["gateway-validate-runtime", str(gateway), str(staged), str(database)],
+    ):
+        res = _run_just_with_stubs(recipe, stubs, commands, {}, *args, root=root)
+        if case == "unchanged":
+            assert res.returncode == 0 and marker.exists(), res.stderr
+            marker.unlink()
+        else:
+            assert res.returncode != 0 and not marker.exists(), f"{recipe} accepted {case}"
+            assert "SHA-256 mismatch: expected" in res.stderr
 
 
 def test_systemd_gateway_unit_contract() -> None:
@@ -1618,7 +1659,7 @@ def test_systemd_gateway_unit_contract() -> None:
     version = layers["L5"]["agentgateway_version"]
     description, *unit = sections["[Unit]"]
     assert description.startswith("Description=") and f"(agentgateway v{version}, " in description
-    # The gateway would recreate a missing count file and start from zero, so systemd refuses first.
+    # The gateway would start a missing count file at zero, so systemd refuses first.
     state = "%S/sota-agentgateway"
     assert unit == ["After=network.target", f"AssertPathExists={state}/budgets.db"]
     assert sections["[Install]"] == ["WantedBy=default.target"]
@@ -1648,7 +1689,7 @@ def test_systemd_gateway_unit_contract() -> None:
         f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway {binary}",
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
-        f"gateway-validate-runtime {binary} {config} {yq}",
+        f"gateway-validate-runtime {binary} {config} {state}/budgets.db {yq}",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "
         f"STATE_DIRECTORY={state} {fnox} --no-defaults --profile banked_api exec --only {keys} "
         f"-- {binary} -f {config}",
@@ -1766,32 +1807,49 @@ def test_eval_banked_passes_only_the_named_model_and_its_client_key(
     expected = {
         **EVAL_BANKED_FIXED_ENV,
         "BANKED_EVAL_MODEL": model,
-        "BANKED_EVAL_CLIENT_KEY": f"placeholder-{provider}",
+        "BANKED_EVAL_KEY_NAME": key,
+        key: f"placeholder-{provider}",
     }
     # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
-    names, values, options = tmp_path / "names", tmp_path / "values", tmp_path / "options"
     fixed = "|".join(expected)
-    res = _run_just_with_stubs(
-        "eval-banked",
-        tmp_path,
-        {
-            "fnox": 'opts=\nwhile [ "$1" != "--" ]; do opts="$opts $1"; shift; done; shift\n'
-            f"echo $opts > '{options}'\n"
-            f'{key}=placeholder-{provider} exec "$@"',
-            "promptfoo": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
-        },
-        HOSTILE_EVAL_ENV,
-        model,
+    record = f"printf '%s\\n' \"${{0##*/}} $*\" >> '{tmp_path}/args'\n"
+    record_env = (
+        f"env | cut -d= -f1 > '{tmp_path}/%s-names'\n"
+        f"env | grep -E '^({fixed})=' > '{tmp_path}/%s-values'\n"
     )
-    assert res.returncode == 0, res.stderr
-    assert options.read_text(encoding="utf-8").split() == [
-        *("exec", "--profile", "banked_api", "--only", key)
-    ]
-    received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
-    assert received == {"PATH", "HOME", "TMPDIR", *expected}
-    assert set(values.read_text(encoding="utf-8").splitlines()) == {
-        f"{name}={value}" for name, value in expected.items()
+    stubs = {
+        # The first `env` in PATH is this one, so its arguments are recorded too.
+        "env": f'{record}exec /usr/bin/env "$@"',
+        "fnox": record
+        + record_env.replace("%s", "fnox").replace("env |", "/usr/bin/env |")
+        + 'while [ "$1" != "--" ]; do shift || exit 2; done; shift\n'
+        + f'{key}=placeholder-{provider} exec "$@"',
+        "promptfoo": record
+        + record_env.replace("%s", "promptfoo").replace("env |", "/usr/bin/env |"),
     }
+    hostile = {**HOSTILE_EVAL_ENV, key: "inherited", "SHELLOPTS": "xtrace"}
+    res = _run_just_with_stubs("eval-banked", tmp_path, stubs, hostile, model)
+    assert res.returncode == 0, res.stderr
+
+    def lines(name: str) -> list[str]:
+        return (tmp_path / name).read_text(encoding="utf-8").splitlines()
+
+    # No process gets the key as an argument, and the inherited trace does not print it.
+    first, *rest = lines("args")
+    assert first.startswith("env -i PATH=")
+    promptfoo = f"eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
+    assert rest == [
+        f"fnox --no-defaults --profile banked_api exec --only {key} -- promptfoo {promptfoo}",
+        f"promptfoo {promptfoo}",
+    ]
+    assert "+ exec env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
+    for text in (first, res.stdout, res.stderr):
+        assert expected[key] not in text, "The client key left the environment"
+
+    assert set(lines("promptfoo-values")) == {f"{name}={value}" for name, value in expected.items()}
+    names = {"PATH", "HOME", "TMPDIR", *expected}
+    assert set(lines("promptfoo-names")) - SHELL_OWN_NAMES == names
+    assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {key}
 
 
 @pytest.mark.parametrize(

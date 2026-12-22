@@ -154,16 +154,19 @@ jobs:
           BANKED_JSON="$(yq -o=json configs/gateway/agentgateway.banked.yaml)"
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml | jq -c --argjson banked "$BANKED_JSON" '[., $banked]')"
           # Comparing the whole structure also rejects a runtime copy that carries a generated config.session.key.
-          EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"127.0.0.1:15010","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021"},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"backends":[{"host":"127.0.0.1:11434"}]}]}'
+          EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"127.0.0.1:15010","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021"},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"policies":{"requestHeaderModifier":{"remove":["authorization","x-api-key","x-goog-api-key"]}},"backends":[{"host":"127.0.0.1:11434"}]}]}'
           EXPECTED_BANKED_CONFIG="$(jq -nc '{database: {url: "sqlite://$STATE_DIRECTORY/budgets.db"}, logging: {database: {enabled: false}}}')"
           # One client key per provider, each with only that provider's models and a Tokens budget that blocks.
           EXPECTED_BANKED_LLM="$(jq -nc '{gateways: ["banked-api-loopback"], policies: {apiKey: {mode: "strict", keys: [(["openai", ["gpt-6.3-astra"]], ["anthropic", ["claude-opus-5-6", "claude-sonnet-5-6"]], ["gemini", ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]]) as [$p, $m] | {key: "$GATEWAY_\($p | ascii_upcase)_API_KEY", metadata: {name: "\($p)-client"}, allowedModels: ($m | map("\($p)/\(.)")), budgets: [{name: "\($p)-daily-tokens", limit: {unit: "Tokens", amount: 200000}, window: {rolling: "24h"}, onBudgetExceeded: "Block"}]}]}, authorization: {rules: [{allow: "request.method == \"POST\" && request.path in [\"/v1/chat/completions\", \"/v1/messages\", \"/v1/responses\"]"}, {allow: "request.method == \"GET\" && request.path == \"/v1/models\""}, {require: "apiKey.key.unredacted().trim() != \"\""}, {require: "default(llmRequest.background, false) == false"}]}}, models: [(["openai","gpt-6.3-astra"], ["anthropic","claude-opus-5-6"], ["anthropic","claude-sonnet-5-6"], ["gemini","gemini-4-neon"], ["gemini","gemini-4-carbon"], ["gemini","gemini-4-hydrogen"]) as [$p, $m] | {name: "\($p)/\($m)", provider: $p, params: {apiKey: "$\($p | ascii_upcase)_API_KEY"}, transformation: {model: "llmRequest.model.stripPrefix(\"\($p)/\")"}}]}')"
           jq -e --argjson base "$EXPECTED_GATEWAY" --argjson config "$EXPECTED_BANKED_CONFIG" --argjson llm "$EXPECTED_BANKED_LLM" '. == [$base, ($base * {config: $config} + {llm: $llm})]' <<<"$GW_JSON" >/dev/null
+          # Both gateway-validate recipes refuse a banked config whose digest is not the one in the manifest.
+          [[ "$(sha256sum <configs/gateway/agentgateway.banked.yaml)" == "$(yq -r .layers.L5.gateway_banked_config_sha256 UPSTREAM_MANIFEST.toml)  -" ]]
           # Only strict mode rejects requests without a key. Every key must be a $ENV_VAR reference.
           jq -e '.llm | (.policies.apiKey.mode == "strict") and ([.policies.apiKey.keys[].key, .models[].params.apiKey] | all(type == "string" and test("^\\$[A-Z][A-Z0-9_]*$")))' <<<"$BANKED_JSON" >/dev/null
           ROUTED_PAIRS="$(jq -ec '[.llm.models[] | (.name | split("/")) as $n | if (.name | contains("*") | not) and ($n | length == 2) and ($n[0] == .provider) then $n else error("invalid banked model route: \(.name)") end] | sort' <<<"$BANKED_JSON")"
           # eval-banked must take its model from the command line and give promptfoo only that provider's client key.
-          # Every line of the recipe counts: one before the last could swap the model or the key.
+          # Every line of the recipe counts: one before the last could swap the model or the key, and a shell or
+          # `env` behind fnox would put the key into a process argument.
           IFS= read -r -d '' EVAL_BANKED <<'RECIPE' || true
           #!/usr/bin/env bash
           set -euo pipefail
@@ -171,9 +174,8 @@ jobs:
             openai/*) key=GATEWAY_OPENAI_API_KEY ;;
             anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;
             gemini/*) key=GATEWAY_GEMINI_API_KEY ;;
-            *) echo "eval-banked: unknown provider in $1" >&2; exit 1 ;;
           esac
-          exec fnox exec --profile banked_api --only "$key" -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_MODEL="$1" BANKED_EVAL_CLIENT_KEY="${!2}" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share' eval-banked "$1" "$key"
+          exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_MODEL="$1" BANKED_EVAL_KEY_NAME="$key" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only "$key" -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
           RECIPE
           just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"]
             | (.body == ($want | rtrimstr("\n") | split("\n") | map([.]))) and (.dependencies == [])
@@ -328,7 +330,7 @@ jobs:
           APPROVED_PAIRS="$(jq -ec '.frontier_models | [["openai", .openai_primary], ["anthropic", .anthropic_primary], ["anthropic", .anthropic_companion], ["gemini", .google_primary], ["gemini", .google_long_horizon], ["gemini", .google_fast]] | sort' <<<"$MANIFEST_JSON")"
           jq -en --argjson routed "$ROUTED_PAIRS" --argjson approved "$APPROVED_PAIRS" '$routed == $approved' >/dev/null
           # The banked eval names no model itself: `just eval-banked` takes it from the command line.
-          yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -e '.providers == [{id: "openai:chat:{{env.BANKED_EVAL_MODEL}}", config: {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "BANKED_EVAL_CLIENT_KEY"}}]' >/dev/null
+          yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -e '.providers == [{id: "openai:chat:{{env.BANKED_EVAL_MODEL}}", config: {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}"}}]' >/dev/null
           BANKED_MODELS="$(jq -ec '[.[][1]]' <<<"$ROUTED_PAIRS")"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
           FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"

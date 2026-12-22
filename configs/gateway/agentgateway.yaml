@@ -30,5 +30,12 @@ routes:
     matches:
       - path:
           pathPrefix: /v1/embeddings
+    # Embeddings need no key, so a key that a caller sends anyway must not reach Ollama.
+    policies:
+      requestHeaderModifier:
+        remove:
+          - authorization
+          - x-api-key
+          - x-goog-api-key
     backends:
       - host: "127.0.0.1:11434"

@@ -8,8 +8,9 @@ config:
   adminAddr: "127.0.0.1:15010"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
-  # Holds the used tokens of each budget. The gateway creates a missing file and then counts from zero,
-  # so the unit refuses to start without the file. No request goes into it: request logging stays off.
+  # Holds the used tokens of each budget. The gateway starts a missing, empty, or foreign file at zero, so
+  # `just gateway-validate-runtime` refuses a file without this gateway's application id (ADR-0005).
+  # No request goes into it: request logging to the database stays off.
   database:
     url: "sqlite://$STATE_DIRECTORY/budgets.db"
   logging:
@@ -39,6 +40,13 @@ routes:
     matches:
       - path:
           pathPrefix: /v1/embeddings
+    # Embeddings need no key, so a key that a caller sends anyway must not reach Ollama.
+    policies:
+      requestHeaderModifier:
+        remove:
+          - authorization
+          - x-api-key
+          - x-goog-api-key
     backends:
       - host: "127.0.0.1:11434"
 
@@ -48,9 +56,10 @@ llm:
   policies:
     apiKey:
       mode: strict
-      # One key per provider. `just gateway-validate` refuses a key without a name, its own provider's
-      # allowedModels, or a Tokens budget per 24h with Block. A host may not raise an amount without an
-      # issued budget. A host leaves a provider out by declaring its client key and provider key empty.
+      # One key per provider, with that provider's models and one budget. A host may not raise an amount
+      # without an issued budget: both gateway-validate recipes refuse this file unless its SHA-256 is the
+      # one in UPSTREAM_MANIFEST.toml. A host leaves a provider out by declaring its client key and provider
+      # key empty.
       keys:
         - key: "$GATEWAY_OPENAI_API_KEY"
           metadata:
@@ -101,7 +110,7 @@ llm:
         - allow: 'request.method == "GET" && request.path == "/v1/models"'
         # An empty key would otherwise accept an empty bearer token over HTTP/2.
         - require: 'apiKey.key.unredacted().trim() != ""'
-        # A background response reports no usage when it is accepted, so no budget would ever count it.
+        # The reply to a background request comes before the work is done, so it has no usage to count.
         - require: 'default(llmRequest.background, false) == false'
   models:
     - name: "openai/gpt-6.3-astra"
