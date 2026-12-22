@@ -26,7 +26,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 
 ## Consequences
 
-- **Implementation Status (`L0`–`L10`):** Both packages are locked in `uv.lock` under the `agents` group (included in `default-groups`), with zero runtime workflows or imports committed in `sota-harness` yet.
+- **Implementation Status (`L0`–`L10`):** Both packages are locked in `uv.lock` under the `agents` group (included in `default-groups`). `tests/test_sdk_contracts.py` verifies both offline in CI on Linux and macOS: `pydantic-ai-slim` returns typed output through `TestModel`, and `dbos` runs a durable workflow step against a temporary SQLite database. Zero production `L3`–`L4` workflows run outside `tests/` yet.
 - **Consequences:** Zero framework lock-in and zero unmaintained orchestration wrappers.
 - Every durable workflow choice remains strictly OSI-licensed and verified under `uv.lock` + `osv-scanner`.
 
