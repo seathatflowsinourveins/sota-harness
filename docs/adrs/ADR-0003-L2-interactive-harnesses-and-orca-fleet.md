@@ -37,6 +37,7 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
 - Bound the transition: `transition_freeze_active_bot_cap = 13` is a ceiling, not a target, and applies strictly while the `seathatflowsinourveins/noesis#622` freeze is active (ADR-0010). Consolidation to the target topology starts only after the explicit freeze-lift comment on `seathatflowsinourveins/noesis#622`, not by the clock alone.
 - Use subagents for task-bound delegation inside a session. Claude Code agent teams are experimental and disabled by default upstream, and the committed settings do not enable them; `openai/symphony` stays an architectural reference only (ADR-0004).
 - Disable broken Seatbelt sandbox wrappers in favor of clean native OS isolation plus explicit `Read`/`Edit` secret-deny baselines (covering `.env*`, `age.txt`, `live-age.txt`, and `~/.ssh/id_*`, with zero deprecated `Write()` rules) in the committed repository settings and templates, and keep `mac_broker_ports = 0`. Installed Mac/WSL profile parity is verified separately, and file-permission rules do not replace shell/OS isolation against indirect shell operations.
+- Check host-profile parity mechanically with `just doctor`: `~/.claude/settings.json` (secret denies, Frontier Triad models, experimental agent teams disabled) and `~/.codex` (`config.toml` plus exactly the four tracked profiles) through `just doctor-profiles`, the SHA-256 pinned `agentgateway`, the `prek` hook (native git config or shim file), and embedding-only Ollama. `just sync-codex-profiles` and `just install-hooks` repair the profile and hook parts.
 
 ## Consequences
 
@@ -44,6 +45,7 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
 - Long-lived multi-bot rosters no longer define the architecture. Up to `13` existing bots may stay active until the freeze-lift comment on `seathatflowsinourveins/noesis#622`, so live `L11` protection is not disturbed by fleet consolidation. After that comment, a follow-up PR retires the transition cap and its contract assertions.
 - The contract tests and CI verify the declared topology and its parity with `UPSTREAM_MANIFEST.toml`. They do not observe which bots or worktrees are actually running on Mac or WSL.
 - Minimal startup modal friction (Claude Code may still prompt once for first-use project `.mcp.json` approval per native client rules), zero stale bot references, and a version-controlled secret-deny baseline ready to propagate to Mac and WSL Claude profiles.
+- Host drift now fails `just doctor` on the machine where it is run, but hosted CI only tests the recipes against temporary profiles, so each Mac and WSL host must run it locally.
 
 ## Primary-Source Evidence
 

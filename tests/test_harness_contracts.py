@@ -1225,3 +1225,142 @@ def test_opa_live_policy_allows_repo() -> None:
         check=True,
     )
     assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
+
+
+CANARY_NAME = "CANARY_SECRET_TEST"
+CANARY_VALUE = "CANARY_DO_NOT_LEAK_9f8e7d6c"
+# case: (file under the temporary host directory, text to replace once, replacement, diagnostic)
+HOSTILE_HOST_PROFILES = {
+    "missing secret deny rule": (
+        "claude/settings.json",
+        '"Read(.env)",',
+        "",
+        "secret deny rules are incomplete or malformed",
+    ),
+    "Write() deny rule": (
+        "claude/settings.json",
+        '"deny": [',
+        '"deny": ["Write(.env)",',
+        "Write() deny rules are forbidden",
+    ),
+    "sandbox key": (
+        "claude/settings.json",
+        '"permissions": {',
+        '"sandbox": {}, "permissions": {',
+        "the sandbox key is forbidden",
+    ),
+    "experimental agent teams": (
+        "claude/settings.json",
+        '"env": {',
+        '"env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",',
+        "experimental agent teams must stay disabled",
+    ),
+    # The last value is the valid one, so only the duplicate-key detector can reject this file.
+    "duplicate JSON key": (
+        "claude/settings.json",
+        '"fastMode": false,',
+        '"fastMode": true, "fastMode": false,',
+        "contain a duplicate key",
+    ),
+    "disallowed Claude model": (
+        "claude/settings.json",
+        '"model": "claude-opus-5-6"',
+        '"model": "claude-haiku-4-5"',
+        "model routing is outside the allowlist",
+    ),
+    "wrong Claude effort": (
+        "claude/settings.json",
+        '"effortLevel": "high"',
+        '"effortLevel": "low"',
+        "effective effort must be high",
+    ),
+    "legacy Codex model": (
+        "codex/config.toml",
+        'model = "gpt-6.3-astra"',
+        'model = "gpt-6.2-sol"',
+        "Codex config.toml failed validation",
+    ),
+    "Codex profiles table": (
+        "codex/config.toml",
+        "[agents]",
+        '[profiles.fast]\nmodel = "gpt-6.3-astra"\n\n[agents]',
+        "Codex config.toml failed validation",
+    ),
+    "drifted Codex profile": (
+        "codex/fast.config.toml",
+        'model_reasoning_effort = "low"',
+        'model_reasoning_effort = "high"',
+        "fast.config.toml differs from configs/codex",
+    ),
+    "unlisted Codex profile": (
+        "codex/sol.config.toml",
+        "",
+        'model = "gpt-6.3-astra"\n',
+        "unlisted Codex profile: sol.config.toml",
+    ),
+}
+
+
+def _write_host_profiles(host: Path) -> dict[str, str]:
+    """Write valid Claude and Codex user configs holding a canary; return the env selecting them."""
+    claude_dir, codex_dir = host / "claude", host / "codex"
+    claude_dir.mkdir()
+    codex_dir.mkdir()
+    settings = json.loads(
+        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
+    )
+    settings["env"][CANARY_NAME] = CANARY_VALUE
+    (claude_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    template = (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(
+        encoding="utf-8"
+    )
+    (codex_dir / "config.toml").write_text(
+        f'{template}\n[mcp_servers.example.env]\n{CANARY_NAME} = "{CANARY_VALUE}"\n',
+        encoding="utf-8",
+    )
+    return {"CLAUDE_CONFIG_DIR": str(claude_dir), "CODEX_HOME": str(codex_dir)}
+
+
+def test_codex_profile_sync_and_doctor_accept_a_matching_host(tmp_path: Path) -> None:
+    env = _write_host_profiles(tmp_path)
+    codex_dir = tmp_path / "codex"
+    config_before = (codex_dir / "config.toml").read_bytes()
+    sync = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert sync.returncode == 0, sync.stderr
+    assert (codex_dir / "config.toml").read_bytes() == config_before
+    for name in EXPECTED_CODEX_PROFILES:
+        installed = codex_dir / f"{name}.config.toml"
+        tracked = REPO_ROOT / "configs" / "codex" / installed.name
+        assert installed.read_bytes() == tracked.read_bytes(), name
+        assert installed.stat().st_mode & 0o777 == 0o600, name
+    doctor = _run_just_with_stubs("doctor-profiles", tmp_path, {}, env)
+    assert doctor.returncode == 0, doctor.stderr
+    assert CANARY_VALUE not in sync.stdout + sync.stderr + doctor.stdout + doctor.stderr
+
+
+def test_codex_profile_sync_keeps_and_reports_an_unlisted_profile(tmp_path: Path) -> None:
+    env = _write_host_profiles(tmp_path)
+    unlisted = tmp_path / "codex" / "sol.config.toml"
+    unlisted.write_text(f'note = "{CANARY_VALUE}"\n', encoding="utf-8")
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode == 0, res.stderr
+    assert unlisted.read_text(encoding="utf-8") == f'note = "{CANARY_VALUE}"\n'
+    assert "sol.config.toml" in res.stdout + res.stderr
+    assert CANARY_VALUE not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("case", HOSTILE_HOST_PROFILES)
+def test_doctor_profiles_rejects_hostile_host_without_leaking(tmp_path: Path, case: str) -> None:
+    rel, old, new, diagnostic = HOSTILE_HOST_PROFILES[case]
+    env = _write_host_profiles(tmp_path)
+    for name in EXPECTED_CODEX_PROFILES:
+        profile = f"{name}.config.toml"
+        shutil.copyfile(REPO_ROOT / "configs" / "codex" / profile, tmp_path / "codex" / profile)
+    target = tmp_path / rel
+    text = target.read_text(encoding="utf-8") if old else ""
+    assert old in text, f"Fixture text not found in {rel}"
+    target.write_text(text.replace(old, new, 1), encoding="utf-8")
+    res = _run_just_with_stubs("doctor-profiles", tmp_path, {}, env)
+    assert res.returncode != 0
+    assert CANARY_VALUE not in res.stdout + res.stderr
+    assert diagnostic in res.stderr

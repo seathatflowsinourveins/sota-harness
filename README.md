@@ -12,6 +12,12 @@ just check
 
 Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start a local XERJ node at `http://127.0.0.1:9200` before using XERJ search tools.
 
+### Host parity
+
+- `just install-hooks` installs the `prek` git hooks.
+- `just sync-codex-profiles` copies the four tracked Codex profiles into `$CODEX_HOME` (default `~/.codex`). It never edits `config.toml` and never deletes files.
+- `just doctor` checks this machine without changing it: user-level Claude and Codex settings (`just doctor-profiles` runs only this part), the pinned `agentgateway` binary, the `prek` hook, and embedding-only Ollama. It never prints settings values.
+
 ## Architecture Principles
 
 1. **Zero Self-Invention:** `0` custom Python frameworks, wrappers, or validator scripts (`scripts/` and `src/` contain zero `.py` files). Every check runs through native upstream OSI tools (`mise`, `uv`, `prek`, `ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`, `zensical`, `pytest-xdist`). The two bounded personal-workspace license exceptions, `just` (`CC0-1.0`) and the `xerj` prebuilt binary, are recorded as `license_exceptions` in `UPSTREAM_MANIFEST.toml`.
