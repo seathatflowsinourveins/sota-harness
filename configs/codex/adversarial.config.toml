@@ -1,0 +1,5 @@
+# Codex profile "adversarial": deep architecture, security, concurrency, and high-stakes blind reviews.
+# Copy to $CODEX_HOME/adversarial.config.toml, then select it with `codex -p adversarial`.
+model = "gpt-6.3-astra"
+model_reasoning_effort = "xhigh"
+service_tier = "default"

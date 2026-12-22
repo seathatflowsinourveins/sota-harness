@@ -2,6 +2,7 @@
 name: upstream-researcher
 description: Verify OSI upstream releases, licenses, SHA-256 digests, security advisories, and 7-day lockfile cooldown eligibility without modifying repository files.
 model: claude-opus-5-6
+effort: high
 tools: [Read, Grep, Glob, WebSearch, WebFetch]
 disallowedTools: [Edit, Write, NotebookEdit, Bash]
 ---

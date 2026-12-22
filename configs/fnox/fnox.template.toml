@@ -13,3 +13,5 @@ description = "Lane-2 banked API keys only (0% consumer OAuth, 127.0.0.1 loopbac
 # OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# `just eval-banked` also needs this one set. The gateway does not check its value.
+# OMNIROUTE_MASTER_API_KEY = { provider = "age", value = "age-encrypted-..." }

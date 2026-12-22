@@ -95,14 +95,19 @@ jobs:
           NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
           DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
-          if grep -nE '^[[:space:]]*<<:' configs/gateway/agentgateway.yaml .claude/agents/*.md; then
+          if grep -nE '^[[:space:]]*<<:' configs/gateway/*.yaml configs/evals/*.yaml .claude/agents/*.md; then
             echo "YAML merge key forbidden" >&2
             exit 1
           fi
-          GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml)"
-          jq -e '((.binds // null) == null) and ((.gateways // {}) | length > 0)' <<<"$GW_JSON" >/dev/null
-          HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
-          PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
+          BANKED_JSON="$(yq -o=json configs/gateway/agentgateway.banked.yaml)"
+          GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml | jq -c --argjson banked "$BANKED_JSON" '[., $banked]')"
+          # Comparing the whole structure also rejects a runtime copy that carries a generated config.session.key.
+          EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"127.0.0.1:15010","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021"},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"backends":[{"host":"127.0.0.1:11434"}]}]}'
+          EXPECTED_BANKED_LLM="$(jq -nc '{gateways: ["banked-api-loopback"], models: [("openai","anthropic","gemini") | {name: "\(.)/*", provider: ., params: {apiKey: "$\(ascii_upcase)_API_KEY"}, transformation: {model: "llmRequest.model.stripPrefix(\"\(.)/\")"}}]}')"
+          jq -e --argjson base "$EXPECTED_GATEWAY" --argjson llm "$EXPECTED_BANKED_LLM" '(. == [$base, ($base + {llm: $llm})]) and ([.[1] | .. | objects | select(has("apiKey")) | .apiKey] | length == 3 and all(type == "string" and test("^\\$[A-Z][A-Z0-9_]*$")))' <<<"$GW_JSON" >/dev/null
+          git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml"]' >/dev/null
+          HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
+          PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
           # shellcheck disable=SC2016
           NO_DUP_KEYS_JQ='
@@ -138,19 +143,22 @@ jobs:
             case "$f" in
               '.claude/agents/sota-architect.md')
                 AGENT_NAME='sota-architect'
-                AGENT_KEYS='["description","model","name","tools"]'
+                AGENT_KEYS='["description","effort","model","name","tools"]'
+                AGENT_EFFORT='xhigh'
                 AGENT_TOOLS='["Read","Grep","Glob","Bash","Edit","Write"]'
                 AGENT_DISALLOWED='null'
                 ;;
               '.claude/agents/adversarial-verifier.md')
                 AGENT_NAME='adversarial-verifier'
-                AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
+                AGENT_KEYS='["description","disallowedTools","effort","model","name","tools"]'
+                AGENT_EFFORT='xhigh'
                 AGENT_TOOLS='["Read","Grep","Glob"]'
                 AGENT_DISALLOWED='["Bash","Edit","NotebookEdit","Write"]'
                 ;;
               '.claude/agents/upstream-researcher.md')
                 AGENT_NAME='upstream-researcher'
-                AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
+                AGENT_KEYS='["description","disallowedTools","effort","model","name","tools"]'
+                AGENT_EFFORT='high'
                 AGENT_TOOLS='["Read","Grep","Glob","WebSearch","WebFetch"]'
                 AGENT_DISALLOWED='["Bash","Edit","NotebookEdit","Write"]'
                 ;;
@@ -158,6 +166,7 @@ jobs:
             AGENT_JSON="$(yq --front-matter=extract -o=json "$f")"
             m="$(jq -ec \
               --arg name "$AGENT_NAME" \
+              --arg effort "$AGENT_EFFORT" \
               --argjson req "$AGENT_KEYS" \
               --argjson tools "$AGENT_TOOLS" \
               --argjson disallowed "$AGENT_DISALLOWED" '
@@ -165,6 +174,7 @@ jobs:
                 and (.name == $name)
                 and ((.description | type) == "string" and (.description | gsub("^\\s+|\\s+$"; "") | length) > 0)
                 and (.model == "claude-opus-5-6")
+                and (.effort == $effort)
                 and (.tools == $tools)
                 and (if $disallowed == null then (has("disallowedTools") | not) else ((.disallowedTools | type) == "array" and ((.disallowedTools | sort) == $disallowed)) end)
               then .model else error("invalid agent frontmatter") end
@@ -185,7 +195,7 @@ jobs:
               and (.model | is_anthropic)
               and (.advisorModel | is_anthropic)
               and (.fastMode == false)
-              and (.effortLevel == "xhigh")
+              and (.effortLevel == "high")
               and ((.permissions | type) == "object")
               and ((.permissions | keys | sort) == ["deny"])
               and ((.permissions.deny | type) == "array")
@@ -210,6 +220,30 @@ jobs:
           PROJECT_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" .claude/settings.json)"
           CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
           CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
+          jq -e 'keys == ["agents","features","goals","model","model_reasoning_effort","service_tier"]' <<<"$CODEX_JSON" >/dev/null
+          EXPECTED_EFFORT='{"default":"high","claude_agents":{"sota-architect":"xhigh","adversarial-verifier":"xhigh","upstream-researcher":"high"},"codex_profiles":{"fast":"low","standard":"medium","deep":"high","adversarial":"xhigh"},"tasks":{"low":"routine hygiene and checks","medium":"straightforward edits and PRs","high":"complex engineering and standard blind reviews","xhigh":"deep architecture, security, concurrency, and high-stakes blind reviews"}}'
+          jq -e --argjson want "$EXPECTED_EFFORT" '.effort_routing == $want' <<<"$MANIFEST_JSON" >/dev/null
+          jq -en --argjson manifest "$MANIFEST_JSON" --argjson gw "$GW_JSON" 'all($gw[]; [.config.adminAddr, .config.statsAddr, .config.readinessAddr] == $manifest.layers.L5.gateway_admin_addrs) and ($manifest.layers.L5.gateway_bind == "127.0.0.1:20128")' >/dev/null
+          CODEX_FILES="$(git ls-files configs/codex | jq -R . | jq -sc 'sort')"
+          jq -en --argjson got "$CODEX_FILES" '$got == ["configs/codex/adversarial.config.toml","configs/codex/config.template.toml","configs/codex/deep.config.toml","configs/codex/fast.config.toml","configs/codex/standard.config.toml"]' >/dev/null
+          for p in fast standard deep adversarial; do
+            PROFILE_JSON="$(yq -o=json "configs/codex/$p.config.toml")"
+            CODEX_MODELS="$(jq -ec --arg p "$p" --argjson want "$EXPECTED_EFFORT" --argjson models "$CODEX_MODELS" '
+              if . == {model: "gpt-6.3-astra", model_reasoning_effort: $want.codex_profiles[$p], service_tier: "default"}
+              then $models + [.model] else error("invalid codex profile: \($p)") end' <<<"$PROFILE_JSON")"
+          done
+          # targets, defaultTest, and model-graded assertions would call models that nothing here checks.
+          EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | length > 0 and all(.[]; (keys == ["assert","vars"]) and (.assert | length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains")))))'
+          yq -o=json configs/evals/promptfooconfig.yaml | jq -e "$EVAL_SHAPE_JQ and (.providers == [{id: \"echo\"}])" >/dev/null
+          yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -e "$EVAL_SHAPE_JQ" >/dev/null
+          EVAL_MODELS="$(yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -ec '
+            [.providers[]
+              | if (.id | type == "string" and test("^openai:chat:(openai|anthropic|gemini)/[^\\s]+$"))
+                  and ((.config | keys) == ["apiBaseUrl","apiKeyEnvar"])
+                  and (.config.apiBaseUrl == "http://127.0.0.1:20128/v1")
+                  and (.config.apiKeyEnvar | type == "string" and test("^[A-Z][A-Z0-9_]*$"))
+                then (.id | sub("^openai:chat:[a-z]+/"; "")) else error("invalid banked eval provider") end]
+            | if length > 0 then . else error("no banked eval provider") end')"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
           FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"
           MODELS="$(jq -n -c \
@@ -219,7 +253,8 @@ jobs:
             --argjson d "$AGENT_MODELS" \
             --argjson e "$CODEX_MODELS" \
             --argjson f "$FLEET_MODELS" \
-            '($a + $b + $c + $d + $e + $f) | unique')"
+            --argjson g "$EVAL_MODELS" \
+            '($a + $b + $c + $d + $e + $f + $g) | unique')"
           jq -n \
             --argjson non_test_py_files "$NON_TEST_PY" \
             --argjson dependencies "$DEPS" \

@@ -1,0 +1,59 @@
+# Loopback-only agentgateway v1.8.1 config for banked API keys (0% consumer OAuth permitted).
+# Never start it from this path: `agentgateway -f` writes config.session.key into the file.
+# Copy it outside git and run the copy with the keys injected:
+#   fnox exec --profile banked_api -- agentgateway -f <runtime-copy>
+# There is no client authentication. While it runs, any local process can use the banked keys.
+config:
+  enableIpv6: false
+  adminAddr: "127.0.0.1:15010"
+  statsAddr: "127.0.0.1:15020"
+  readinessAddr: "127.0.0.1:15021"
+
+gateways:
+  banked-api-loopback:
+    port: 20128
+    bindAddress: "127.0.0.1"
+    protocol: HTTP
+
+routes:
+  - name: health
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          exact: /healthz
+    policies:
+      directResponse:
+        status: 200
+        body: ok
+  - name: ollama-embeddings
+    gateways:
+      - banked-api-loopback
+    matches:
+      - path:
+          pathPrefix: /v1/embeddings
+    backends:
+      - host: "127.0.0.1:11434"
+
+llm:
+  gateways:
+    - banked-api-loopback
+  models:
+    - name: "openai/*"
+      provider: openai
+      params:
+        apiKey: "$OPENAI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("openai/")'
+    - name: "anthropic/*"
+      provider: anthropic
+      params:
+        apiKey: "$ANTHROPIC_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("anthropic/")'
+    - name: "gemini/*"
+      provider: gemini
+      params:
+        apiKey: "$GEMINI_API_KEY"
+      transformation:
+        model: 'llmRequest.model.stripPrefix("gemini/")'

@@ -1,4 +1,6 @@
 # Pure-upstream Codex CLI template (normal-speed Standard service).
+# Task-matched profiles are the <name>.config.toml files next to this one. A [profiles.<name>]
+# table here makes Codex 0.179.0 refuse `-p <name>`.
 model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 service_tier = "default"

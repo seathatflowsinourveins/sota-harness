@@ -8,7 +8,7 @@ valid_input := {
 	"non_test_py_files": [],
 	"dependencies": ["pytest", "pytest-xdist", "pydantic", "ruff", "ty", "zensical"],
 	"bind_hosts": ["127.0.0.1"],
-	"bound_ports": [11434, 15000, 15020, 15021, 20128],
+	"bound_ports": [11434, 15010, 15020, 15021, 20128],
 	"adr_count": 10,
 	"active_models": [
 		"claude-opus-5-6",

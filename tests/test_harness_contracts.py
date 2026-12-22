@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import urlparse
 
 import pytest
@@ -104,9 +105,68 @@ EXPECTED_CLAUDE_ENV_KEYS = {
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 }
 EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS = {
-    "sota-architect": {"name", "description", "model", "tools"},
-    "adversarial-verifier": {"name", "description", "model", "tools", "disallowedTools"},
-    "upstream-researcher": {"name", "description", "model", "tools", "disallowedTools"},
+    "sota-architect": {"name", "description", "model", "effort", "tools"},
+    "adversarial-verifier": {"name", "description", "model", "effort", "tools", "disallowedTools"},
+    "upstream-researcher": {"name", "description", "model", "effort", "tools", "disallowedTools"},
+}
+EXPECTED_CLAUDE_AGENT_EFFORT = {
+    "sota-architect": "xhigh",
+    "adversarial-verifier": "xhigh",
+    "upstream-researcher": "high",
+}
+EXPECTED_CODEX_PROFILES = {
+    "fast": "low",
+    "standard": "medium",
+    "deep": "high",
+    "adversarial": "xhigh",
+}
+BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
+BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
+BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
+OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
+EXPECTED_EFFORT_TASKS = {
+    "low": "routine hygiene and checks",
+    "medium": "straightforward edits and PRs",
+    "high": "complex engineering and standard blind reviews",
+    "xhigh": "deep architecture, security, concurrency, and high-stakes blind reviews",
+}
+EXPECTED_BASE_GATEWAY = {
+    "config": {
+        "enableIpv6": False,
+        "adminAddr": "127.0.0.1:15010",
+        "statsAddr": "127.0.0.1:15020",
+        "readinessAddr": "127.0.0.1:15021",
+    },
+    "gateways": {
+        "banked-api-loopback": {"port": 20128, "bindAddress": "127.0.0.1", "protocol": "HTTP"}
+    },
+    "routes": [
+        {
+            "name": "health",
+            "gateways": ["banked-api-loopback"],
+            "matches": [{"path": {"exact": "/healthz"}}],
+            "policies": {"directResponse": {"status": 200, "body": "ok"}},
+        },
+        {
+            "name": "ollama-embeddings",
+            "gateways": ["banked-api-loopback"],
+            "matches": [{"path": {"pathPrefix": "/v1/embeddings"}}],
+            "backends": [{"host": "127.0.0.1:11434"}],
+        },
+    ],
+}
+EXPECTED_BANKED_LLM = {
+    "gateways": ["banked-api-loopback"],
+    "models": [
+        {
+            "name": f"{family}/*",
+            "provider": family,
+            "params": {"apiKey": f"${family.upper()}_API_KEY"},
+            "transformation": {"model": f'llmRequest.model.stripPrefix("{family}/")'},
+        }
+        for family in ("openai", "anthropic", "gemini")
+    ],
 }
 EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
@@ -241,6 +301,44 @@ def _loads_yaml_strict(text: str, label: str) -> object:
         raise ValueError(f"{exc} in {label}") from exc
 
 
+def _load_yaml_mapping(rel: str) -> dict[Any, Any]:
+    loaded = _loads_yaml_strict((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+    assert isinstance(loaded, dict), f"{rel} must be a YAML mapping"
+    return loaded
+
+
+def _values_for_key(node: object, key: str) -> list[object]:
+    if isinstance(node, dict):
+        found = [v for k, v in node.items() if k == key]
+        return found + [hit for v in node.values() for hit in _values_for_key(v, key)]
+    if isinstance(node, list):
+        return [hit for item in node for hit in _values_for_key(item, key)]
+    return []
+
+
+def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
+    gw = _load_yaml_mapping(rel)
+    assert gw.get("binds") is None, f"Legacy binds[] omits bindAddress in {rel}; use gateways[]"
+    # An exact key set also rejects a runtime copy that carries a generated config.session.key.
+    assert set(gw["config"]) == {"enableIpv6", "adminAddr", "statsAddr", "readinessAddr"}, rel
+    assert gw["config"]["enableIpv6"] is False, rel
+    assert gw["gateways"], f"gateways must be non-empty in {rel}"
+    addresses = [gw["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
+    addresses += [b["host"] for route in gw["routes"] for b in route.get("backends", [])]
+    pairs = [_split_host_port(address) for address in addresses]
+    pairs += [(g["bindAddress"], int(g["port"])) for g in gw["gateways"].values()]
+    return {host for host, _ in pairs}, {port for _, port in pairs}
+
+
+def _banked_eval_models() -> list[str]:
+    models: list[str] = []
+    for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
+        match = re.fullmatch(r"openai:chat:(?:openai|anthropic|gemini)/(\S+)", provider["id"])
+        assert match is not None, f"Unexpected banked eval provider: {provider['id']!r}"
+        models.append(match.group(1))
+    return models
+
+
 def _validate_claude_settings(cfg: object, label: str) -> None:
     if not isinstance(cfg, dict):
         pytest.fail(f"{label} must be a JSON object", pytrace=False)
@@ -255,8 +353,8 @@ def _validate_claude_settings(cfg: object, label: str) -> None:
             pytest.fail(f"Disallowed value for {model_key!r} in {label}", pytrace=False)
     if cfg["fastMode"] is not False:
         pytest.fail(f"fastMode must be false in {label}", pytrace=False)
-    if cfg["effortLevel"] != "xhigh":
-        pytest.fail(f"effortLevel must be 'xhigh' in {label}", pytrace=False)
+    if cfg["effortLevel"] != "high":
+        pytest.fail(f"effortLevel must be 'high' in {label}", pytrace=False)
     for field in ("fallbackModel", "availableModels"):
         vals = cfg[field]
         if (
@@ -320,8 +418,8 @@ def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
 
 
 def test_split_host_port_supports_ipv4_and_ipv6() -> None:
-    assert _split_host_port("127.0.0.1:15000") == ("127.0.0.1", 15000)
-    assert _split_host_port("[::1]:15000") == ("::1", 15000)
+    assert _split_host_port("127.0.0.1:15010") == ("127.0.0.1", 15010)
+    assert _split_host_port("[::1]:15010") == ("::1", 15010)
 
 
 def test_zero_non_test_python_files() -> None:
@@ -463,35 +561,23 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         for model in fleet["pools"][pool_name]["primary_models"]:
             assert model in CHAT_FRONTIER_MODELS
 
-    gw = _loads_yaml_strict(
-        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8"),
-        "configs/gateway/agentgateway.yaml",
-    )
-    assert isinstance(gw, dict)
-    assert gw.get("binds") is None, "Legacy binds[] omits bindAddress; use gateways[] instead"
-    cfg = gw["config"]
-    assert cfg["enableIpv6"] is False
-    for key in ("adminAddr", "statsAddr", "readinessAddr"):
-        host, port = _split_host_port(cfg[key])
-        assert host in ALLOWED_HOSTS
-        assert port not in FORBIDDEN_PORTS
-    gateways = gw["gateways"]
-    assert gateways, "gateways must be non-empty"
-    for gname, gcfg in gateways.items():
-        assert gcfg["bindAddress"] in ALLOWED_HOSTS, f"Gateway {gname} must bind loopback"
-        assert int(gcfg["port"]) not in FORBIDDEN_PORTS
-    for route in gw["routes"]:
-        for backend in route.get("backends", []):
-            bhost, bport = _split_host_port(backend["host"])
-            assert bhost in ALLOWED_HOSTS
-            assert bport not in FORBIDDEN_PORTS
+    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
+        hosts, ports = _gateway_hosts_and_ports(rel)
+        assert hosts <= ALLOWED_HOSTS, f"Non-loopback host in {rel}: {sorted(hosts)}"
+        assert not ports & FORBIDDEN_PORTS, f"Forbidden port in {rel}: {sorted(ports)}"
 
-    pf = _loads_yaml_strict(
-        (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8"),
-        "configs/evals/promptfooconfig.yaml",
-    )
-    assert isinstance(pf, dict)
-    assert pf["tests"]
+    assert _load_yaml_mapping(OFFLINE_EVAL)["providers"] == [{"id": "echo"}]
+    for rel in (OFFLINE_EVAL, BANKED_EVAL):
+        # `targets`, `defaultTest`, and model-graded assertions would call models unchecked here.
+        pf = _load_yaml_mapping(rel)
+        assert set(pf) == {"description", "providers", "prompts", "tests"}, rel
+        assert pf["tests"], f"{rel} must define tests"
+        for case in pf["tests"]:
+            assert set(case) == {"vars", "assert"}, rel
+            assert case["assert"], f"{rel} must define assertions"
+            for assertion in case["assert"]:
+                assert set(assertion) == {"type", "value"}, rel
+                assert assertion["type"] in {"contains", "not-contains"}, rel
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
@@ -547,6 +633,7 @@ def test_project_claude_settings_and_agents() -> None:
         assert meta.get("name") == agent_path.stem
         assert isinstance(meta.get("description"), str) and meta["description"].strip()
         assert meta.get("model") == "claude-opus-5-6"
+        assert meta.get("effort") == EXPECTED_CLAUDE_AGENT_EFFORT[agent_path.stem], rel
         expected_tools, expected_disallowed = EXPECTED_CLAUDE_AGENT_TOOLS[agent_path.stem]
         assert meta.get("tools") == expected_tools, f"Unexpected tools in {rel}"
         disallowed = meta.get("disallowedTools", [])
@@ -575,6 +662,68 @@ def test_project_mcp_json_strict_stdio_allowlist() -> None:
     assert xerj_url.hostname in ALLOWED_HOSTS
     assert xerj_url.port == 9200
     assert xerj_url.port not in FORBIDDEN_PORTS
+
+
+def test_task_matched_effort_routing() -> None:
+    codex_dir = REPO_ROOT / "configs" / "codex"
+    template = tomllib.loads((codex_dir / "config.template.toml").read_text(encoding="utf-8"))
+    # A [profiles.<name>] table would make Codex refuse `-p <name>`.
+    assert set(template) == {
+        "model",
+        "model_reasoning_effort",
+        "service_tier",
+        "features",
+        "goals",
+        "agents",
+    }
+    tracked = {p for p in _git_tracked_files() if p.startswith("configs/codex/")}
+    expected = {f"configs/codex/{name}.config.toml" for name in EXPECTED_CODEX_PROFILES}
+    assert tracked == expected | {"configs/codex/config.template.toml"}
+    for name, effort in EXPECTED_CODEX_PROFILES.items():
+        profile = tomllib.loads((codex_dir / f"{name}.config.toml").read_text(encoding="utf-8"))
+        assert profile == {
+            "model": "gpt-6.3-astra",
+            "model_reasoning_effort": effort,
+            "service_tier": "default",
+        }, f"Unexpected Codex profile {name!r}"
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    routing = manifest["effort_routing"]
+    assert set(routing) == {"default", "tasks", "claude_agents", "codex_profiles"}
+    assert routing["default"] == "high"
+    assert routing["tasks"] == EXPECTED_EFFORT_TASKS
+    assert routing["claude_agents"] == EXPECTED_CLAUDE_AGENT_EFFORT
+    assert routing["codex_profiles"] == EXPECTED_CODEX_PROFILES
+
+
+def test_banked_gateway_and_eval_use_env_references_only() -> None:
+    for folder, expected in (
+        ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY}),
+        ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
+    ):
+        tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
+        assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
+    if _load_yaml_mapping(BASE_GATEWAY) != EXPECTED_BASE_GATEWAY:
+        pytest.fail(f"Unexpected structure in {BASE_GATEWAY}", pytrace=False)
+    banked = _load_yaml_mapping(BANKED_GATEWAY)
+    keys = _values_for_key(banked, "apiKey")
+    assert len(keys) == 3
+    for key in keys:
+        if not isinstance(key, str) or not ENV_REFERENCE_RE.fullmatch(key):
+            pytest.fail(f"apiKey must be a $ENV_VAR reference in {BANKED_GATEWAY}", pytrace=False)
+    if banked != {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}:
+        pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    admin = [banked["config"][key] for key in ("adminAddr", "statsAddr", "readinessAddr")]
+    assert manifest["layers"]["L5"]["gateway_admin_addrs"] == admin
+    assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
+
+    assert _banked_eval_models(), f"{BANKED_EVAL} must name at least one provider"
+    for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
+        config = provider["config"]
+        if set(config) != {"apiBaseUrl", "apiKeyEnvar"}:
+            pytest.fail(f"Unexpected provider config keys in {BANKED_EVAL}", pytrace=False)
+        assert config["apiBaseUrl"] == "http://127.0.0.1:20128/v1"
+        assert ENV_REFERENCE_RE.fullmatch(f"${config['apiKeyEnvar']}")
 
 
 def test_agentgateway_sha256_digests_pinned() -> None:
@@ -673,25 +822,18 @@ def test_opa_live_policy_allows_repo() -> None:
         raw_deps.extend(i for i in grp if isinstance(i, str))
     deps = sorted({Requirement(item).name for item in raw_deps})
 
-    gw = _loads_yaml_strict(
-        (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8"),
-        "configs/gateway/agentgateway.yaml",
-    )
-    assert isinstance(gw, dict)
     hosts: set[str] = set()
     ports: set[int] = set()
-    for key in ("adminAddr", "statsAddr", "readinessAddr"):
-        host, port = _split_host_port(gw["config"][key])
-        hosts.add(host)
-        ports.add(port)
-    for gcfg in gw["gateways"].values():
-        hosts.add(gcfg["bindAddress"])
-        ports.add(int(gcfg["port"]))
-    for route in gw["routes"]:
-        for backend in route.get("backends", []):
-            bhost, bport = _split_host_port(backend["host"])
-            hosts.add(bhost)
-            ports.add(bport)
+    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
+        gw_hosts, gw_ports = _gateway_hosts_and_ports(rel)
+        hosts |= gw_hosts
+        ports |= gw_ports
+    profile_models = [
+        tomllib.loads(
+            (REPO_ROOT / "configs" / "codex" / f"{name}.config.toml").read_text(encoding="utf-8")
+        )["model"]
+        for name in EXPECTED_CODEX_PROFILES
+    ]
 
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]
@@ -741,6 +883,8 @@ def test_opa_live_policy_allows_repo() -> None:
             *agent_models,
             codex["model"],
             codex["agents"]["default_subagent_model"],
+            *profile_models,
+            *_banked_eval_models(),
             fleet["lead"]["model"],
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],

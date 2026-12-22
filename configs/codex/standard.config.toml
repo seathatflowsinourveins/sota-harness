@@ -1,0 +1,5 @@
+# Codex profile "standard": straightforward edits and PRs.
+# Copy to $CODEX_HOME/standard.config.toml, then select it with `codex -p standard`.
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
+service_tier = "default"
