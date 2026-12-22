@@ -21,7 +21,7 @@ Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` 
 xerj service install --name sota-harness --insecure --bind 127.0.0.1 --port 9210 --data-dir ~/.local/share/xerj/sota-harness-data
 ```
 
-The node listens on loopback only and has its own data directory, so searches through `.mcp.json` stay isolated from other lanes. `--insecure` means any local process can reach it without a key. In a shell, pass `--url http://127.0.0.1:9210` to `xerj autoindex`, `xerj search` and `xerj def`, because they default to port `9200` and `autoindex` ignores `XERJ_URL`.
+The node listens on loopback only and has its own data directory, so searches through `.mcp.json` stay isolated from other lanes. `--insecure` means any local process can reach it without a key. In a shell, pass `--url http://127.0.0.1:9210` to `xerj autoindex`, `xerj search` and `xerj def`. `autoindex` ignores `XERJ_URL` and defaults to port `9200`. With neither `--url` nor `XERJ_URL` set, `search` and `def` use `http://localhost:9200` if that port accepts connections. Otherwise they use another live recorded local node, or else the newest restartable one, skipping hub nodes, and fall back to `9200` if there is none ([ADR-0006](docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md)).
 
 ## Architecture Principles
 
