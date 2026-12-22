@@ -1143,6 +1143,39 @@ def test_sync_preflight(tmp_path: Path, kind: str) -> None:
     assert last.is_symlink() == (kind in {"link", "dangling"})
 
 
+CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
+
+
+def _frontier_models() -> dict[str, Any]:
+    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    return tomllib.loads(text)["frontier_models"]
+
+
+def _doctor_host(home: Path) -> dict[str, str]:
+    """Create valid charter links in `home` and return stubs for the commands `just doctor` runs."""
+    (home / ".agents").mkdir()
+    (home / ".agents/CHARTER.md").write_text("charter")
+    for link in CHARTER_LINKS:
+        (home / link).parent.mkdir(exist_ok=True)
+        (home / link).symlink_to(home / ".agents/CHARTER.md")
+    pins = _frontier_models()
+    digest = pins["local_embedding_digests"]["740m-q8_0"]
+    tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
+    (home / "tags").write_text(json.dumps(tags))
+    (home / "pins").write_text(json.dumps(pins))
+    gateway = "echo gateway-called"
+    gateway_digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
+    query = "-o=json .frontier_models UPSTREAM_MANIFEST.toml"
+    curl = f"-q -fsS --noproxy * --max-time 5 {pins['local_embedding_endpoint']}/api/tags"
+    return {
+        "agentgateway": gateway,
+        "prek": 'echo "prek-called $*"',
+        "yq": f'case "$*" in "{query}") cat "$HOME/pins" ;; '
+        f"*sha256*) echo {gateway_digest} ;; *) exit 9 ;; esac",
+        "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
+    }
+
+
 @pytest.mark.parametrize(
     "case",
     list(EXPECTED_CODEX_PROFILES)
@@ -1189,18 +1222,16 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     elif case == "bad":
         rules["deny"] = marker
     env["CLAUDE_CONFIG_DIR"] = str(claude) if claude.name == "settings" else ""
-    claude.mkdir()
+    stubs = _doctor_host(tmp_path)
+    claude.mkdir(exist_ok=True)
     (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
-    gateway = "echo gateway-called"
-    digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
-    stubs = {"agentgateway": gateway, "yq": f"echo {digest}", "prek": 'echo "prek-called $*"'}
     res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
     assert marker not in res.stdout + res.stderr
     assert res.stdout.count("gateway-called") == 2
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
     if case in {"good", "codex", "claude"}:
         assert res.returncode == 0, res.stderr
-        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*Ollama.*races"
+        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*ports.*races"
         assert re.search(summary, res.stdout.splitlines()[-1])
     elif case in {*EXPECTED_CODEX_PROFILES, "link", "absent"}:
         reason = {"link": "a link", "absent": "missing"}.get(case, "different")
@@ -1210,6 +1241,94 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
         reason = "Write" if case in {"allow", "ask", "deny"} else case
         assert res.returncode and f"CLAUDE_CONFIG_DIR {claude}/settings.json" in res.stderr
         assert f"— {reason}" in res.stderr and "Write(example)" not in res.stderr
+
+
+def _run_doctor_with_good_configs(
+    home: Path, stubs: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    env = {"HOME": str(home), "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}
+    for name in EXPECTED_CODEX_PROFILES:
+        shutil.copy(REPO_ROOT / f"configs/codex/{name}.config.toml", home / ".codex")
+    shutil.copy(REPO_ROOT / "configs/claude/settings.template.json", home / ".claude/settings.json")
+    return _run_just_with_stubs("doctor", home, stubs, env)
+
+
+@pytest.mark.parametrize(
+    ("link", "kind"),
+    [(link, "elsewhere") for link in CHARTER_LINKS]
+    + [(CHARTER_LINKS[0], kind) for kind in ("absent", "hardlink", "dangling", "directory")],
+)
+def test_host_doctor_charter_links(tmp_path: Path, link: str, kind: str) -> None:
+    stubs = _doctor_host(tmp_path)
+    charter, path = tmp_path / ".agents/CHARTER.md", tmp_path / link
+    (charter if kind in {"dangling", "directory"} else path).unlink()
+    if kind == "hardlink":
+        path.hardlink_to(charter)
+    elif kind == "directory":
+        charter.mkdir()
+    elif kind == "elsewhere":
+        (tmp_path / "other").write_text("charter")
+        path.symlink_to(tmp_path / "other")
+    res = _run_doctor_with_good_configs(tmp_path, stubs)
+    assert res.returncode != 0
+    assert f"{path} is not a link to an existing file {charter}" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("models", "ok"),
+    [
+        ({"embeddinggemma-2:740m": "740m-q8_0", "embeddinggemma-2:740m-q8_0": "740m-q8_0"}, True),
+        ({"embeddinggemma-2:740m": "740m-mxfp8"}, True),
+        ({"embeddinggemma-2:740m-q8_0": "740m-q8_0"}, False),
+        ({"embeddinggemma-2:740m": "740m-q8_0", "chat:1b": "0" * 64}, False),
+        ({"embeddinggemma-2:740m": "0" * 64}, False),
+        ({"embeddinggemma-2:740m": None}, False),
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_host_doctor_ollama_has_only_pinned_models(
+    tmp_path: Path, models: dict[str, str | None] | None, ok: bool
+) -> None:
+    stubs = _doctor_host(tmp_path)
+    if models is None:
+        # Ollama did not answer: the text is valid, so only the exit code of curl can tell.
+        stubs["curl"] += "; exit 7"
+    else:
+        pins = _frontier_models()["local_embedding_digests"]
+        entries = [
+            {"name": name} | ({} if tag is None else {"digest": pins.get(tag, tag)})
+            for name, tag in models.items()
+        ]
+        (tmp_path / "tags").write_text(json.dumps({"models": entries}))
+    res = _run_doctor_with_good_configs(tmp_path, stubs)
+    assert (res.returncode == 0) is ok, res.stderr
+    assert ("Ollama on 127.0.0.1:11434 did not answer" in res.stderr) is not ok
+
+
+@pytest.mark.parametrize("kind", ["two documents", "models is an object", "yq fails"])
+def test_host_doctor_rejects_malformed_ollama_input(tmp_path: Path, kind: str) -> None:
+    stubs = _doctor_host(tmp_path)
+    tags = tmp_path / "tags"
+    good = json.loads(tags.read_text())
+    if kind == "two documents":
+        chat = {"models": [{"name": "chat:1b", "digest": "0" * 64}]}
+        tags.write_text(json.dumps(chat) + tags.read_text())
+    elif kind == "models is an object":
+        tags.write_text(json.dumps({"models": {"a": good["models"][0]}}))
+    else:
+        stubs["yq"] = stubs["yq"].replace('/pins" ;;', '/pins"; exit 7 ;;')
+    res = _run_doctor_with_good_configs(tmp_path, stubs)
+    assert res.returncode != 0 and "Validated" not in res.stdout
+
+
+def test_embedding_digests_match_the_adr() -> None:
+    digests = _frontier_models()["local_embedding_digests"]
+    assert set(digests) == {"740m-q8_0", "740m-mxfp8"}
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0002-*.md")).read_text(encoding="utf-8")
+    for tag, digest in digests.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+        assert re.search(rf"manifests/{tag}\) `sha256:{digest}`", adr), tag
 
 
 def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:
