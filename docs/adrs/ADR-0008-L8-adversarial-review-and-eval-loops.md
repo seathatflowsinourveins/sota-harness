@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L8
 ---
 
@@ -18,7 +18,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Decision Outcome
 
-- **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
+- **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `cold_start_required = true` (fresh cold-start session), `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
 - **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group, tested offline in CI via `mockllm/model`) and declarative `promptfoo` (unpinned per-machine CLI; cooled `0.128.0` upstream; manual recipes only, not in `just check` or CI): `configs/evals/promptfooconfig.yaml` runs offline (`echo` provider), and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
 - **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
   - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.

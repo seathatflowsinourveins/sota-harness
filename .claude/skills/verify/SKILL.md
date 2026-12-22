@@ -36,6 +36,7 @@ A cloud session usually lacks those programs, so `just doctor` and `just eval-pr
   (
     set -euo pipefail
     just gateway-validate
+    command -v lsof >/dev/null || { echo "lsof is required" >&2; exit 1; }
     if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN >/dev/null 2>&1; then
       echo "test port already in use" >&2
       exit 1
@@ -121,7 +122,7 @@ Shell variables and `cd` do not persist across separate Bash tool calls. Always 
 )
 ```
 
-To test a different mistake, replace the `# Mistake:` command with the left column below and the command before `|| rc=$?` with the right column. If none of the three fits your change, write your own pair in the same shape.
+To test a different mistake, replace the `# Mistake:` command with the left column below and the command before `|| rc=$?` with the **Must fail** column below. If none of the three fits your change, write your own pair in the same shape.
 
 | Mistake in the copy | Must fail | Expected diagnostic |
 | :--- | :--- | :--- |

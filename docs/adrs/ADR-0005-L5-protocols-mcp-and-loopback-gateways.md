@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L5
 ---
 
@@ -36,7 +36,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
     - **Counted after the reply:** The gateway subtracts the input and output tokens that the provider reports. The request that crosses the limit finishes, and so does every request already running: five parallel requests of 150000 tokens each all got `200`.
     - **Excess is forgotten:** A bucket stops at zero, so tokens used beyond the limit don't reduce the next hour.
     - **Not counted:** A reply without usage numbers, and a request that the client drops before the reply.
-    - **Per model:** Each of the six models has its own bucket, so one client gets up to six times `200000` tokens per hour.
+    - **Per model:** Each of the six models has its own bucket. For one client, `1.2 million` tokens per hour is the combined nominal size of all six per-model buckets, not a ceiling: parallel requests across models can exceed it before their replies are counted.
     - **Not persistent:** The buckets are in the gateway's memory, at most 65536 per rule (`MAX_BUCKETS`). Every restart fills them again, also the automatic one after a crash.
     - **Headers:** On an allowed reply the `x-ratelimit-*` headers show the request limit, even when fewer tokens are left. Only the `429` of the token limit shows the token count.
   - **Admin port off:** The admin port of `1.8.1` has no login. It shows the headers of passing requests, with client and provider keys in clear text, and its API can rewrite a writable config file. Both files therefore set `adminAddr: "off"`, and only the data, stats, and readiness ports listen. The admin UI isn't available. The environment variable `ADMIN_ADDR` would turn the port on again, so the unit keeps it away from the gateway.

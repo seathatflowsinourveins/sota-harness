@@ -2,3 +2,8 @@ title = "sota-harness strict default gitleaks ruleset (zero blanket 40-hex allow
 
 [extend]
 useDefault = true
+
+[[rules]]
+id = "age-pq-secret-key"
+description = "age post-quantum secret key"
+regex = '''AGE-SECRET-KEY-PQ-1[0-9A-Z]+'''

@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L1
 ---
 
@@ -31,7 +31,7 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 | `low` | Routine hygiene and checks | `--effort low` | `-p fast` |
 | `medium` | Straightforward edits and PRs | `--effort medium` | `-p standard` |
 | `high` (default) | Complex engineering, standard blind reviews | `effortLevel`, `upstream-researcher` | `-p deep` |
-| `xhigh` | Deep architecture, security, concurrency, high-stakes blind reviews | `--effort xhigh` (or Claude Code's `max` for the deepest audits), `sota-architect`, `adversarial-verifier` | `-p adversarial` |
+| `xhigh` | Deep architecture, security, concurrency, high-stakes blind reviews | `--effort xhigh`, `sota-architect`, `adversarial-verifier`. For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_routing]` | `-p adversarial` |
 
 ## Consequences
 
