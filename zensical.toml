@@ -1,6 +1,7 @@
 [project]
 site_name = "sota-harness"
 site_description = "Pure-upstream December 2026 SOTA agentic harness foundation (L0-L10)"
+site_url = "https://seathatflowsinourveins.github.io/sota-harness/"
 docs_dir = "docs"
 site_dir = "site"
 use_directory_urls = false
@@ -11,7 +12,7 @@ nav = [
             { "Catalog" = "adrs/CATALOG.md" },
             { "ADR-0001 L0 Toolchain & Zero Self-Invention" = "adrs/ADR-0001-L0-toolchain-secrets-and-zero-self-invention.md" },
             { "ADR-0002 L1 Frontier Model Triad" = "adrs/ADR-0002-L1-frontier-model-triad-and-local-embeddings.md" },
-            { "ADR-0003 L2 Interactive Harnesses & Orca Fleet" = "adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md" },
+            { "ADR-0003 L2 Interactive Harnesses & Stateless Loops" = "adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md" },
             { "ADR-0004 L3-L4 Agentic SDKs & Durable Workflows" = "adrs/ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md" },
             { "ADR-0005 L5 Protocols, MCP & Gateways" = "adrs/ADR-0005-L5-protocols-mcp-and-loopback-gateways.md" },
             { "ADR-0006 L6 Code Graph, Memory & Skills" = "adrs/ADR-0006-L6-code-graph-memory-and-skills.md" },
