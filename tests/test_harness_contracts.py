@@ -1221,7 +1221,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from inspect_ai import eval as inspect_eval
-    from inspect_ai.model import ModelOutput, get_model
+    from inspect_ai.model import ModelOutput, ModelUsage, get_model
 
     from eval_inspect_banked import banked_gateway_hydrogen_smoke
 
@@ -1243,6 +1243,8 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     for name in ("HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         monkeypatch.setenv(name, str(tmp_path))
     monkeypatch.setenv("INSPECT_LOG_DIR", str(tmp_path / "logs"))
+    # A cold cache makes any tiktoken use try the network, even on a machine that has the file.
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-tiktoken"))
     env_names = set(os.environ)
 
     exact = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
@@ -1254,6 +1256,8 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     }
     for completion, expected in cases.items():
         output = ModelOutput.from_content("mockllm/model", completion)
+        # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
+        output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
         model = get_model("mockllm/model", memoize=False, custom_outputs=[output])
         logs = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
         assert logs[0].status == "success", logs[0].error
@@ -1353,6 +1357,7 @@ def test_manifest_matches_locked_uv_versions() -> None:
         "dbos": manifest["layers"]["L3_L4"]["pins"]["dbos"],
         "mcp": manifest["layers"]["L5"]["pins"]["mcp"],
         "inspect-ai": manifest["layers"]["L8"]["pins"]["inspect_ai"],
+        "openai": manifest["layers"]["L8"]["pins"]["openai"],
         "pytest": manifest["layers"]["L8"]["pins"]["pytest"],
         "pytest-xdist": manifest["layers"]["L8"]["pins"]["pytest_xdist"],
         "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],

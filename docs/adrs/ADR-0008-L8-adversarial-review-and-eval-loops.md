@@ -22,13 +22,22 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 - **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group) and declarative `promptfoo`: `configs/evals/promptfooconfig.yaml` runs offline, and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
 - **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
   - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.
-  - **Live:** start the banked gateway (ADR-0005), then run the command below. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `PYTHON_DOTENV_DISABLED=1` stops it from loading a local `.env`, and `--log-dir` keeps logs out of the repository.
+  - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `--log-dir` keeps logs out of the repository. The command needs two separate protections:
+    - **Inherited variables:** `env -i` passes only the variables listed, as `just eval-banked` does. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `OMNIROUTE_MASTER_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables.
+    - **Local `.env` files:** Inspect reads the nearest `.env` at or above the working directory, which `env -i` does not prevent. The command therefore runs in a new temporary directory whose empty, read-only (`0400`) `.env` ends that search, and removes the directory on exit. `PYTHON_DOTENV_DISABLED=1` is only defense in depth: it turns off `load_dotenv()`, but Inspect first calls `dotenv_values()`, which ignores it, and would still apply a relative `INSPECT_LOG_DIR` from any `.env` it found.
 
     ```bash
-    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- \
-      env OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
-      uv run --no-sync inspect eval tests/eval_inspect_banked.py \
-      --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '
+      d="$(mktemp -d)"
+      trap "rm -rf \"\$d\"" EXIT
+      install -m 0400 /dev/null "$d/.env"
+      env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
+        OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 \
+        NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
+        uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" \
+        --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
+        --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+    '
     ```
 - **Parallel Verification:** `pytest` (`9.2.0`) + **`pytest-xdist` (`3.9.0`, `MIT`)** running `-n auto --dist worksteal -q` on both `ubuntu-latest` and `macos-15`, paired with `Hypothesis` (`6.173.3`).
 - **Native Review Lifecycle:**
