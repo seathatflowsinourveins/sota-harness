@@ -1767,7 +1767,9 @@ def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) ->
 if names != {allowed!r}:
     sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
 options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
-if options != ["exec", "--profile", "banked_api", "--only", "OMNIROUTE_MASTER_API_KEY"]:
+if options != [
+    "exec", "--no-defaults", "--profile", "banked_api", "--only", "OMNIROUTE_MASTER_API_KEY"
+]:
     sys.exit("fnox got unexpected options")
 if command[0] != "uv":
     sys.exit("fnox must start uv directly, not through a shell or env")
@@ -2073,3 +2075,52 @@ def test_opa_live_policy_allows_repo() -> None:
         check=True,
     )
     assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
+
+
+def test_adr0008_live_eval_uses_only_the_banked_profile() -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
+    commands = re.findall(r"^ *(fnox exec .*?) -- \\$", adr, re.MULTILINE)
+    assert commands == [
+        "fnox exec --no-defaults --profile banked_api --only OMNIROUTE_MASTER_API_KEY"
+    ]
+
+
+def test_pyproject_floors_match_manifest_pins() -> None:
+    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "layers"
+    ]
+    groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "dependency-groups"
+    ]
+    floors = {
+        req.name: [spec.version for spec in req.specifier if spec.operator == ">="]
+        for req in (Requirement(dep) for deps in groups.values() for dep in deps)
+    }
+    for layer, pin in (
+        ("L8", "hypothesis"),
+        ("L8", "openai"),
+        ("L9", "opentelemetry_api"),
+        ("L9", "opentelemetry_sdk"),
+    ):
+        name = pin.replace("_", "-")
+        assert floors[name] == [layers[layer]["pins"][pin]], f"pyproject.toml floor drift: {name}"
+
+
+def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
+    soul = (REPO_ROOT / "configs" / "fleet" / "SOUL_BASE.md").read_text(encoding="utf-8")
+    bullets = dict(re.findall(r"^- \*\*(.+?):\*\* (.+)$", soul, re.MULTILINE))
+    invention = bullets["Zero Self-Invention"]
+    for phrase in (
+        "outside `tests/`, zero custom script files",
+        *(f"`{extension}`" for extension in BANNED_SCRIPT_EXTENSIONS),
+        "`#!` shebang files",
+        "`100755` executables",
+        "Install, integrate, and reference SOTA upstream frameworks directly "
+        "(never reimplement or wrap them)",
+    ):
+        assert phrase in invention, f"Missing {phrase!r} in Zero Self-Invention"
+    gates = bullets["Primary-Source Evidence & Autonomous Execution"]
+    freeze = (
+        "active freeze gates (such as the `seathatflowsinourveins/noesis#622` freeze-lift comment)"
+    )
+    assert freeze in gates.partition("pause only for irreducible gates")[2]
