@@ -12,7 +12,7 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 
 ## Considered Options
 
-- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and cut CI feedback from `>23m` to sub-minute runs.
+- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and cut CI feedback from `>23m` to ~1-minute runs.
 - **Serial `pytest` and same-family/self-review** — Rejected due to blind spots and slow macOS CI feedback.
 - **Custom LLM-as-judge Python harnesses** — Rejected in favor of upstream `inspect-ai` and declarative `promptfoo`.
 
