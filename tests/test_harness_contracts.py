@@ -1089,7 +1089,7 @@ def test_project_claude_skills_contract() -> None:
         assert isinstance(meta["description"], str) and meta["description"].strip(), rel
         for ref in ("just gateway-validate", "just check", "REVIEW.md"):
             # A sentence may end right after the reference, but a longer name must not match.
-            ref_re = rf"(?<![A-Za-z0-9_.-]){re.escape(ref)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+            ref_re = rf"(?<![A-Za-z0-9_.:~/-]){re.escape(ref)}(?![A-Za-z0-9_:~/-]|\.[A-Za-z0-9_])"
             assert re.search(ref_re, match.group(2)), f"Missing {ref} reference in {rel}"
         # The decoded values are scanned too, because YAML escapes hide text from a raw scan.
         for scanned in (text, meta["name"], meta["description"]):
