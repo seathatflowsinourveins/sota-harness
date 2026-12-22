@@ -109,7 +109,7 @@ EXPECTED_MCP_CONFIG = {
         "type": "stdio",
         "command": "xerj",
         "args": ["mcp", "--no-autostart", "--disable-feedback"],
-        "env": {"XERJ_URL": "http://127.0.0.1:9200"},
+        "env": {"XERJ_URL": "http://127.0.0.1:9210"},
     },
 }
 EXPECTED_CLAUDE_SETTINGS_KEYS = {
@@ -1011,7 +1011,7 @@ def test_project_mcp_json_strict_stdio_allowlist() -> None:
     xerj_url = urlparse(servers["xerj"]["env"]["XERJ_URL"])
     assert xerj_url.scheme == "http"
     assert xerj_url.hostname in ALLOWED_HOSTS
-    assert xerj_url.port == 9200
+    assert xerj_url.port == 9210
     assert xerj_url.port not in FORBIDDEN_PORTS
 
 
