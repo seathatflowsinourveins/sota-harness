@@ -117,6 +117,51 @@ EXPECTED_FLEET_BOT_COUNTS = {
     "air_gapped_personal_bots": 1,
     "transition_freeze_active_bot_cap": 13,
 }
+# ADR-0010 custody values, pinned here so that editing both manifests together still fails.
+CANONICAL_TRADING_REPO = "seathatflowsinourveins/noesis"
+CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
+CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
+EXPECTED_FLEET_KEYS = {
+    "schema_version",
+    "topology",
+    "target_ecosystem_front_door_bots",
+    "air_gapped_personal_bots",
+    "transition_freeze_active_bot_cap",
+    "ephemeral_worktree_lifecycle",
+    "cold_start_opposite_family_review",
+    "deterministic_sensor_gate",
+    "mac_broker_ports",
+    "lanes",
+    "lead",
+    "review_plane",
+    "pools",
+    "local_embeddings",
+}
+EXPECTED_FLEET_TABLE_KEYS = {
+    "lanes": {"harness_l0_l10", "trading_l11", "air_gapped_personal"},
+    "lead": {"name", "role", "host", "runtime", "model", "effort"},
+    "review_plane": {
+        "author_reviewer_rule",
+        "same_family_waiver_permitted",
+        "cold_start_required",
+        "max_fix_rounds",
+        "pass_threshold",
+    },
+    "pools": {"mac", "wsl"},
+    "local_embeddings": {"runtime", "endpoint", "model", "local_chat_models"},
+}
+EXPECTED_FLEET_POOL_KEYS = {
+    "mac": {"host", "worker_mode", "primary_models"},
+    "wsl": {
+        "host",
+        "lead",
+        "worker_mode",
+        "primary_models",
+        "trading_repo_isolation",
+        "freeze_until_utc",
+        "freeze_lift_signal",
+    },
+}
 REQUIRED_SOUL_BASE_REFS = (
     "AGENTS.md",
     "REVIEW.md",
@@ -471,6 +516,12 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     )
     l2 = manifest["layers"]["L2"]
     l10_l11 = manifest["layers"]["L10_L11"]
+    assert fleet.keys() == EXPECTED_FLEET_KEYS
+    for table, expected_keys in EXPECTED_FLEET_TABLE_KEYS.items():
+        assert fleet[table].keys() == expected_keys, f"Unexpected keys in [{table}]"
+    for pool_name, expected_keys in EXPECTED_FLEET_POOL_KEYS.items():
+        pool_keys = fleet["pools"][pool_name].keys()
+        assert pool_keys == expected_keys, f"Unexpected keys in [pools.{pool_name}]"
     assert fleet["schema_version"] == "2.0.0"
     assert "active_bot_cap" not in fleet
     assert "fleet_active_bots" not in l2
@@ -486,15 +537,20 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert type(fleet["mac_broker_ports"]) is int and fleet["mac_broker_ports"] == 0
 
     lanes = fleet["lanes"]
-    assert set(lanes.keys()) == {"harness_l0_l10", "trading_l11", "air_gapped_personal"}
+    assert lanes["harness_l0_l10"] == "seathatflowsinourveins/sota-harness"
     assert lanes["harness_l0_l10"] == f"{manifest['owner']}/sota-harness"
-    assert lanes["trading_l11"] == l10_l11["trading_repo"]
+    assert lanes["trading_l11"] == CANONICAL_TRADING_REPO
     assert lanes["air_gapped_personal"] == "noesis-atelier"
 
     lead = fleet["lead"]
+    assert lead["name"] == "MASTER"
     assert lead["role"] == "thin_stateless_front_door_dispatcher"
+    assert lead["host"] == "wsl"
+    assert lead["runtime"] == "claude-code"
     assert lead["runtime"] in RUNTIME_MODELS
+    assert lead["model"] == "claude-opus-5-6"
     assert lead["model"] in RUNTIME_MODELS[lead["runtime"]]
+    assert lead["effort"] == "xhigh"
 
     review = fleet["review_plane"]
     assert review["author_reviewer_rule"] == "author_family != reviewer_family"
@@ -510,12 +566,18 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         for model in pool["primary_models"]:
             assert model in CHAT_FRONTIER_MODELS
     wsl = fleet["pools"]["wsl"]
-    assert wsl["trading_repo_isolation"] == l10_l11["trading_repo"]
-    assert wsl["freeze_until_utc"] == l10_l11["freeze_until_utc"]
-    assert wsl["freeze_lift_signal"] == l10_l11["freeze_lift_signal"]
+    assert fleet["pools"]["mac"]["host"] == "darwin-arm64"
+    assert wsl["host"] == "linux-x86_64"
+    assert wsl["lead"] == "MASTER"
+    assert l10_l11["trading_repo"] == CANONICAL_TRADING_REPO
+    assert wsl["trading_repo_isolation"] == CANONICAL_TRADING_REPO
+    for custody in (l10_l11, wsl):
+        assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
+        assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
 
     embeddings = fleet["local_embeddings"]
-    assert embeddings["model"] in EMBEDDING_MODELS
+    assert embeddings["runtime"] == "ollama"
+    assert embeddings["model"] == "embeddinggemma-2:740m"
     assert embeddings["local_chat_models"] is False
     assert embeddings["endpoint"] == "http://127.0.0.1:11434"
 
