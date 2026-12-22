@@ -30,3 +30,19 @@ Live trading execution services run on WSL2 and are protected under an active sw
 ## Consequences
 
 - Zero disruption to active 24/5 live lossless protection or ungated 24/5 paper lanes while `sota-harness` establishes a clean zero-legacy `L0`–`L10` foundation immediately.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [noesis#622 freeze notice](https://github.com/seathatflowsinourveins/noesis/pull/622#issuecomment-7928056195) | Repository evidence | — | Posted 2026-12-21T22:01:42Z. Holds merges to listed `noesis` paths until a further comment there says the paper switch is done. Its 21:00 UTC time is the earliest for re-landing `noesis#621`. |
+| [sota-harness PR #2 comment](https://github.com/seathatflowsinourveins/sota-harness/pull/2#issuecomment-7935424878) | Repository evidence | — | Posted 2026-12-22T03:14:21Z. States that the end of the freeze is announced as a comment on `noesis#622`, not by the clock. |
+| [perspective-dev/perspective](https://github.com/perspective-dev/perspective) | Apache-2.0 | — | Active, not archived. Not installed here yet. |
+| [TradingView MCP docs](https://www.tradingview.com/mcp/docs/) | Proprietary service | — | Vendor documentation for the official endpoint, which returns HTTP 401 without sign-in. It limits use to personal use and rules out automated trading and trading decisions. |
+| [ranaroussi/yfinance](https://github.com/ranaroussi/yfinance) | Apache-2.0 | — | Rejected in `[layers.L10_L11].rejected`. Not a license finding. |
+| [mementum/backtrader](https://github.com/mementum/backtrader) | GPL-3.0-or-later | — | Rejected in `[layers.L10_L11].rejected`. Last push 2024-08-19. License from its `setup.py`. |
+| [polakowo/vectorbt](https://github.com/polakowo/vectorbt) | Apache-2.0 with Commons Clause | — | Rejected in `[layers.L10_L11].rejected`. The Commons Clause restricts selling, so it is not OSI-approved; terms taken from its `LICENSE.md`. |
+| [TA-Lib/ta-lib-python](https://github.com/TA-Lib/ta-lib-python) | BSD-2-Clause | — | Rejected in `[layers.L10_L11].rejected`. Not a license finding. |
+| [ccxt/ccxt](https://github.com/ccxt/ccxt) | MIT | — | Rejected in `[layers.L10_L11].rejected`. Not a license finding. |

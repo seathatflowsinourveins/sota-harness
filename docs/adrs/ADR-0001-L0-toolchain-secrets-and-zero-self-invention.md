@@ -23,8 +23,10 @@ Adopt a strictly declarative `L0` foundation powered solely by verified OSI upst
 - **`mise` (`2026.12.8` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an offline check that `mise.lock` is complete and consistent with `mise.toml`. It downloads nothing and does not verify any artifact digest.
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`).
-  - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It does not filter exact pins, and it does not consider the age of a `python-build-standalone` build.
-- **Python cooldown exemption:** Python `3.13.18` is an [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) (2026-10-25). `mise.lock` pins its `python-build-standalone` build `20261215` (published `2026-12-15T21:46:23Z`), a later rebuild of the same version, as an explicit Lockfiles-7d exemption reaching 7d cooldown `2026-12-22T21:47:00Z`.
+  - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It does not filter exact pins. With `python.compile` unset, as here, it also does not consider the age of a `python-build-standalone` build.
+- **Python cooldown exemption:** For the floating request `python = "3.13"`, `mise`'s Python backend resolves the latest upstream build tag regardless of `minimum_release_age` (with `python.compile` unset, as here). `mise lock` therefore selected `python-build-standalone` build `20261215` (published `2026-12-15T21:46:23Z`) over the already-cooled build `20261211`.
+  - Both builds deliver Python `3.13.18`, the [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) of 2026-10-25. Build `20261215` adds packaging fixes, not a new Python 3.13 CVE patch.
+  - It is an explicit Lockfiles-7d exemption. The 7d cooldown clears `2026-12-22T21:46:23Z`, recorded conservatively as `2026-12-22T21:47:00Z`.
 - **`uv` (`0.13.14`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`).
 - **`fnox` (`1.52.0`) + `age`** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`)** reading `justfile`.
@@ -34,3 +36,23 @@ Adopt a strictly declarative `L0` foundation powered solely by verified OSI upst
 
 - Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --group dev`).
 - GitHub Pro on personal account `seathatflowsinourveins` (public repos) provides unlimited free CI minutes and full rulesets at `$0.00/mo`.
+
+## Primary-Source Evidence
+
+Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+| Upstream | License | Version | Proof / status |
+| :--- | :--- | :--- | :--- |
+| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.8) | MIT | `2026.12.8` | Released 2026-12-14. Pinned in both CI jobs. |
+| [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.14) | MIT OR Apache-2.0 | `0.13.14` | Released 2026-12-10. License from its `Cargo.toml`. `mise.lock` digests match GitHub's for both platforms. |
+| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.52.0) | MIT | `1.52.0` | Released 2026-12-07. `mise.lock` digests match GitHub's for both platforms. |
+| [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | — | Active, not archived. |
+| [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | Released 2026-12-07. `mise.lock` digests match GitHub's for both platforms. |
+| [casey/just](https://github.com/casey/just/releases/tag/1.59.0) | CC0-1.0 | `1.59.0` | Released 2026-10-15. `mise.lock` digests match GitHub's for both platforms. CC0-1.0 is a public-domain dedication that is not OSI-approved. |
+| [mikefarah/yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | MIT | `4.55.1` | Released 2026-12-13. `mise.lock` digests match GitHub's for both platforms. |
+| [python-build-standalone 20261215](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) | MPL-2.0 | `3.13.18` | Published 2026-12-15T21:46:23Z. `linux-x64` `sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7`; `macos-arm64` `sha256:d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8`. |
+| [python-build-standalone 20261211](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211) | MPL-2.0 | `3.13.18` | Published 2026-12-11T16:06:23Z. Already cooled, not selected by `mise lock`. |
+| [python-poetry/poetry](https://github.com/python-poetry/poetry), [pypa/pipenv](https://github.com/pypa/pipenv) | MIT | — | Rejected in favor of `uv`. Both are active; this is not a license or security finding. |
+
+- OSI approval is taken from the [SPDX License List](https://spdx.org/licenses/).
+- **Open point:** the decision above calls every `L0` tool OSI-licensed, but `just` is CC0-1.0. No exception has been recorded yet.

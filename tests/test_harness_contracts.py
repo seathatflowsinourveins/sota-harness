@@ -126,6 +126,7 @@ REQUIRED_MADR_SECTIONS = (
     "## Considered Options",
     "## Decision Outcome",
     "## Consequences",
+    "## Primary-Source Evidence",
 )
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
@@ -301,6 +302,8 @@ def test_bounded_ten_madr_adrs() -> None:
         assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
         for section in REQUIRED_MADR_SECTIONS:
             assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
+        evidence = text.split("\n## Primary-Source Evidence\n", 1)[1].split("\n## ", 1)[0]
+        assert "https://" in evidence, f"Missing https:// upstream citation in {adr.name}"
         assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
 
 
