@@ -1,0 +1,23 @@
+id: ban-legacy-imports
+language: python
+severity: error
+message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
+rule:
+  any:
+    - { kind: import_statement, regex: '\b(?:litellm|langchain|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|streamlit|dash|ccxt)\b' }
+    - { kind: import_from_statement, regex: '^from\s+(?:litellm|langchain|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|streamlit|dash|ccxt)\b' }
+ignores:
+  - tests/**
+---
+id: ban-wildcard-bind
+language: yaml
+severity: error
+message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
+rule:
+  any:
+    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
+    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
+    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+ignores:
+  - .github/**
+  - rules/**

@@ -1,0 +1,4 @@
+title = "sota-harness strict default gitleaks ruleset (zero blanket 40-hex allowlists)"
+
+[extend]
+useDefault = true

@@ -1,0 +1,14 @@
+# Pure-upstream Codex CLI template (normal-speed Standard service).
+model = "gpt-6.3-astra"
+model_reasoning_effort = "high"
+service_tier = "default"
+
+[features]
+fast_mode = false
+
+[goals]
+max_goal_token_budget = 2000000
+
+[agents]
+default_subagent_model = "gpt-6.3-astra"
+max_concurrent_threads_per_session = 6

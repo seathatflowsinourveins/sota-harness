@@ -1,0 +1,45 @@
+# Compatible with j178/prek 0.6.1+ (pure upstream hooks, zero custom repo scripts).
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format check
+        entry: uv run --no-sync ruff format --check
+        language: system
+        types: [python]
+      - id: ruff-check
+        name: ruff lint
+        entry: uv run --no-sync ruff check
+        language: system
+        types: [python]
+      - id: ty-check
+        name: ty type check
+        entry: uv run --no-sync ty check
+        language: system
+        pass_filenames: false
+      - id: ast-grep
+        name: ast-grep structural guard
+        entry: ast-grep scan --config sgconfig.yml
+        language: system
+        pass_filenames: false
+      - id: opa-test
+        name: opa policy test
+        entry: opa test --fail-on-empty policy
+        language: system
+        pass_filenames: false
+      - id: actionlint
+        name: actionlint workflows
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/
+        pass_filenames: false
+      - id: zizmor
+        name: zizmor workflow audit
+        entry: env ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
+        language: system
+        pass_filenames: false
+      - id: gitleaks
+        name: gitleaks secret scan
+        entry: gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
+        language: system
+        pass_filenames: false

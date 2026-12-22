@@ -1,0 +1,23 @@
+# Loopback-only API-key agentgateway template (0% consumer OAuth permitted).
+# Binds strictly to 127.0.0.1:20128.
+binds:
+  - address: "127.0.0.1"
+    port: 20128
+    listeners:
+      - name: banked-api-loopback
+        protocol: HTTP
+        routes:
+          - name: health
+            matches:
+              - path:
+                  exact: /healthz
+            policies:
+              directResponse:
+                status: 200
+                body: ok
+          - name: ollama-embeddings
+            matches:
+              - path:
+                  pathPrefix: /v1/embeddings
+            backends:
+              - host: "127.0.0.1:11434"

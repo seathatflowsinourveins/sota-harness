@@ -1,0 +1,19 @@
+# Declarative Promptfoo offline/banked-API evaluation template.
+description: "sota-harness zero-legacy & pure-upstream contract check"
+
+providers:
+  - id: echo
+
+prompts:
+  - "{{prompt}}"
+
+tests:
+  - vars:
+      prompt: "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
+    assert:
+      - type: contains
+        value: "claude-opus-5-6"
+      - type: not-contains
+        value: "litellm"
+      - type: not-contains
+        value: "langchain"
