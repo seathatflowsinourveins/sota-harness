@@ -39,7 +39,7 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
       env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
         GATEWAY_GEMINI_BASE_URL=http://127.0.0.1:20128/v1 \
         NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
-        fnox --no-defaults --profile banked_api exec --only GATEWAY_GEMINI_API_KEY -- \
+        fnox exec --no-defaults --profile banked_api --only GATEWAY_GEMINI_API_KEY -- \
         uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" \
         --model openai-api/gateway-gemini/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
         --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 \
