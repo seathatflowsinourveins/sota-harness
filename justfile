@@ -115,11 +115,16 @@ doctor: gateway-validate prek-validate
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 
+# Shell function that prints the SHA-256 of a file. Linux has sha256sum, macOS has shasum.
+sha256 := 'sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi <"$1" | cut -d" " -f1; }'
+
 # Refuses to run an agentgateway binary whose SHA-256 is not the one pinned in UPSTREAM_MANIFEST.toml.
 # Validates temporary copies with placeholder keys, so the tracked configs are never written to.
+# Refuses a banked config whose SHA-256 is not the pinned one, so every change to it needs a reviewed pin.
 gateway-validate:
     #!/usr/bin/env bash
     set -euo pipefail
+    {{sha256}}
     case "$(uname -s)-$(uname -m)" in
       Darwin-arm64) platform=darwin_arm64 ;;
       Linux-x86_64) platform=linux_amd64 ;;
@@ -127,8 +132,7 @@ gateway-validate:
     esac
     bin="$(command -v agentgateway)" || { echo "agentgateway is not installed" >&2; exit 1; }
     want="$(yq -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
-    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
-    got="${got%% *}"
+    got="$(sha256 "$bin")"
     if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$got" != "$want" ]]; then
       echo "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)" >&2
       exit 1
@@ -136,19 +140,29 @@ gateway-validate:
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
     cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
+    want="$(yq -r .layers.L5.gateway_banked_config_sha256 UPSTREAM_MANIFEST.toml)"
+    got="$(sha256 "$tmp/agentgateway.banked.yaml")"
+    if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$got" != "$want" ]]; then
+      echo "agentgateway.banked.yaml SHA-256 mismatch: expected $want, got $got" >&2
+      exit 1
+    fi
     "$bin" --validate-only -f "$tmp/agentgateway.yaml"
-    OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+    STATE_DIRECTORY="$tmp" \
+      GATEWAY_OPENAI_API_KEY=placeholder-1 GATEWAY_ANTHROPIC_API_KEY=placeholder-2 GATEWAY_GEMINI_API_KEY=placeholder-3 \
+      OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
-# Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
-# after its type, mode, and SHA-256 pass, and then sees placeholder keys instead of the caller's environment.
+# Checks the staged runtime copies and the count file used by configs/systemd/sota-agentgateway.service. The
+# binary runs only after every check passed, and then sees placeholder keys instead of the caller's environment.
 [positional-arguments]
-gateway-validate-runtime bin config yq_bin="yq":
+gateway-validate-runtime bin config database yq_bin="yq":
     #!/usr/bin/env bash
     set -euo pipefail
+    {{sha256}}
     bin="$1"
     config="$2"
-    yq_bin="${3:-yq}"
+    database="$3"
+    yq_bin="${4:-yq}"
     fail() { echo "gateway-validate-runtime: $*" >&2; exit 1; }
     mode_of() {
       case "$(uname -s)" in
@@ -173,19 +187,42 @@ gateway-validate-runtime bin config yq_bin="yq":
     esac
     yq_path="$(command -v "$yq_bin")" || fail "yq is not installed: $yq_bin"
     want="$("$yq_path" -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
-    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
-    got="${got%% *}"
+    got="$(sha256 "$bin")"
     [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)"
-    exec env -i PATH=/usr/local/bin:/usr/bin:/bin \
-      OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+    want="$("$yq_path" -r .layers.L5.gateway_banked_config_sha256 UPSTREAM_MANIFEST.toml)"
+    got="$(sha256 "$config")"
+    [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "config SHA-256 mismatch: expected $want, got $got ($config)"
+    # The gateway puts this path into a quoted YAML string and a URL, where characters such as % ? \ and " would
+    # change it. It would then open another file than the one checked here.
+    [[ "$database" =~ ^/[-A-Za-z0-9/._+@:=,\ ]*$ ]] || fail "count file path must be absolute and may contain only letters, digits, spaces, and / . _ + @ : = , -: $database"
+    # The gateway would start a missing, emptied, or foreign count file again at zero. ADR-0005 creates the file
+    # with the SQLite application id "SHGB", which stands in bytes 68 to 71 of the header.
+    [[ ! -L "$database" && -f "$database" ]] || fail "count file is a link, missing, or not a regular file: $database"
+    header="$(od -An -v -tx1 -N72 -- "$database" | tr -d ' \n')"
+    [[ "$header" == 53514c69746520666f726d6174203300*53484742 ]] || fail "count file is not this gateway's SQLite file: $database"
+    # --validate-only never opens the database, so this path is not created.
+    exec env -i PATH=/usr/local/bin:/usr/bin:/bin STATE_DIRECTORY=/nonexistent \
+      GATEWAY_OPENAI_API_KEY=placeholder-1 GATEWAY_ANTHROPIC_API_KEY=placeholder-2 GATEWAY_GEMINI_API_KEY=placeholder-3 \
+      OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
-# Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
-# provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo
+# Calls one real model, named on the command line, through the running banked gateway, for example
+# `just eval-banked gemini/gemini-4-hydrogen`. `env -i` passes only the variables listed here, so no provider
+# key or proxy setting gets through. fnox then adds only that provider's client key and starts promptfoo
 # directly, with no shell or `env` after it, so the key is never a process argument and no trace prints it.
-# BANKED_EVAL_KEY_NAME is the name of the key's variable. DOTENV_PATH stops promptfoo from loading a local .env.
-eval-banked:
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
+# The pattern accepts only the models that the gateway routes. BANKED_EVAL_KEY_NAME is the name of the key's
+# variable. DOTENV_PATH stops promptfoo from loading a local .env.
+[positional-arguments]
+[arg("model", pattern='anthropic/claude-opus-5-6|anthropic/claude-sonnet-5-6|gemini/gemini-4-carbon|gemini/gemini-4-hydrogen|gemini/gemini-4-neon|openai/gpt-6\.3-astra')]
+eval-banked model:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+      openai/*) key=GATEWAY_OPENAI_API_KEY ;;
+      anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;
+      gemini/*) key=GATEWAY_GEMINI_API_KEY ;;
+    esac
+    exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_MODEL="$1" BANKED_EVAL_KEY_NAME="$key" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only "$key" -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
 # OpenAI review for changes authored by another model family.
 review-codex:

@@ -1,11 +1,11 @@
 # Promptfoo eval that calls a real model through the loopback banked-key gateway.
-# Start the gateway as described in configs/gateway/agentgateway.banked.yaml, then run `just eval-banked`.
-# The recipe sets the variable below to the name of the variable that holds the gateway's client key.
-# Promptfoo never receives a provider key.
+# Start the gateway as described in configs/gateway/agentgateway.banked.yaml, then run `just eval-banked <provider>/<model>`.
+# The recipe sets both variables below: the model named on the command line, and the name of the variable
+# that holds the gateway's client key for that provider. Promptfoo never receives a provider key.
 description: "sota-harness Frontier Triad check through the banked gateway"
 
 providers:
-  - id: openai:chat:gemini/gemini-4-hydrogen
+  - id: "openai:chat:{{env.BANKED_EVAL_MODEL}}"
     config:
       apiBaseUrl: http://127.0.0.1:20128/v1
       apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}"

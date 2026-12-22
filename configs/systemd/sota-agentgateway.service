@@ -1,12 +1,15 @@
 [Unit]
 Description=sota-harness Loopback Banked-API Gateway (agentgateway v1.8.1, 0% OAuth)
 After=network.target
+AssertPathExists=%S/sota-agentgateway/budgets.db
 
 [Service]
 Type=simple
 WorkingDirectory=%h/sota-harness
 RuntimeDirectory=sota-agentgateway
 RuntimeDirectoryMode=0700
+StateDirectory=sota-agentgateway
+StateDirectoryMode=0700
 UMask=0077
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=NO_PROXY=127.0.0.1
@@ -15,8 +18,8 @@ UnsetEnvironment=JUST_DRY_RUN ADMIN_ADDR STATS_ADDR READINESS_ADDR HTTP_PROXY HT
 ExecStartPre=/usr/bin/rm -f %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml
 ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway %t/sota-agentgateway/agentgateway
 ExecStartPre=/usr/bin/install -m 0400 %h/sota-harness/configs/gateway/agentgateway.banked.yaml %t/sota-agentgateway/agentgateway.banked.yaml
-ExecStartPre=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h %h/.local/share/mise/installs/just/1.59.0/just --justfile %h/sota-harness/justfile --working-directory %h/sota-harness gateway-validate-runtime %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml %h/.local/share/mise/installs/yq/4.55.1/yq
-ExecStart=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 %h/.local/share/mise/installs/fnox/1.53.0/fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- %t/sota-agentgateway/agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml
+ExecStartPre=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h %h/.local/share/mise/installs/just/1.59.0/just --justfile %h/sota-harness/justfile --working-directory %h/sota-harness gateway-validate-runtime %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml %S/sota-agentgateway/budgets.db %h/.local/share/mise/installs/yq/4.55.1/yq
+ExecStart=/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 STATE_DIRECTORY=%S/sota-agentgateway %h/.local/share/mise/installs/fnox/1.53.0/fnox --no-defaults --profile banked_api exec --only GATEWAY_OPENAI_API_KEY,GATEWAY_ANTHROPIC_API_KEY,GATEWAY_GEMINI_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- %t/sota-agentgateway/agentgateway -f %t/sota-agentgateway/agentgateway.banked.yaml
 ExecStopPost=-/usr/bin/rm -f %t/sota-agentgateway/agentgateway %t/sota-agentgateway/agentgateway.banked.yaml
 Restart=on-failure
 RestartSec=5s
