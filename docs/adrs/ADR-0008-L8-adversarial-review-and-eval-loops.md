@@ -12,17 +12,18 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Considered Options
 
-- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run at about one minute (measured run below).
+- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run under two minutes (measured run below).
 - **Serial `pytest` and same-family/self-review** — Rejected due to shared blind spots and because a serial run uses only one CPU core.
 - **Custom LLM-as-judge Python harnesses** — Rejected in favor of upstream `inspect-ai` and declarative `promptfoo`.
 
 ## Decision Outcome
 
-- **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `cold_start_required = true` (fresh cold-start session), `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
+- **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `cold_start_required = true` (fresh cold-start session), `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker that a replacement PR inherits. The verdict comment names the reviewer's and every author's model and the full head SHA.
 - **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group, tested offline in CI via `mockllm/model`) and declarative `promptfoo` (unpinned per-machine CLI; cooled `0.128.0` upstream; manual recipes only, not in `just check` or CI): `configs/evals/promptfooconfig.yaml` runs offline (`echo` provider), and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
 - **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
   - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.
-  - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `--log-dir` keeps logs out of the repository. The command needs two separate protections:
+  - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `--log-dir` keeps logs out of the repository. The command needs a limit on retries and two separate protections:
+    - **Retries and timeouts:** By default Inspect repeats a failed request without an end. The options below allow at most two requests per sample and end a request without an answer after five minutes.
     - **Inherited variables:** `env -i` runs before `fnox` and passes only the variables listed. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `OMNIROUTE_MASTER_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables. `fnox` then starts `uv` directly, with no shell or `env` after it, so an inherited `SHELLOPTS=xtrace` cannot trace the key and the key is never a process argument (CWE-214). `fnox` reads its global configuration under `HOME`, and any `fnox.toml` at or above the repository root overrides it. If `fnox` or `uv` is a mise shim, mise adds the variables from its own `[env]` settings, so keep proxy, `INSPECT_*`, and provider key variables out of those.
     - **Local `.env` files:** Inspect reads the nearest `.env` at or above the working directory, which `env -i` does not prevent. The command therefore runs in a new temporary directory whose empty, read-only (`0400`) `.env` ends that search. The subshell removes the directory on exit, including after Ctrl-C, and does not change the calling shell. `PYTHON_DOTENV_DISABLED=1` is only defense in depth: it turns off `load_dotenv()`, but Inspect first calls `dotenv_values()`, which ignores it, and would still apply a relative `INSPECT_LOG_DIR` from any `.env` it found.
 
@@ -38,6 +39,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
         fnox exec --no-defaults --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- \
         uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" \
         --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
+        --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 \
         --log-dir "${TMPDIR:-/tmp}/inspect-logs"
     )
     ```
@@ -47,13 +49,14 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
   - **Settings:** `max_examples=25`, `derandomize=True` (a fixed seed), and `database=None` (no example database for parallel workers to share). They use no network.
 - **Native Review Lifecycle:**
   1. **Before the PR:** Run `just check`, then `/code-review`. It follows the root `REVIEW.md` from the default branch on `origin`, so a PR is not reviewed under its own `REVIEW.md` changes. `claude ultrareview --no-post` (`just review-ultra`) is optional; it runs in Anthropic's cloud, needs a claude.ai sign-in, and may use paid credits. Run parallel work in isolated worktrees with `claude --bg --worktree` and use `claude rm` only after ADR-0003 permits removal.
-  2. **Merge gate:** The reviewer comes from another model family than the author and reviews the exact final head SHA. OpenAI reviews use `codex review --base main` (`just review-codex`) or `codex exec -p deep`, and `codex exec -p adversarial` for high-stakes changes. Anthropic reviews use `claude ultrareview <PR> --no-post` or the `adversarial-verifier` agent. Without a PR number, `claude ultrareview` reviews the local branch including uncommitted changes, and `codex review` always reads the local checkout, so run local reviews from a clean checkout of the final SHA. Hosted CI must also be green: `protect-main` (`30185270`) requires the Linux and macOS jobs, and Socket Security reports alongside them.
+  2. **Merge gate:** The reviewer comes from another model family than the author and reviews the exact final head SHA. OpenAI reviews use `codex review --base main` (`just review-codex`) or `codex exec -p deep`, and `codex exec -p adversarial` for high-stakes changes. Anthropic reviews use `claude ultrareview <PR> --no-post` or the `adversarial-verifier` agent. Without a PR number, `claude ultrareview` reviews the local branch including uncommitted changes, and `codex review` always reads the local checkout, so run local reviews from a clean checkout of the final SHA. `--no-post` stops `claude ultrareview` from posting, and the agent has no shell, so the session that ran the review posts the verdict comment. Hosted CI must also be green: `protect-main` (`30185270`) requires the Linux and macOS jobs, and Socket Security reports alongside them.
   3. **Event automations:** Orca automations start on `github.pr_opened`, `github.pr_ready`, `github.ci_failed`, `github.pr_merged`, and `github.security_alert`. PRs opened by the connected account also need a `from=me` filter. Automations help with triage and never replace the merge gate; a review by the author's own model family does not count.
   4. **Rule compounding:** `/eval-builder` replays past PRs whose bugs were later fixed or reverted, and shows which ones `/code-review` catches. Use its recall and noise results to refine `REVIEW.md` before merging a new rule. The vendor advises at least 20 bug-introducing PRs and as many healthy ones, which this repository does not have yet. It needs Claude Code `2.1.347` or later, a paid Claude subscription with `ANTHROPIC_API_KEY` unset (Lane-1 OAuth), telemetry left on, and a full git clone.
 
 ## Consequences
 
-- Independent defect discovery before every merge, and macOS + Linux feedback in about one minute (measured run below).
+- `REVIEW.md` requires independent defect discovery before every merge. GitHub does not enforce it, and a missing verdict comment shows only afterwards: PR #19 was merged without one.
+- macOS + Linux feedback arrives in under two minutes (measured run below).
 
 ## Primary-Source Evidence
 
@@ -68,7 +71,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist/releases/tag/v3.9.0) | MIT | `3.9.0` | Released 2026-12-11. Locked in `uv.lock`. |
 | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis/releases/tag/v6.174.1) | MPL-2.0 | `6.174.1` | Released 2026-12-15 (all PyPI wheels and sdist `<= 2026-12-15T08:09:28.56Z`). Locked in `uv.lock`; identifier taken from PyPI. |
 | [protect-main ruleset](https://github.com/seathatflowsinourveins/sota-harness/rules/30185270) | Repository setting | `30185270` | Read through the authenticated GitHub API: active on `main` with no bypass actors. Requires a PR, squash merge, both CI jobs and resolved threads. It requires `0` approvals, so the opposite-family review is enforced by `REVIEW.md`, not by GitHub. |
-| [CI run 50967145176](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/50967145176) | Repository evidence | `e952e18df1c5` | Linux job 52s, macOS job 38s, whole run 1m 1s. |
+| [CI run 51146464669](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/51146464669) | Repository evidence | `ea20a1090da2` | Linux job 71s, macOS job 79s, whole run 1m 30s. |
 | [REVIEW.md customization](https://code.claude.com/docs/en/code-review-customize) | Vendor docs | — | Shows review rules as "Always check" and "Do not report" lists. Local `/code-review` follows the root file. |
 | [stablyai/orca](https://github.com/stablyai/orca) | MIT | — | `orca automations trigger-options` lists all five events. Four automations for this repository were enabled on the Mac on 2026-12-22. |
 | [PR #6 checks](https://github.com/seathatflowsinourveins/sota-harness/pull/6) | Repository evidence | — | Both required CI jobs and both Socket Security checks passed. The ruleset requires only the two CI jobs. |

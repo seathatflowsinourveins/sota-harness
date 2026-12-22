@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-22
 layer: L9
 ---
 
@@ -24,7 +24,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
 
 ## Consequences
 
-- Zero custom frontend maintenance; broken ADR links or nav entries fail CI immediately.
+- Zero custom frontend maintenance; a broken ADR link, or a nav entry that is not the exact path of a Markdown file in `docs/`, fails CI immediately.
 
 ## Primary-Source Evidence
 

@@ -1,0 +1,18 @@
+id: ban-legacy-imports
+valid:
+  - import pytest
+  - from pydantic_ai import Agent
+  - from dashboards import langgraph
+  - import json as autogen_core
+  - import dashboards, my.litellm
+invalid:
+  - import litellm
+  - import os, litellm
+  - import litellm.utils
+  - import litellm as x
+  - import os, litellm.utils as x
+  - import autogen_agentchat
+  - from autogen_core import Agent
+  - import autogen_ext
+  - from autogen_ext.models import openai
+  - from langchain_core.messages import HumanMessage
