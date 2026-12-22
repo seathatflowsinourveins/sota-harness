@@ -96,8 +96,26 @@ doctor: gateway-validate prek-validate
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 
+# True only if every client key of the banked gateway has a name, allowedModels of exactly one provider,
+# and one Tokens budget per 24h that blocks. A key without one of these would have no hard stop.
+gateway_limits := '''
+  (.llm.policies.apiKey.keys | length) as $all
+  | [.llm.policies.apiKey.keys[]
+      | select(.metadata.name | tag == "!!str") | select(.metadata.name | length > 0)
+      | select(.allowedModels | tag == "!!seq")
+      | select([.allowedModels[] | sub("/.*", "")] | unique | length == 1)
+      | select([.allowedModels[] | select(test("^[a-z]+/[^*]*[*]?$") | not)] | length == 0)
+      | select(.budgets | tag == "!!seq") | select(.budgets | length == 1)
+      | select(.budgets[0].limit.unit == "Tokens")
+      | select(.budgets[0].limit.amount | tag == "!!int") | select(.budgets[0].limit.amount > 0)
+      | select(.budgets[0].window.rolling == "24h")
+      | select(.budgets[0].onBudgetExceeded == "Block")
+    ] | length | select(. > 0) | . == $all
+'''
+
 # Refuses to run an agentgateway binary whose SHA-256 is not the one pinned in UPSTREAM_MANIFEST.toml.
 # Validates temporary copies with placeholder keys, so the tracked configs are never written to.
+# Refuses a banked config with a client key that `gateway_limits` does not accept.
 gateway-validate:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -114,11 +132,17 @@ gateway-validate:
       echo "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)" >&2
       exit 1
     fi
+    if ! yq -e '{{gateway_limits}}' configs/gateway/agentgateway.banked.yaml >/dev/null; then
+      echo "A client key has no hard stop: each needs a name, allowedModels of one provider, and one Tokens budget per 24h with Block" >&2
+      exit 1
+    fi
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
     cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
     "$bin" --validate-only -f "$tmp/agentgateway.yaml"
-    OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+    STATE_DIRECTORY="$tmp" \
+      GATEWAY_OPENAI_API_KEY=placeholder-1 GATEWAY_ANTHROPIC_API_KEY=placeholder-2 GATEWAY_GEMINI_API_KEY=placeholder-3 \
+      OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
 # Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
@@ -157,14 +181,30 @@ gateway-validate-runtime bin config yq_bin="yq":
     if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
     got="${got%% *}"
     [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)"
-    exec env -i PATH=/usr/local/bin:/usr/bin:/bin \
-      OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+    "$yq_path" -e '{{gateway_limits}}' "$config" >/dev/null \
+      || fail "a client key has no hard stop: each needs a name, allowedModels of one provider, and one Tokens budget per 24h with Block"
+    # --validate-only never opens the database, so this path is not created.
+    exec env -i PATH=/usr/local/bin:/usr/bin:/bin STATE_DIRECTORY=/nonexistent \
+      GATEWAY_OPENAI_API_KEY=placeholder-1 GATEWAY_ANTHROPIC_API_KEY=placeholder-2 GATEWAY_GEMINI_API_KEY=placeholder-3 \
+      OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
-# Calls a real model through the running banked gateway. `env -i` starts promptfoo with only the variables
-# listed here, so no provider key or proxy setting reaches it. DOTENV_PATH stops it from loading a local .env.
-eval-banked:
-    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'
+# Calls one real model, named on the command line, through the running banked gateway, for example
+# `just eval-banked gemini/gemini-4-hydrogen`. Only that provider's client key is resolved. `env -i` starts
+# promptfoo with only the variables listed here, so no provider key or proxy setting reaches it.
+# DOTENV_PATH stops it from loading a local .env.
+[positional-arguments]
+[arg("model", pattern="(openai|anthropic|gemini)/[a-z0-9.-]+")]
+eval-banked model:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+      openai/*) key=GATEWAY_OPENAI_API_KEY ;;
+      anthropic/*) key=GATEWAY_ANTHROPIC_API_KEY ;;
+      gemini/*) key=GATEWAY_GEMINI_API_KEY ;;
+      *) echo "eval-banked: unknown provider in $1" >&2; exit 1 ;;
+    esac
+    exec fnox exec --profile banked_api --only "$key" -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_MODEL="$1" BANKED_EVAL_CLIENT_KEY="${!2}" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share' eval-banked "$1" "$key"
 
 # OpenAI review for changes authored by another model family.
 review-codex:

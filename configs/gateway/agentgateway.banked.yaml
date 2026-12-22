@@ -1,15 +1,20 @@
 # Loopback-only agentgateway v1.8.1 config for banked API keys (0% consumer OAuth permitted).
 # Never start it from this path: `agentgateway -f` writes config.session.key into the file.
-# Run `just gateway-validate`, then start a read-only copy outside git with the keys injected:
-#   install -m 400 configs/gateway/agentgateway.banked.yaml <runtime-copy>
-#   fnox exec --profile banked_api -- agentgateway -f <runtime-copy>
-# Keep the copy read-only: the admin port has no login and can rewrite a writable config, including
-# the apiKey policy below. LLM callers must send `Authorization: Bearer <OMNIROUTE_MASTER_API_KEY>`.
+# Run `just gateway-validate`, then start it through configs/systemd/sota-agentgateway.service (ADR-0005).
+# Its copy is read-only: the admin port has no login and can rewrite a writable config, including the
+# keys and budgets below. LLM callers must send `Authorization: Bearer <client key of that provider>`.
 config:
   enableIpv6: false
   adminAddr: "127.0.0.1:15010"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
+  # Holds the used tokens of each budget. The gateway creates a missing file and then counts from zero,
+  # so the unit refuses to start without the file. No request goes into it: request logging stays off.
+  database:
+    url: "sqlite://$STATE_DIRECTORY/budgets.db"
+  logging:
+    database:
+      enabled: false
 
 gateways:
   banked-api-loopback:
@@ -43,8 +48,52 @@ llm:
   policies:
     apiKey:
       mode: strict
+      # One key per provider. `just gateway-validate` refuses a key without a name, its own provider's
+      # allowedModels, or a Tokens budget per 24h with Block. A host may not raise an amount without an
+      # issued budget. A host leaves a provider out by declaring its client key and provider key empty.
       keys:
-        - key: "$OMNIROUTE_MASTER_API_KEY"
+        - key: "$GATEWAY_OPENAI_API_KEY"
+          metadata:
+            name: openai-client
+          allowedModels:
+            - "openai/gpt-6.3-astra"
+          budgets:
+            - name: openai-daily-tokens
+              limit:
+                unit: Tokens
+                amount: 200000
+              window:
+                rolling: 24h
+              onBudgetExceeded: Block
+        - key: "$GATEWAY_ANTHROPIC_API_KEY"
+          metadata:
+            name: anthropic-client
+          allowedModels:
+            - "anthropic/claude-opus-5-6"
+            - "anthropic/claude-sonnet-5-6"
+          budgets:
+            - name: anthropic-daily-tokens
+              limit:
+                unit: Tokens
+                amount: 200000
+              window:
+                rolling: 24h
+              onBudgetExceeded: Block
+        - key: "$GATEWAY_GEMINI_API_KEY"
+          metadata:
+            name: gemini-client
+          allowedModels:
+            - "gemini/gemini-4-neon"
+            - "gemini/gemini-4-carbon"
+            - "gemini/gemini-4-hydrogen"
+          budgets:
+            - name: gemini-daily-tokens
+              limit:
+                unit: Tokens
+                amount: 200000
+              window:
+                rolling: 24h
+              onBudgetExceeded: Block
     # Other paths would reach the provider with its key while only the body's model name is checked.
     authorization:
       rules:
@@ -52,6 +101,8 @@ llm:
         - allow: 'request.method == "GET" && request.path == "/v1/models"'
         # An empty key would otherwise accept an empty bearer token over HTTP/2.
         - require: 'apiKey.key.unredacted().trim() != ""'
+        # A background response reports no usage when it is accepted, so no budget would ever count it.
+        - require: 'default(llmRequest.background, false) == false'
   models:
     - name: "openai/gpt-6.3-astra"
       provider: openai

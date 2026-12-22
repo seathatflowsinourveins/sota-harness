@@ -19,11 +19,11 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 ## Decision Outcome
 
 - **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
-- **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group, tested offline in CI via `mockllm/model`) and declarative `promptfoo` (unpinned per-machine CLI; cooled `0.128.0` upstream; manual recipes only, not in `just check` or CI): `configs/evals/promptfooconfig.yaml` runs offline (`echo` provider), and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
+- **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group, tested offline in CI via `mockllm/model`) and declarative `promptfoo` (unpinned per-machine CLI; cooled `0.128.0` upstream; manual recipes only, not in `just check` or CI): `configs/evals/promptfooconfig.yaml` runs offline (`echo` provider), and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked <provider>/<model>`) calls a real model through the banked-key gateway in ADR-0005. The model has no default. The recipe resolves only the client key of the named provider, so the call counts against that provider's budget; a used-up budget answers `429 budget_exceeded`.
 - **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
   - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.
-  - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `--log-dir` keeps logs out of the repository. The command needs two separate protections:
-    - **Inherited variables:** `env -i` runs before `fnox` and passes only the variables listed. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `OMNIROUTE_MASTER_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables. `fnox` then starts `uv` directly, with no shell or `env` after it, so an inherited `SHELLOPTS=xtrace` cannot trace the key and the key is never a process argument (CWE-214). `fnox` reads its global configuration under `HOME`, and any `fnox.toml` at or above the repository root overrides it. If `fnox` or `uv` is a mise shim, mise adds the variables from its own `[env]` settings, so keep proxy, `INSPECT_*`, and provider key variables out of those.
+  - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. It uses a Gemini model. For another provider, change `gateway-gemini`, the two `GATEWAY_GEMINI_` names, and the model together. Inspect's `openai-api` provider derives `GATEWAY_GEMINI_API_KEY` and `GATEWAY_GEMINI_BASE_URL` from the `gateway-gemini` service name. `--log-dir` keeps logs out of the repository. The command needs two separate protections:
+    - **Inherited variables:** `env -i` runs before `fnox` and passes only the variables listed. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `GATEWAY_GEMINI_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables. `fnox` then starts `uv` directly, with no shell or `env` after it, so an inherited `SHELLOPTS=xtrace` cannot trace the key and the key is never a process argument (CWE-214). `fnox` reads its global configuration under `HOME`, and any `fnox.toml` at or above the repository root overrides it. If `fnox` or `uv` is a mise shim, mise adds the variables from its own `[env]` settings, so keep proxy, `INSPECT_*`, and provider key variables out of those.
     - **Local `.env` files:** Inspect reads the nearest `.env` at or above the working directory, which `env -i` does not prevent. The command therefore runs in a new temporary directory whose empty, read-only (`0400`) `.env` ends that search. The subshell removes the directory on exit, including after Ctrl-C, and does not change the calling shell. `PYTHON_DOTENV_DISABLED=1` is only defense in depth: it turns off `load_dotenv()`, but Inspect first calls `dotenv_values()`, which ignores it, and would still apply a relative `INSPECT_LOG_DIR` from any `.env` it found.
 
     ```bash
@@ -33,11 +33,11 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
       trap 'rm -rf "$d"' EXIT HUP INT TERM
       install -m 0400 /dev/null "$d/.env"
       env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
-        OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 \
+        GATEWAY_GEMINI_BASE_URL=http://127.0.0.1:20128/v1 \
         NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
-        fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- \
+        fnox exec --profile banked_api --only GATEWAY_GEMINI_API_KEY -- \
         uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" \
-        --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
+        --model openai-api/gateway-gemini/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
         --log-dir "${TMPDIR:-/tmp}/inspect-logs"
     )
     ```

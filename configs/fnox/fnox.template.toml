@@ -16,5 +16,12 @@ recipients = ["REPLACE_WITH_AGE_PUBLIC_RECIPIENT"]
 # OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
-# Client key that the banked gateway requires from callers. Use a long random value, not a provider key.
-# OMNIROUTE_MASTER_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# Client keys that the banked gateway requires from callers, one per provider. Use three different long
+# random values, not provider keys. Of two equal values the gateway silently keeps only the last.
+# GATEWAY_OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# GATEWAY_ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# GATEWAY_GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# To leave a provider out on this host, declare both of its keys empty. No provider is asked for them,
+# and the gateway refuses every call to that provider's models. A key that is not declared stops the start.
+# GEMINI_API_KEY = { default = "" }
+# GATEWAY_GEMINI_API_KEY = { default = "" }
