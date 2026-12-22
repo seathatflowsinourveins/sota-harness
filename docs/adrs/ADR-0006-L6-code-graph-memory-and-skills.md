@@ -29,7 +29,7 @@ Agents waste context window tokens re-reading entire repositories when structura
 
 ## Consequences
 
-- Context stays lean across sessions while keeping all code-graph tooling local-only and OSI-licensed at source. The `xerj` prebuilt binary is the one recorded license exception.
+- Context stays lean across sessions while keeping all code-graph tooling local-only and OSI-licensed at source. The `xerj` prebuilt binary is the one recorded license exception. Both binaries are installed per machine outside `mise.toml`/`mise.lock` (wired via `.mcp.json` only; no `UPSTREAM_SKILLS_LOCK.json` or runtime index check is committed in `sota-harness`).
 
 ## Primary-Source Evidence
 

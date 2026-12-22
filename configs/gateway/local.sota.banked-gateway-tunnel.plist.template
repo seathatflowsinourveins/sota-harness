@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Loopback-only macOS LaunchAgent template forwarding the banked-key agentgateway listener
+  (127.0.0.1:20128) from a remote Linux/WSL host over SSH.
+  Copy outside git to ~/Library/LaunchAgents/local.sota.banked-gateway-tunnel.plist and replace
+  REPLACE_WITH_SSH_HOST with your SSH host alias (for example, your WSL host alias).
+  Do NOT add a persistent forward for adminAddr 127.0.0.1:15010: the agentgateway admin API has
+  no authentication (see ADR-0005). Confirm your SSH host alias defines no LocalForward exposing
+  15010, and ensure nothing already listens on local 127.0.0.1:20128 (or ExitOnForwardFailure
+  will cause launchd to restart the tunnel repeatedly). If you need 15010 briefly for debugging,
+  open a one-off tunnel manually and close it immediately after.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.sota.banked-gateway-tunnel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/ssh</string>
+    <string>-N</string>
+    <string>-T</string>
+    <string>-o</string><string>BatchMode=yes</string>
+    <string>-o</string><string>StrictHostKeyChecking=yes</string>
+    <string>-o</string><string>GatewayPorts=no</string>
+    <string>-o</string><string>ExitOnForwardFailure=yes</string>
+    <string>-o</string><string>ControlMaster=no</string>
+    <string>-o</string><string>ControlPath=none</string>
+    <string>-o</string><string>ControlPersist=no</string>
+    <string>-o</string><string>ServerAliveInterval=15</string>
+    <string>-o</string><string>ServerAliveCountMax=3</string>
+    <string>-L</string><string>127.0.0.1:20128:127.0.0.1:20128</string>
+    <string>REPLACE_WITH_SSH_HOST</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/sota-banked-gateway-tunnel.err.log</string>
+</dict>
+</plist>

@@ -31,7 +31,7 @@ codex_profiles = { fast = "low", standard = "medium", deep = "high", adversarial
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
-pins = { mise = "2026.12.8", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
+pins = { mise = "2026.12.8", uv = "0.13.15", fnox = "1.53.0", age = "1.4.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
 python_security_patch_exemption = { version = "3.13.18", artifact_tag = "20261215", published_utc = "2026-12-15T21:46:23Z", cooldown_complete_utc = "2026-12-22T21:47:00Z", rationale = "For the floating python = 3.13 request, mise's python backend resolves the latest upstream build tag regardless of minimum_release_age (python.compile unset), so mise lock selected 20261215 over already-cooled 20261211. It delivers Python 3.13.18 (2026-10-25 expedited security release, python.org/downloads/release/python-31318/) with 2026-12-15 packaging fixes, not a new Python 3.13 CVE patch. 7d cooldown clears 2026-12-22T21:46:23Z." }
 license_exceptions = { just = { spdx = "CC0-1.0", scope = "personal_workspace_public_domain_dedication" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
@@ -97,7 +97,7 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.297", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.173.3" }
+pins = { inspect_ai = "0.3.297", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.174.1" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]

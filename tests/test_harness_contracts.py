@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -94,7 +95,6 @@ EXPECTED_MCP_CONFIG = {
 }
 EXPECTED_CLAUDE_SETTINGS_KEYS = {
     "model",
-    "advisorModel",
     "fastMode",
     "effortLevel",
     "fallbackModel",
@@ -125,6 +125,7 @@ EXPECTED_CODEX_PROFILES = {
 }
 BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
+GATEWAY_TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
@@ -471,10 +472,14 @@ def _run_just_with_stubs(
         (stub_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (stub_dir / name).chmod(0o755)
     path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
+    # Host shell profiles (e.g., BASH_ENV on WSL) must not shadow tmp_path stubs.
+    merged_env = {**os.environ, **env, "PATH": path}
+    merged_env.pop("BASH_ENV", None)
+    merged_env.pop("ENV", None)
     return subprocess.run(
         [just, recipe],
         cwd=REPO_ROOT,
-        env={**os.environ, **env, "PATH": path},
+        env=merged_env,
         text=True,
         capture_output=True,
         check=False,
@@ -489,10 +494,9 @@ def _validate_claude_settings(cfg: object, label: str) -> None:
             f"Unexpected top-level keys in {label}: {sorted(cfg.keys())}",
             pytrace=False,
         )
-    for model_key in ("model", "advisorModel"):
-        val = cfg[model_key]
-        if not isinstance(val, str) or val not in ANTHROPIC_MODELS:
-            pytest.fail(f"Disallowed value for {model_key!r} in {label}", pytrace=False)
+    model_val = cfg["model"]
+    if not isinstance(model_val, str) or model_val not in ANTHROPIC_MODELS:
+        pytest.fail(f"Disallowed value for 'model' in {label}", pytrace=False)
     if cfg["fastMode"] is not False:
         pytest.fail(f"fastMode must be false in {label}", pytrace=False)
     if cfg["effortLevel"] != "high":
@@ -919,7 +923,7 @@ def test_task_matched_effort_routing() -> None:
 
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
-        ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY}),
+        ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
@@ -968,6 +972,33 @@ def test_banked_gateway_and_eval_contract() -> None:
             "apiKeyEnvar": "OMNIROUTE_MASTER_API_KEY",
         }:
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
+
+
+def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
+    plist = plistlib.loads((REPO_ROOT / GATEWAY_TUNNEL_TEMPLATE).read_bytes())
+    assert plist["Label"] == "local.sota.banked-gateway-tunnel"
+    assert plist["RunAtLoad"] is True
+    assert plist["KeepAlive"] is True
+    args = plist["ProgramArguments"]
+    assert isinstance(args, list) and all(isinstance(a, str) for a in args)
+    assert args[0] == "/usr/bin/ssh"
+    assert args[-1] == "REPLACE_WITH_SSH_HOST"
+    required_opts = {
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "GatewayPorts=no",
+        "ExitOnForwardFailure=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "ControlPersist=no",
+    }
+    opts = {args[i + 1] for i, tok in enumerate(args[:-1]) if tok == "-o"}
+    assert required_opts <= opts, f"Missing SSH hardening options: {sorted(required_opts - opts)}"
+    forwards = [args[i + 1] for i, tok in enumerate(args[:-1]) if tok == "-L"]
+    assert forwards == ["127.0.0.1:20128:127.0.0.1:20128"], f"Unexpected forwards: {forwards}"
+    assert not any(tok in {"-R", "-D", "-W"} for tok in args)
+    for bad_port in FORBIDDEN_PORTS | {15000, 15010, 15020, 15021}:
+        assert not any(f":{bad_port}" in tok for tok in args), f"Disallowed port {bad_port}"
 
 
 def test_install_hooks(tmp_path: Path) -> None:
@@ -1298,12 +1329,10 @@ def test_opa_live_policy_allows_repo() -> None:
             fm["google_fast"],
             fm["local_embedding_only"],
             claude["model"],
-            claude["advisorModel"],
             *claude["fallbackModel"],
             *claude["availableModels"],
             *claude["env"].values(),
             project_claude["model"],
-            project_claude["advisorModel"],
             *project_claude["fallbackModel"],
             *project_claude["availableModels"],
             *project_claude["env"].values(),
