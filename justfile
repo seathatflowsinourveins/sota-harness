@@ -121,6 +121,46 @@ gateway-validate:
     OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
+# Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
+# after its type, mode, and SHA-256 pass, and then sees placeholder keys instead of the caller's environment.
+[positional-arguments]
+gateway-validate-runtime bin config yq_bin="yq":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$1"
+    config="$2"
+    yq_bin="${3:-yq}"
+    fail() { echo "gateway-validate-runtime: $*" >&2; exit 1; }
+    mode_of() {
+      case "$(uname -s)" in
+        Linux) stat -c '%a' -- "$1" ;;
+        Darwin) mode="$(stat -f '%Mp%Lp' -- "$1")"; printf '%s\n' "${mode#0}" ;;
+        *) echo "No stat format is known for $(uname -s)" >&2; return 1 ;;
+      esac
+    }
+    # `env` below would look up a bare name in PATH and run a file that was never checked.
+    [[ "$bin" == /* ]] || fail "binary path must be absolute: $bin"
+    [[ ! -L "$bin" && -f "$bin" ]] || fail "binary is a link, missing, or not a regular file: $bin"
+    mode="$(mode_of "$bin")"
+    [[ "$mode" == "500" ]] || fail "binary mode must be 500, got $mode: $bin"
+    [[ ! -L "$config" && -f "$config" ]] || fail "config is a link, missing, or not a regular file: $config"
+    mode="$(mode_of "$config")"
+    [[ "$mode" == "400" ]] || fail "config mode must be 400, got $mode: $config"
+    cmp -s -- "$config" configs/gateway/agentgateway.banked.yaml || fail "config differs from the tracked banked config: $config"
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) platform=darwin_arm64 ;;
+      Linux-x86_64) platform=linux_amd64 ;;
+      *) fail "no agentgateway SHA-256 is pinned for $(uname -sm)" ;;
+    esac
+    yq_path="$(command -v "$yq_bin")" || fail "yq is not installed: $yq_bin"
+    want="$("$yq_path" -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
+    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
+    got="${got%% *}"
+    [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)"
+    exec env -i PATH=/usr/local/bin:/usr/bin:/bin \
+      OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+      "$bin" --validate-only -f "$config"
+
 # Calls a real model through the running banked gateway. `env -i` starts promptfoo with only the variables
 # listed here, so no provider key or proxy setting reaches it. DOTENV_PATH stops it from loading a local .env.
 eval-banked:
