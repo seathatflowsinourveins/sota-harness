@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1266,6 +1267,112 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     assert len(list((tmp_path / "logs").iterdir())) == len(cases)
     assert set(os.environ) == env_names
     assert connections == []
+
+
+def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
+    fences = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
+    blocks = [textwrap.dedent(body) for _, body in fences if "inspect eval" in body]
+    assert len(blocks) == 1, "ADR-0008 must document exactly one live inspect eval command"
+
+    marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
+    fixed = {
+        "OMNIROUTE_MASTER_BASE_URL": base_url,
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+    allowed = {"PATH", "HOME", "TMPDIR", *fixed}
+    root = tmp_path.resolve()
+    repo_tmp, stubs, tmp, home = (root / name for name in ("repo", "stubs", "tmp", "home"))
+    for folder in (repo_tmp, stubs, tmp, home):
+        folder.mkdir()
+    for folder in (root, repo_tmp):
+        (folder / ".env").write_text("INSPECT_LOG_DIR=canary\n", encoding="utf-8")
+    report = root / "uv.json"
+    # The stubs report environment names and comparison results only, never values.
+    # macOS and Python add __CF_USER_TEXT_ENCODING and LC_CTYPE to every process on their own.
+    prelude = (
+        f"#!{sys.executable} -IS\n"
+        "import json, os, stat, sys\n"
+        "names = set(os.environ) - {'__CF_USER_TEXT_ENCODING', 'LC_CTYPE'}\n"
+    )
+    fnox = f"""\
+if names != {allowed!r}:
+    sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
+options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
+if options != ["exec", "--profile", "banked_api", "--only", "OMNIROUTE_MASTER_API_KEY"]:
+    sys.exit("fnox got unexpected options")
+if command[0] != "uv":
+    sys.exit("fnox must start uv directly, not through a shell or env")
+os.execvpe("uv", command, {{**os.environ, "OMNIROUTE_MASTER_API_KEY": {marker!r}}})
+"""
+    uv = f"""\
+argv = sys.argv[1:]
+os.chdir(argv[argv.index("--directory") + 1])  # Real uv changes directory itself.
+folder = os.getcwd()  # Like Inspect, use the nearest .env at or above the working directory.
+while not os.path.lexists(os.path.join(folder, ".env")):
+    folder = os.path.dirname(folder)
+dotenv = os.lstat(os.path.join(folder, ".env"))
+with open({str(report)!r}, "w", encoding="utf-8") as file:
+    json.dump({{
+        "names": sorted(names),
+        "key_matches": os.environ.get("OMNIROUTE_MASTER_API_KEY") == {marker!r},
+        "fixed_matches": all(os.environ.get(k) == v for k, v in {fixed!r}.items()),
+        "key_in_argv": any({marker!r} in arg for arg in argv),
+        "cwd": os.getcwd(),
+        "dotenv_folder": folder,
+        "dotenv": [stat.S_ISREG(dotenv.st_mode), stat.S_IMODE(dotenv.st_mode), dotenv.st_size],
+        "argv": [arg.replace({marker!r}, "<key>") for arg in argv],
+    }}, file)
+"""
+    for name, body in {"fnox": fnox, "uv": uv}.items():
+        (stubs / name).write_text(prelude + body, encoding="utf-8")
+        (stubs / name).chmod(0o755)
+
+    # Nothing here comes from the real environment, so a failure cannot print any of it.
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", blocks[0]],
+        cwd=repo_tmp,
+        env={
+            "PATH": f"{stubs}:/usr/bin:/bin",
+            "HOME": str(home),
+            "TMPDIR": str(tmp),
+            "SHELLOPTS": "xtrace",
+            "BASHOPTS": "xtrace",
+            "PS4": "+ TRACE ",
+            "INSPECT_EVAL_MODEL_BASE_URL": "http://127.0.0.1:30001/v1",
+            "OPENAI_API_KEY": "hostile",
+            "ANTHROPIC_API_KEY": "hostile",
+            "GEMINI_API_KEY": "hostile",
+            "OMNIROUTE_MASTER_API_KEY": "hostile",
+            "HTTP_PROXY": "http://proxy.invalid:8080",
+            "HTTPS_PROXY": "http://proxy.invalid:8080",
+            "ALL_PROXY": "socks5://proxy.invalid:1080",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    output = res.stdout + res.stderr
+    assert res.returncode == 0, output.replace(marker, "<key>")
+    assert "fnox exec" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the command"
+    assert marker not in output, "The key was printed"
+    assert "hostile" not in output, "An inherited key was printed"
+
+    got = json.loads(report.read_text(encoding="utf-8"))
+    assert set(got["names"]) == allowed | {"OMNIROUTE_MASTER_API_KEY"}
+    assert got["key_matches"] and got["fixed_matches"] and not got["key_in_argv"]
+    cwd = got["cwd"]
+    assert Path(cwd).parent == tmp
+    assert got["dotenv_folder"] == cwd and got["dotenv"] == [True, 0o400, 0]
+    assert got["argv"] == [
+        *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
+        *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
+        *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
+        *("--model-base-url", base_url, "--log-dir", f"{tmp}/inspect-logs"),
+    ]
+    assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
 
 
 def test_mlflow_client_scoped_sqlite_experiment(tmp_path: Path) -> None:
