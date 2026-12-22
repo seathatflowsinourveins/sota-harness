@@ -52,6 +52,7 @@ llm:
       mode: strict
       keys:
         - key: "$OMNIROUTE_MASTER_API_KEY"
+          metadata: { client: "banked-master" }
     # Other paths would reach the provider with its key while only the body's model name is checked.
     authorization:
       rules:
@@ -62,6 +63,19 @@ llm:
         # The gateway takes only the bearer key off a request. A key in one of these headers would go on to the
         # provider, so such a request is refused, whatever the value.
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
+    # Kept in memory only: a restart fills both limits up again. Tokens are counted after the reply, so the
+    # request that crosses the limit still finishes, and so do others already running (ADR-0005).
+    localRateLimit:
+      - type: requests
+        maxTokens: 60
+        tokensPerFill: 60
+        fillInterval: 60s
+        key: 'apiKey.client'
+      - type: tokens
+        maxTokens: 200000
+        tokensPerFill: 200000
+        fillInterval: 1h
+        key: 'apiKey.client + "/" + llm.requestModel'
   models:
     - name: "openai/gpt-6.3-astra"
       provider: openai
