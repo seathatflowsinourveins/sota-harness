@@ -96,22 +96,62 @@ jobs:
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
-          AGENT_FILES="$(git ls-files | grep -E '(^|/)\.claude/agents/.*\.md$' | LC_ALL=C sort)"
-          EXPECTED_AGENTS="$(printf '%s\n' \
+          AGENT_LIST_FILE="$(mktemp)"
+          trap 'rm -f "$AGENT_LIST_FILE"' EXIT
+          git ls-files -z > "$AGENT_LIST_FILE"
+          AGENT_FILES='[]'
+          while IFS= read -r -d '' f; do
+            if [[ ( "$f" == .claude/agents/* || "$f" == */.claude/agents/* ) && "$f" == *.md ]]; then
+              AGENT_FILES="$(jq -c --arg f "$f" '. + [$f]' <<<"$AGENT_FILES")"
+            fi
+          done < "$AGENT_LIST_FILE"
+          EXPECTED_AGENTS='[".claude/agents/adversarial-verifier.md",".claude/agents/sota-architect.md",".claude/agents/upstream-researcher.md"]'
+          jq -en --argjson got "$AGENT_FILES" --argjson want "$EXPECTED_AGENTS" '($got | sort) == $want' >/dev/null
+          AGENT_MODELS='[]'
+          for f in \
             '.claude/agents/adversarial-verifier.md' \
             '.claude/agents/sota-architect.md' \
-            '.claude/agents/upstream-researcher.md')"
-          test "$AGENT_FILES" = "$EXPECTED_AGENTS"
-          AGENT_MODELS='[]'
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            m="$(yq --front-matter=extract -o=json "$f" | jq -ec 'if (.model | type) == "string" and (.model | length) > 0 then .model else error("missing/empty model in frontmatter") end')"
+            '.claude/agents/upstream-researcher.md'; do
+            if [ "$f" = '.claude/agents/sota-architect.md' ]; then
+              AGENT_KEYS='["description","model","name","tools"]'
+            else
+              AGENT_KEYS='["description","disallowedTools","model","name","tools"]'
+            fi
+            m="$(yq --front-matter=extract -o=json "$f" | jq -ec --argjson req "$AGENT_KEYS" '
+              if (type == "object") and ((keys | sort) == $req)
+                and ((.name | type) == "string" and (.name | length) > 0)
+                and ((.description | type) == "string" and (.description | length) > 0)
+                and ((.model | type) == "string" and (.model | length) > 0)
+                and ((.tools | type) == "array" and (.tools | length) > 0 and all(.tools[]; type == "string" and length > 0))
+                and (if has("disallowedTools") then ((.disallowedTools | type) == "array" and (.disallowedTools | length) > 0 and all(.disallowedTools[]; type == "string" and length > 0)) else true end)
+              then .model else error("invalid agent frontmatter") end
+            ')"
             AGENT_MODELS="$(jq -c --argjson m "$m" '. + [$m]' <<<"$AGENT_MODELS")"
-          done <<<"$AGENT_FILES"
+          done
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
           MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
-          TEMPLATE_CLAUDE_MODELS="$(jq -ec '[.model, .advisorModel, ((.fallbackModel // []) | if type == "array" and length > 0 then .[] else error("invalid fallbackModel") end), ((.availableModels // []) | if type == "array" and length > 0 then .[] else error("invalid availableModels") end), ((.env // {}) | if type == "object" and length > 0 then .[] else error("invalid env") end)] | if all(type == "string" and length > 0) then . else error("invalid template claude model") end' configs/claude/settings.template.json)"
-          PROJECT_CLAUDE_MODELS="$(jq -ec '[.model, .advisorModel, ((.fallbackModel // []) | if type == "array" and length > 0 then .[] else error("invalid fallbackModel") end), ((.availableModels // []) | if type == "array" and length > 0 then .[] else error("invalid availableModels") end), ((.env // {}) | if type == "object" and length > 0 then .[] else error("invalid env") end)] | if all(type == "string" and length > 0) then . else error("invalid project claude model") end' .claude/settings.json)"
+          CLAUDE_JQ='
+            if (type == "object")
+              and ((keys | sort) == ["advisorModel","availableModels","effortLevel","env","fallbackModel","fastMode","model","permissions"])
+              and (.fastMode == false)
+              and (.effortLevel == "xhigh")
+              and ((.permissions | type) == "object")
+              and ((.permissions | keys | sort) == ["deny"])
+              and ((.permissions.deny | type) == "array")
+              and ((.permissions.deny | length) > 0)
+              and all(.permissions.deny[]; type == "string" and length > 0 and (startswith("Write(") | not))
+              and ((.env | type) == "object")
+              and ((.env | keys | sort) == ["ANTHROPIC_DEFAULT_HAIKU_MODEL","CLAUDE_CODE_SUBAGENT_MODEL","CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"])
+              and ((.fallbackModel | type) == "array")
+              and ((.fallbackModel | length) > 0)
+              and ((.availableModels | type) == "array")
+              and ((.availableModels | length) > 0)
+            then [.model, .advisorModel, .fallbackModel[], .availableModels[], .env[]]
+              | if all(type == "string" and length > 0) then . else error("invalid claude model") end
+            else error("invalid claude settings structure") end
+          '
+          TEMPLATE_CLAUDE_MODELS="$(jq -ec "$CLAUDE_JQ" configs/claude/settings.template.json)"
+          PROJECT_CLAUDE_MODELS="$(jq -ec "$CLAUDE_JQ" .claude/settings.json)"
           CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
           CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"

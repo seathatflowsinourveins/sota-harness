@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import yaml
@@ -86,11 +86,30 @@ EXPECTED_MCP_CONFIG = {
         "env": {"XERJ_URL": "http://127.0.0.1:9200"},
     },
 }
+EXPECTED_CLAUDE_SETTINGS_KEYS = {
+    "model",
+    "advisorModel",
+    "fastMode",
+    "effortLevel",
+    "fallbackModel",
+    "availableModels",
+    "env",
+    "permissions",
+}
+EXPECTED_CLAUDE_ENV_KEYS = {
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+}
+EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS = {
+    "sota-architect": {"name", "description", "model", "tools"},
+    "adversarial-verifier": {"name", "description", "model", "tools", "disallowedTools"},
+    "upstream-researcher": {"name", "description", "model", "tools", "disallowedTools"},
+}
 EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
 }
-CLAUDE_AGENT_PATH_RE = re.compile(r"(?:^|/)\.claude/agents/.*\.md$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
@@ -113,6 +132,48 @@ def _split_host_port(addr: str) -> tuple[str, int]:
     if match is None:
         raise ValueError(f"Invalid host:port address: {addr!r}")
     return match.group(1), int(match.group(2))
+
+
+def _is_claude_agent_path(rel: str) -> bool:
+    parts = PurePosixPath(rel).parts
+    return rel.endswith(".md") and any(
+        parts[i : i + 2] == (".claude", "agents") for i in range(len(parts) - 1)
+    )
+
+
+def _validate_claude_settings(cfg: object, label: str) -> None:
+    assert isinstance(cfg, dict), f"{label} must be a JSON object"
+    assert set(cfg.keys()) == EXPECTED_CLAUDE_SETTINGS_KEYS, (
+        f"Unexpected top-level keys in {label}: {sorted(cfg.keys())}"
+    )
+    assert cfg["model"] in ANTHROPIC_MODELS
+    assert cfg["advisorModel"] in ANTHROPIC_MODELS
+    assert cfg["fastMode"] is False
+    assert cfg["effortLevel"] == "xhigh"
+    for field in ("fallbackModel", "availableModels"):
+        vals = cfg[field]
+        assert isinstance(vals, list) and vals and all(isinstance(v, str) for v in vals)
+        assert set(vals) <= ANTHROPIC_MODELS
+    env = cfg["env"]
+    assert isinstance(env, dict) and set(env.keys()) == EXPECTED_CLAUDE_ENV_KEYS, (
+        f"Unexpected or missing env keys in {label}: {env!r}"
+    )
+    assert all(isinstance(v, str) and v in ANTHROPIC_MODELS for v in env.values())
+    perms = cfg["permissions"]
+    assert isinstance(perms, dict) and set(perms.keys()) == {"deny"}, (
+        f"Unexpected permissions keys in {label}: {perms!r}"
+    )
+    deny = perms["deny"]
+    assert isinstance(deny, list) and deny and all(isinstance(r, str) and r for r in deny)
+    assert not any(rule.startswith("Write(") for rule in deny)
+    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
+
+
+def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
+    assert _is_claude_agent_path(".claude/agents/a\nb.md")
+    assert _is_claude_agent_path("pkg/.claude/agents/sub/x.md")
+    assert not _is_claude_agent_path(".claude/agents/readme.txt")
+    assert not _is_claude_agent_path("docs/agents/foo.md")
 
 
 def test_split_host_port_supports_ipv4_and_ipv6() -> None:
@@ -158,16 +219,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     claude = json.loads(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
-    assert claude["model"] in ANTHROPIC_MODELS
-    assert claude["advisorModel"] in ANTHROPIC_MODELS
-    assert set(claude["fallbackModel"]) <= ANTHROPIC_MODELS
-    assert set(claude["availableModels"]) <= ANTHROPIC_MODELS
-    assert set(claude["env"].values()) <= ANTHROPIC_MODELS
-    assert claude["fastMode"] is False
-    assert "sandbox" not in claude
-    deny = claude["permissions"]["deny"]
-    assert not any(rule.startswith("Write(") for rule in deny)
-    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
+    _validate_claude_settings(claude, "configs/claude/settings.template.json")
 
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
@@ -240,27 +292,10 @@ def test_project_claude_settings_and_agents() -> None:
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
     project = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert project["model"] in ANTHROPIC_MODELS
-    assert project["advisorModel"] in ANTHROPIC_MODELS
-    assert project["fastMode"] is False
-    assert project["effortLevel"] == "xhigh"
-    assert isinstance(project["fallbackModel"], list)
-    assert project["fallbackModel"]
-    assert set(project["fallbackModel"]) <= ANTHROPIC_MODELS
-    assert isinstance(project["availableModels"], list)
-    assert project["availableModels"]
-    assert set(project["availableModels"]) <= ANTHROPIC_MODELS
-    assert isinstance(project["env"], dict)
-    assert project["env"]
-    assert set(project["env"].values()) <= ANTHROPIC_MODELS
-    assert "sandbox" not in project
-    deny = project["permissions"]["deny"]
-    assert not any(rule.startswith("Write(") for rule in deny)
-    assert set(deny) >= REQUIRED_SECRET_DENY_RULES
-    assert deny == template["permissions"]["deny"]
+    _validate_claude_settings(project, ".claude/settings.json")
     assert project == template
 
-    tracked_agents = {p for p in _git_tracked_files() if CLAUDE_AGENT_PATH_RE.search(p)}
+    tracked_agents = {p for p in _git_tracked_files() if _is_claude_agent_path(p)}
     assert tracked_agents == EXPECTED_CLAUDE_AGENT_PATHS, (
         f"Unexpected tracked Claude agents: {sorted(tracked_agents)}"
     )
@@ -272,6 +307,9 @@ def test_project_claude_settings_and_agents() -> None:
         meta = yaml.safe_load(match.group(1))
         body = match.group(2)
         assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
+        assert set(meta.keys()) == EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS[agent_path.stem], (
+            f"Unexpected frontmatter keys in {rel}: {sorted(meta.keys())}"
+        )
         assert meta.get("name") == agent_path.stem
         assert isinstance(meta.get("description"), str) and meta["description"].strip()
         assert meta.get("model") == "claude-opus-5-6"
@@ -406,7 +444,7 @@ def test_opa_live_policy_allows_repo() -> None:
         (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
     )
     agent_models: list[str] = []
-    tracked_agents = sorted(p for p in tracked if CLAUDE_AGENT_PATH_RE.search(p))
+    tracked_agents = sorted(p for p in tracked if _is_claude_agent_path(p))
     assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
     for rel in tracked_agents:
         match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
