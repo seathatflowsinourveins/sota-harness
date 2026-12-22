@@ -48,7 +48,7 @@ name = "Interactive Harnesses & Orca Fleet"
 adr = "ADR-0003"
 classification = "upstream_stable_per_machine"
 winners = ["stablyai/orca", "claude-code", "codex-cli", "antigravity-agy"]
-observed_mac = { orca = "1.4.315", claude_code = "2.1.355", codex_cli = "0.179.0", agy = "1.6.1" }
+observed_mac = { orca = "1.4.319", claude_code = "2.1.356", codex_cli = "0.179.0", agy = "1.6.1" }
 fleet_topology = "stateless_ephemeral_workers"
 target_ecosystem_front_door_bots = 1
 air_gapped_personal_bots = 1
