@@ -5,7 +5,7 @@ import rego.v1
 import data.sota.harness
 
 valid_input := {
-	"non_test_py_files": [],
+	"non_test_script_files": [],
 	"dependencies": ["pytest", "pytest-xdist", "pydantic", "ruff", "ty", "zensical"],
 	"bind_hosts": ["127.0.0.1"],
 	"bound_ports": [11434, 15010, 15020, 15021, 20128],
@@ -39,10 +39,20 @@ test_non_string_and_non_number_elements_denied if {
 	not harness.allow with input as object.union(valid_input, {"active_models": [null]})
 }
 
-test_non_test_py_denied if {
-	bad := object.union(valid_input, {"non_test_py_files": ["scripts/helper.py"]})
+test_non_test_scripts_denied if {
+	every path in ["scripts/helper.py", "scripts/helper.sh", "scripts/helper.mjs", "bin/helper"] {
+		bad := object.union(valid_input, {"non_test_script_files": [path]})
+		not harness.allow with input as bad
+		some msg in harness.deny with input as bad
+		contains(msg, sprintf("non-test script file %s is forbidden", [path]))
+	}
+}
+
+test_non_test_script_files_shape_denied if {
+	not harness.allow with input as object.remove(valid_input, ["non_test_script_files"])
+	bad := object.union(valid_input, {"non_test_script_files": [123]})
 	not harness.allow with input as bad
-	count(harness.deny) > 0 with input as bad
+	"non_test_script_files entries must be strings, got 123" in harness.deny with input as bad
 }
 
 test_banned_dep_normalized_and_extras_denied if {

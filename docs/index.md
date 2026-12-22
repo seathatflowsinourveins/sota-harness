@@ -2,7 +2,7 @@
 
 `seathatflowsinourveins/sota-harness` is the sovereign, zero-legacy, zero-self-invention `L0`–`L10` agentic harness foundation.
 
-- **Zero Custom Frameworks:** `0` non-test Python files outside `tests/`.
+- **Zero Custom Frameworks:** `0` non-test scripts (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`, `#!` shebangs, `100755` executables) outside `tests/`.
 - **Frontier Triad Only:** `claude-opus-5-6` / `claude-sonnet-5-6`, `gpt-6.3-astra`, `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-hydrogen`, local Ollama `embeddinggemma-2:740m`.
 - **Bounded Architecture Decisions:** Exactly `10` living MADR 4.0 ADRs — see [ADR Catalog](adrs/CATALOG.md).
 - **Live-Trading Custody (`L11`):** Isolated in `seathatflowsinourveins/noesis` under freeze until `2026-12-22 21:00 UTC` at the earliest, ending only with the freeze-lift comment on `seathatflowsinourveins/noesis#622`, not by the clock alone — see [ADR-0010](adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md).

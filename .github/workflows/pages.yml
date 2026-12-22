@@ -38,7 +38,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Sync locked dev environment
-        run: uv sync --locked --group dev --no-progress
+        run: uv sync --locked --only-group dev --no-progress
 
       - name: Build strict Zensical documentation
         run: uv run --no-sync zensical build --clean --strict

@@ -27,7 +27,7 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    uv sync --locked --group dev --no-progress
+    uv sync --locked --all-groups --no-progress
 
 sync-all:
     uv sync --locked --all-groups --no-progress

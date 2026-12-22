@@ -18,7 +18,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
 
 ## Decision Outcome
 
-- **Telemetry & Experiment Tracking:** OpenTelemetry Python SDK (`opentelemetry-api`, `opentelemetry-sdk`) + `mlflow` (`>=3.18.1`) + `grafana/grafana` strictly bound to `127.0.0.1`.
+- **Telemetry & Experiment Tracking:** OpenTelemetry Python SDK (`opentelemetry-api`, `opentelemetry-sdk`) + `mlflow` (`>=3.18.1`) + `grafana/grafana` strictly bound to `127.0.0.1`. This repository uses only SQLite or HTTP tracking stores with MLflow `3.18.1`, which refuses its file store by default. CI verifies the SQLite store offline through a client-scoped `MlflowClient(tracking_uri="sqlite:///...")`, without setting a global tracking URI.
 - **Living Documentation:** `zensical` (`>=0.1.6`, `MIT`) reading `zensical.toml`, built with `--clean --strict` in CI on both Linux and macOS.
 - **Rejected:** `mkdocs`, `mkdocs-material`, `streamlit`, `dash`, and custom HTML/JS dashboards.
 

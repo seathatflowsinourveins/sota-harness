@@ -29,10 +29,11 @@ agents = [
 evals = [
     "inspect-ai>=0.3.297",
     "mlflow>=3.18.1",
+    "openai>=3.50.0,<4",
 ]
 
 [tool.uv]
-default-groups = ["dev"]
+default-groups = ["dev", "agents", "evals"]
 exclude-newer = "7 days"
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",

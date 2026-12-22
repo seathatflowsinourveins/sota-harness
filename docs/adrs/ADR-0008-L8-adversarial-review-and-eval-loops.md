@@ -20,6 +20,16 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 
 - **Blind Cross-Family Review (`REVIEW.md`):** Strict `author_family != reviewer_family`, `same_family_waiver_permitted = false`, `P0=0 AND P1=0` on exact final head SHA, hard 2-round fix circuit breaker.
 - **Evaluation Harness:** `UKGovernmentBEIS/inspect_ai` (`inspect-ai>=0.3.297`, `evals` group) and declarative `promptfoo`: `configs/evals/promptfooconfig.yaml` runs offline, and `configs/evals/promptfooconfig.banked.yaml` (`just eval-banked`) calls a real model through the banked-key gateway in ADR-0005.
+- **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
+  - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.
+  - **Live:** start the banked gateway (ADR-0005), then run the command below. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `PYTHON_DOTENV_DISABLED=1` stops it from loading a local `.env`, and `--log-dir` keeps logs out of the repository.
+
+    ```bash
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- \
+      env OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
+      uv run --no-sync inspect eval tests/eval_inspect_banked.py \
+      --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+    ```
 - **Parallel Verification:** `pytest` (`9.2.0`) + **`pytest-xdist` (`3.9.0`, `MIT`)** running `-n auto --dist worksteal -q` on both `ubuntu-latest` and `macos-15`, paired with `Hypothesis` (`6.173.3`).
 - **Native Review Lifecycle:**
   1. **Before the PR:** Run `just check`, then `/code-review`. It follows the root `REVIEW.md` from the default branch on `origin`, so a PR is not reviewed under its own `REVIEW.md` changes. `claude ultrareview --no-post` (`just review-ultra`) is optional; it runs in Anthropic's cloud, needs a claude.ai sign-in, and may use paid credits. Run parallel work in isolated worktrees with `claude --bg --worktree` and use `claude rm` only after ADR-0003 permits removal.
@@ -38,6 +48,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai/releases/tag/0.3.297) | MIT | `0.3.297` | Released 2026-12-09. Locked in `uv.lock`. |
+| [openai/openai-python](https://github.com/openai/openai-python/releases/tag/v3.69.1) | Apache-2.0 | `3.69.1` | Released 2026-12-14. Locked in `uv.lock`. Inspect's `openai-api` provider imports it, so no alternative client fits. The `py3-none-any` wheel runs on both locked platforms. |
 | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | — | Active, not archived. `promptfooconfig.yaml` uses the `echo` provider, so it calls no model. |
 | [pytest-dev/pytest](https://github.com/pytest-dev/pytest/releases/tag/9.2.0) | MIT | `9.2.0` | Released 2026-10-27. Locked in `uv.lock`. |
 | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist/releases/tag/v3.9.0) | MIT | `3.9.0` | Released 2026-12-11. Locked in `uv.lock`. |

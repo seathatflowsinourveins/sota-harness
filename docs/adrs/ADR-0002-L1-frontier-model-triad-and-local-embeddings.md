@@ -51,3 +51,13 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m) | Apache-2.0 | `embeddinggemma-2:740m` | The tag exists in the Ollama library. License from the [publisher's model card](https://huggingface.co/google/embeddinggemma-2), which also requires following the Gemma Prohibited Use Policy. |
 
 - The hosted models are proprietary services, so no OSI license applies to them.
+
+**2026 Local Embedding Primary-Source Falsification Table.** Checked 2026-12-22 UTC. Created is `createdAt` from the Hugging Face API; licenses come from each model card.
+
+| Candidate | Created | License | Decision |
+| :--- | :--- | :--- | :--- |
+| [google/embeddinggemma-2](https://huggingface.co/google/embeddinggemma-2) | 2026-09-14 | Apache-2.0, plus the Gemma Prohibited Use Policy | **Adopted.** About 744M parameters. [Published 2026-10-06](https://blog.google/innovation-and-ai/technology/developers-tools/embeddinggemma-2/), with the official Ollama library tag [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m). |
+| [Qwen/Qwen3-Embedding-8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) | 2025-06-03 | Apache-2.0 | Rejected: mid-2025 legacy release. |
+| [nvidia/Nemotron-3.5-Embed-8B-BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16) | 2026-10-07 | OpenMDW-1.1 | Rejected: non-OSI license and no official Ollama library tag. |
+| [microsoft/harrier-oss-v1-27b](https://huggingface.co/microsoft/harrier-oss-v1-27b) | 2026-03-30 | MIT | Rejected: no official Ollama library tag, and its 27B footprint exceeds the owner-reported workstation VRAM budget. |
+| [jinaai/jina-embeddings-v5-text-small](https://huggingface.co/jinaai/jina-embeddings-v5-text-small) | 2026-01-22 | CC-BY-NC-4.0 | Rejected: non-OSI, non-commercial license. |
