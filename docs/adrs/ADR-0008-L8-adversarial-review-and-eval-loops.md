@@ -48,7 +48,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [stablyai/orca](https://github.com/stablyai/orca) | MIT | — | `orca automations trigger-options` lists all five events. Four automations for this repository were enabled on the Mac on 2026-12-22. |
 | [PR #6 checks](https://github.com/seathatflowsinourveins/sota-harness/pull/6) | Repository evidence | — | Both required CI jobs and both Socket Security checks passed. The ruleset requires only the two CI jobs. |
 | [/eval-builder](https://code.claude.com/docs/en/eval-builder) | Vendor docs | — | Public beta. Lists the subscription, API-key, telemetry, and full-clone requirements above. The changelog adds it in `2.1.347`. |
-| [Ultrareview](https://code.claude.com/docs/en/ultrareview) | Vendor docs | — | Requires a claude.ai account. `--no-post` is the default in Claude Code `2.1.354`. |
+| [Ultrareview](https://code.claude.com/docs/en/ultrareview) | Vendor docs | — | Requires a claude.ai account. `--no-post` is the default in Claude Code `2.1.355`. |
 | [claude.dev on code review](https://claude.dev/blog/solving-code-review-at-anthropic/) | Vendor article | — | Describes `REVIEW.md`, fresh-context review, and measuring reviewer noise. |
 | [anthropics/claude-code-action](https://github.com/anthropics/claude-code-action) | MIT | — | Not used here. Reviews run from the CLIs above, not from CI. |
 | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy), [gepa-ai/gepa](https://github.com/gepa-ai/gepa), [trycua/cua](https://github.com/trycua/cua) | MIT | — | Candidates, not adopted. |
