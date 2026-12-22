@@ -90,10 +90,11 @@ jobs:
           set -euo pipefail
           opa test --fail-on-empty policy -v
           NON_TEST_PY="$( (git ls-files '*.py' | grep -v '^tests/' || true) | jq -R . | jq -sc . )"
-          DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("[<>=!~\\s].*$"; "")) | unique')"
+          DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("[\\[\\s<>=!~;].*$"; "")) | unique')"
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml)"
-          HOSTS="$(jq -c '[(.config.adminAddr | split(":")[0]), (.config.statsAddr | split(":")[0]), (.config.readinessAddr | split(":")[0]), (.binds[].listeners[].routes[].backends[]?.host | split(":")[0])] | unique' <<<"$GW_JSON")"
-          PORTS="$(jq -c '[(.config.adminAddr | split(":")[1] | tonumber), (.config.statsAddr | split(":")[1] | tonumber), (.config.readinessAddr | split(":")[1] | tonumber), (.binds[].port), (.binds[].listeners[].routes[].backends[]?.host | split(":")[1] | tonumber)] | unique' <<<"$GW_JSON")"
+          jq -e '((.binds // null) == null) and ((.gateways // {}) | length > 0)' <<<"$GW_JSON" >/dev/null
+          HOSTS="$(jq -c 'def hp: (capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") // capture("^(?<h>[^:]+):(?<p>[0-9]+)$")); [(.config.adminAddr | hp.h), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // "MISSING"), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
+          PORTS="$(jq -c 'def hp: (capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") // capture("^(?<h>[^:]+):(?<p>[0-9]+)$")); [(.config.adminAddr | hp.p | tonumber), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
           MODELS="$(jq -sc 'add | unique' \
             <(yq -o=json UPSTREAM_MANIFEST.toml | jq -c '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only]') \

@@ -13,15 +13,11 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-ALLOWED_ACTIVE_MODELS = {
-    "claude-opus-5-6",
-    "claude-sonnet-5-6",
-    "gpt-6.3-astra",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "embeddinggemma-2:740m",
-}
+ANTHROPIC_MODELS = {"claude-opus-5-6", "claude-sonnet-5-6"}
+OPENAI_MODELS = {"gpt-6.3-astra"}
+GOOGLE_MODELS = {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
+CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
+EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
 FORBIDDEN_PORTS = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 ALLOWED_HOSTS = {"127.0.0.1", "::1"}
 REQUIRED_MADR_SECTIONS = (
@@ -30,6 +26,9 @@ REQUIRED_MADR_SECTIONS = (
     "## Decision Outcome",
     "## Consequences",
 )
+IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
+IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
+DEP_NAME_SPLIT_RE = re.compile(r"[\[\s<>=!~;]")
 
 
 def _git_tracked_files() -> list[str]:
@@ -38,8 +37,15 @@ def _git_tracked_files() -> list[str]:
 
 
 def _split_host_port(addr: str) -> tuple[str, int]:
-    host, port_s = addr.rsplit(":", 1)
-    return host, int(port_s)
+    match = IPV6_HP_RE.match(addr) or IPV4_HP_RE.match(addr)
+    if match is None:
+        raise ValueError(f"Invalid host:port address: {addr!r}")
+    return match.group(1), int(match.group(2))
+
+
+def test_split_host_port_supports_ipv4_and_ipv6() -> None:
+    assert _split_host_port("127.0.0.1:15000") == ("127.0.0.1", 15000)
+    assert _split_host_port("[::1]:15000") == ("::1", 15000)
 
 
 def test_zero_non_test_python_files() -> None:
@@ -68,12 +74,23 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert manifest["adr_count"] == 10
     assert manifest["mac_broker_ports"] == 0
     assert manifest["loopback_only_bind"] == "127.0.0.1"
+    fm = manifest["frontier_models"]
+    assert fm["anthropic_primary"] in ANTHROPIC_MODELS
+    assert fm["anthropic_companion"] in ANTHROPIC_MODELS
+    assert fm["openai_primary"] in OPENAI_MODELS
+    assert fm["google_primary"] in GOOGLE_MODELS
+    assert fm["google_long_horizon"] in GOOGLE_MODELS
+    assert fm["google_fast"] in GOOGLE_MODELS
+    assert fm["local_embedding_only"] in EMBEDDING_MODELS
 
     claude = json.loads(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8")
     )
-    assert claude["model"] in ALLOWED_ACTIVE_MODELS
-    assert claude["advisorModel"] in ALLOWED_ACTIVE_MODELS
+    assert claude["model"] in ANTHROPIC_MODELS
+    assert claude["advisorModel"] in ANTHROPIC_MODELS
+    assert set(claude["fallbackModel"]) <= ANTHROPIC_MODELS
+    assert set(claude["availableModels"]) <= ANTHROPIC_MODELS
+    assert set(claude["env"].values()) <= ANTHROPIC_MODELS
     assert claude["fastMode"] is False
     assert "sandbox" not in claude
     deny = claude["permissions"]["deny"]
@@ -83,8 +100,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
     )
-    assert codex["model"] in ALLOWED_ACTIVE_MODELS
-    assert codex["agents"]["default_subagent_model"] in ALLOWED_ACTIVE_MODELS
+    assert codex["model"] in OPENAI_MODELS
+    assert codex["agents"]["default_subagent_model"] in OPENAI_MODELS
     assert codex["model_reasoning_effort"] == "high"
     assert codex["service_tier"] == "default"
     assert codex["features"]["fast_mode"] is False
@@ -97,30 +114,32 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     )
     assert fleet["active_bot_cap"] == 13
     assert fleet["mac_broker_ports"] == 0
-    assert fleet["lead"]["model"] in ALLOWED_ACTIVE_MODELS
-    assert fleet["local_embeddings"]["model"] in ALLOWED_ACTIVE_MODELS
+    assert fleet["lead"]["model"] in CHAT_FRONTIER_MODELS
+    assert fleet["local_embeddings"]["model"] in EMBEDDING_MODELS
     for pool_name in ("mac", "wsl"):
         for model in fleet["pools"][pool_name]["primary_models"]:
-            assert model in ALLOWED_ACTIVE_MODELS
+            assert model in CHAT_FRONTIER_MODELS
 
     gw = yaml.safe_load(
         (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
     )
+    assert gw.get("binds") is None, "Legacy binds[] omits bindAddress; use gateways[] instead"
     cfg = gw["config"]
     assert cfg["enableIpv6"] is False
     for key in ("adminAddr", "statsAddr", "readinessAddr"):
         host, port = _split_host_port(cfg[key])
         assert host in ALLOWED_HOSTS
         assert port not in FORBIDDEN_PORTS
-    for bind in gw["binds"]:
-        assert "address" not in bind, "binds[].address is invalid in agentgateway v1.8.1 schema"
-        assert int(bind["port"]) not in FORBIDDEN_PORTS
-        for listener in bind["listeners"]:
-            for route in listener["routes"]:
-                for backend in route.get("backends", []):
-                    bhost, bport = _split_host_port(backend["host"])
-                    assert bhost in ALLOWED_HOSTS
-                    assert bport not in FORBIDDEN_PORTS
+    gateways = gw["gateways"]
+    assert gateways, "gateways must be non-empty"
+    for gname, gcfg in gateways.items():
+        assert gcfg["bindAddress"] in ALLOWED_HOSTS, f"Gateway {gname} must bind loopback"
+        assert int(gcfg["port"]) not in FORBIDDEN_PORTS
+    for route in gw["routes"]:
+        for backend in route.get("backends", []):
+            bhost, bport = _split_host_port(backend["host"])
+            assert bhost in ALLOWED_HOSTS
+            assert bport not in FORBIDDEN_PORTS
 
     pf = yaml.safe_load(
         (REPO_ROOT / "configs" / "evals" / "promptfooconfig.yaml").read_text(encoding="utf-8")
@@ -197,7 +216,7 @@ def test_opa_live_policy_allows_repo() -> None:
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     for grp in pyproj.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
-    deps = sorted({re.split(r"[<>=!~ ]", item, maxsplit=1)[0] for item in raw_deps})
+    deps = sorted({DEP_NAME_SPLIT_RE.split(item, maxsplit=1)[0] for item in raw_deps})
 
     gw = yaml.safe_load(
         (REPO_ROOT / "configs" / "gateway" / "agentgateway.yaml").read_text(encoding="utf-8")
@@ -208,14 +227,14 @@ def test_opa_live_policy_allows_repo() -> None:
         host, port = _split_host_port(gw["config"][key])
         hosts.add(host)
         ports.add(port)
-    for bind in gw["binds"]:
-        ports.add(int(bind["port"]))
-        for listener in bind["listeners"]:
-            for route in listener["routes"]:
-                for backend in route.get("backends", []):
-                    bhost, bport = _split_host_port(backend["host"])
-                    hosts.add(bhost)
-                    ports.add(bport)
+    for gcfg in gw["gateways"].values():
+        hosts.add(gcfg["bindAddress"])
+        ports.add(int(gcfg["port"]))
+    for route in gw["routes"]:
+        for backend in route.get("backends", []):
+            bhost, bport = _split_host_port(backend["host"])
+            hosts.add(bhost)
+            ports.add(bport)
 
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fm = manifest["frontier_models"]

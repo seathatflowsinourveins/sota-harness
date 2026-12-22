@@ -36,7 +36,7 @@ allowed_hosts := {"127.0.0.1", "::1"}
 
 default allow := false
 
-normalize_pkg(name) := regex.replace(lower(name), `[-_.]+`, "-")
+normalize_pkg(name) := regex.replace(regex.replace(lower(name), `[\[\s<>=!~;].*$`, ""), `[-_.]+`, "-")
 
 allow if {
 	is_array(input.non_test_py_files)
@@ -108,24 +108,59 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	some x in input.non_test_py_files
+	not is_string(x)
+	msg := sprintf("non_test_py_files entries must be strings, got %v", [x])
+}
+
+deny contains msg if {
 	some path in input.non_test_py_files
+	is_string(path)
 	msg := sprintf("zero self-invention violation: non-test Python file %s is forbidden", [path])
 }
 
 deny contains msg if {
 	some dep in input.dependencies
+	not is_string(dep)
+	msg := sprintf("dependencies entries must be strings, got %v", [dep])
+}
+
+deny contains msg if {
+	some dep in input.dependencies
+	is_string(dep)
+	count(trim_space(dep)) == 0
+	msg := "dependencies entries must be non-empty strings"
+}
+
+deny contains msg if {
+	some dep in input.dependencies
+	is_string(dep)
 	normalize_pkg(dep) in banned_packages
 	msg := sprintf("banned package in dependencies: %s", [dep])
 }
 
 deny contains msg if {
 	some host in input.bind_hosts
+	not is_string(host)
+	msg := sprintf("bind_hosts entries must be strings, got %v", [host])
+}
+
+deny contains msg if {
+	some host in input.bind_hosts
+	is_string(host)
 	not (host in allowed_hosts)
 	msg := sprintf("non-loopback bind host forbidden: %s", [host])
 }
 
 deny contains msg if {
 	some port in input.bound_ports
+	not is_number(port)
+	msg := sprintf("bound_ports entries must be numbers, got %v", [port])
+}
+
+deny contains msg if {
+	some port in input.bound_ports
+	is_number(port)
 	port in forbidden_ports
 	msg := sprintf("forbidden broker/CDP port bound: %d", [port])
 }
@@ -138,6 +173,13 @@ deny contains msg if {
 
 deny contains msg if {
 	some model in input.active_models
+	not is_string(model)
+	msg := sprintf("active_models entries must be strings, got %v", [model])
+}
+
+deny contains msg if {
+	some model in input.active_models
+	is_string(model)
 	not (lower(model) in allowed_active_models)
 	msg := sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 }

@@ -31,19 +31,25 @@ test_empty_partial_input_denied_fail_closed if {
 	count(harness.deny) > 0 with input as {"adr_count": 10}
 }
 
+test_non_string_and_non_number_elements_denied if {
+	not harness.allow with input as object.union(valid_input, {"dependencies": [null]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["   "]})
+	not harness.allow with input as object.union(valid_input, {"bound_ports": ["4001"]})
+	not harness.allow with input as object.union(valid_input, {"bind_hosts": [null]})
+	not harness.allow with input as object.union(valid_input, {"active_models": [null]})
+}
+
 test_non_test_py_denied if {
 	bad := object.union(valid_input, {"non_test_py_files": ["scripts/helper.py"]})
 	not harness.allow with input as bad
 	count(harness.deny) > 0 with input as bad
 }
 
-test_banned_dep_normalized_denied if {
-	bad := object.union(valid_input, {"dependencies": ["langchain_core"]})
-	not harness.allow with input as bad
-	bad_dot := object.union(valid_input, {"dependencies": ["LangChain.Core"]})
-	not harness.allow with input as bad_dot
-	bad_ta := object.union(valid_input, {"dependencies": ["TA_Lib"]})
-	not harness.allow with input as bad_ta
+test_banned_dep_normalized_and_extras_denied if {
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["langchain_core"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["LangChain.Core"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["TA_Lib"]})
+	not harness.allow with input as object.union(valid_input, {"dependencies": ["langchain[openai]>=1"]})
 }
 
 test_wildcard_bind_denied if {
