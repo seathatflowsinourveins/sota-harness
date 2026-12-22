@@ -86,16 +86,35 @@ def test_l5_mcp_types_json_round_trip() -> None:
         from opentelemetry import trace
         from pydantic import ValidationError
 
+        def no_dup_pairs(pairs):
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError(f"Duplicate JSON mapping key {key!r}")
+                obj[key] = value
+            return obj
+
+        def loads_strict(text):
+            return json.loads(text, object_pairs_hook=no_dup_pairs)
+
         def round_trip(model, wire):
             try:
                 parsed = model.model_validate_json(json.dumps(wire), strict=True)
             except ValidationError as exc:
                 [error] = exc.errors()
                 return error["type"], error["loc"]
-            dumped = json.loads(parsed.model_dump_json(by_alias=True, exclude_none=True))
+            dumped = loads_strict(parsed.model_dump_json(by_alias=True, exclude_none=True))
             # Compared as JSON text, because Python dicts treat True == 1 and False == 0.
             assert json.dumps(dumped, sort_keys=True) == json.dumps(wire, sort_keys=True)
             return parsed
+
+        # Plain json.loads keeps only the last of two equal keys and hides a wrong first one.
+        try:
+            loads_strict('{"annotations": {"readOnlyHint":1,"readOnlyHint":true}}')
+        except ValueError as exc:
+            assert str(exc) == "Duplicate JSON mapping key 'readOnlyHint'"
+        else:
+            raise AssertionError("Duplicate JSON keys must be refused")
 
         hints, caps = {"readOnlyHint": True}, {"tools": {"listChanged": False}}
         tool = {"name": "pin", "inputSchema": {"type": "object"}, "annotations": hints}

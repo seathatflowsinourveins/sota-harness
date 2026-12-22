@@ -8,12 +8,12 @@ layer: L8
 
 ## Context and Problem Statement
 
-Self-approval and serial CI test suites hide defects and create severe feedback bottlenecks (previously `>23m` on macOS Apple Silicon).
+Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Considered Options
 
-- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and cut CI feedback from `>23m` to ~1-minute runs.
-- **Serial `pytest` and same-family/self-review** — Rejected due to blind spots and slow macOS CI feedback.
+- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run at about one minute (measured run below).
+- **Serial `pytest` and same-family/self-review** — Rejected due to shared blind spots and because a serial run uses only one CPU core.
 - **Custom LLM-as-judge Python harnesses** — Rejected in favor of upstream `inspect-ai` and declarative `promptfoo`.
 
 ## Decision Outcome
@@ -53,7 +53,7 @@ Self-approval and serial CI test suites hide defects and create severe feedback 
 
 ## Consequences
 
-- Independent defect discovery before every merge and dramatically faster macOS + Linux feedback loops.
+- Independent defect discovery before every merge, and macOS + Linux feedback in about one minute (measured run below).
 
 ## Primary-Source Evidence
 
@@ -76,6 +76,8 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [Ultrareview](https://code.claude.com/docs/en/ultrareview) | Vendor docs | — | Requires a claude.ai account. `--no-post` is the default in Claude Code `2.1.355`. |
 | [claude.dev on code review](https://claude.dev/blog/solving-code-review-at-anthropic/) | Vendor article | — | Describes `REVIEW.md`, fresh-context review, and measuring reviewer noise. |
 | [Our PRs doubled every 45 days](https://claude.dev/blog/our-prs-doubled-every-45-days/) | Vendor article | — | Published 2026-12-08; tunable PR approval and outcome-based safe-change verification. |
+| [How the Claude Code team thinks about verification](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/) | Vendor article | — | Published 2026-11-16; recommends really running the project, a `verify` skill, and checks that the change they judge can't modify. With the [best-practices article](https://claude.dev/blog/rethinking-claude-code-best-practices/) of 2026-12-16 it is the basis for `.claude/skills/verify/SKILL.md`. A skill is an instruction that Claude can skip, so CI stays the gate. |
+| [A practical guide to shipping with Claude Code](https://claude.dev/blog/the-work-after-you-open-a-pr/) | Vendor article | — | Published 2026-11-24; recommends a review before the push, and required checks in CI and branch rules. It says that local `/code-review` doesn't read `REVIEW.md`. The newer vendor docs linked above say it does since Claude Code `2.1.333`, so the lifecycle above stands. Its `/ship` command isn't used here. |
 | [anthropics/claude-code-action](https://github.com/anthropics/claude-code-action) | MIT | — | Not used here. Reviews run from the CLIs above, not from CI. |
 | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy), [gepa-ai/gepa](https://github.com/gepa-ai/gepa), [trycua/cua](https://github.com/trycua/cua) | MIT | — | Candidates, not adopted. |
 | [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) | Apache-2.0 | — | Candidate, not adopted. |

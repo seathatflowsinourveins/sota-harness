@@ -190,7 +190,10 @@ EXPECTED_BASE_GATEWAY = {
 EXPECTED_BANKED_LLM = {
     "gateways": ["banked-api-loopback"],
     "policies": {
-        "apiKey": {"mode": "strict", "keys": [{"key": "$OMNIROUTE_MASTER_API_KEY"}]},
+        "apiKey": {
+            "mode": "strict",
+            "keys": [{"key": "$OMNIROUTE_MASTER_API_KEY", "metadata": {"client": "banked-master"}}],
+        },
         "authorization": {
             "rules": [
                 {
@@ -205,6 +208,22 @@ EXPECTED_BANKED_LLM = {
                 },
             ]
         },
+        "localRateLimit": [
+            {
+                "type": "requests",
+                "maxTokens": 60,
+                "tokensPerFill": 60,
+                "fillInterval": "60s",
+                "key": "apiKey.client",
+            },
+            {
+                "type": "tokens",
+                "maxTokens": 200000,
+                "tokensPerFill": 200000,
+                "fillInterval": "1h",
+                "key": 'apiKey.client + "/" + llm.requestModel',
+            },
+        ],
     },
     "models": [
         {
@@ -1067,6 +1086,24 @@ HEADER_RULE = (
     ],
 )
 def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> None:
+    text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    with pytest.raises(pytest.fail.Exception):
+        _check_banked_gateway(text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("maxTokens: 60\n", "maxTokens: 6000\n"),
+        ("fillInterval: 1h", "fillInterval: 1s"),
+        ("      - type: tokens\n", "      - type: requests\n"),
+        # Without this metadata the key can't be evaluated, so all callers would share one bucket.
+        ('          metadata: { client: "banked-master" }\n', ""),
+        ("        key: 'apiKey.client'\n", ""),
+    ],
+)
+def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str) -> None:
     text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
     assert text.count(old) == 1
     with pytest.raises(pytest.fail.Exception):
