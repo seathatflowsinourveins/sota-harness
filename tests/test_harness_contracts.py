@@ -2126,6 +2126,23 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
+_GIT_ENV_STRIP = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
+
+
+def _clean_git_env(**extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
+    env.update(extra)
+    return env
+
+
 def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
     cfg = _load_yaml_mapping(".pre-commit-config.yaml")
     local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
@@ -2137,6 +2154,7 @@ def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
         ),
         "language": "fail",
         "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$",
+        "types": [],
         "exclude": "^tests/",
     }
     assert local_hooks["ban-non-test-executables"] == {
@@ -2160,6 +2178,7 @@ def test_prek_config_declares_all_three_non_test_script_vectors() -> None:
 def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) -> None:
     prek = shutil.which("prek")
     assert prek is not None
+    git_env = _clean_git_env()
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -2169,26 +2188,27 @@ def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) ->
     (repo / "exec-bin").chmod(0o755)
     (repo / "shebang-noexec").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     (repo / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
+    (repo / "sym.py").symlink_to("clean.txt")
     (repo / "tests" / "allowed").write_text("#!/bin/sh\n", encoding="utf-8")
     (repo / "tests" / "allowed").chmod(0o755)
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
-    res = subprocess.run(
-        [
-            prek,
-            "run",
-            "--all-files",
-            "ban-non-test-scripts",
-        ],
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=fixture", "commit", "-qm", "init"],
         cwd=repo,
+        env=git_env,
+        check=True,
+    )
+    res = subprocess.run(
+        [prek, "run", "--all-files", "ban-non-test-scripts"],
+        cwd=repo,
+        env=git_env,
         text=True,
         capture_output=True,
         check=False,
     )
-    assert res.returncode != 0 and "UPPER.PY" in res.stdout + res.stderr
+    out = res.stdout + res.stderr
+    assert res.returncode != 0 and "UPPER.PY" in out and "sym.py" in out, out
     for hook_id, expected_file in (
         ("ban-non-test-executables", "exec-bin"),
         ("check-shebang-scripts-are-executable", "shebang-noexec"),
@@ -2196,13 +2216,14 @@ def test_prek_enforces_all_three_non_test_script_vectors_live(tmp_path: Path) ->
         hook_res = subprocess.run(
             [prek, "run", "--all-files", hook_id],
             cwd=repo,
+            env=git_env,
             text=True,
             capture_output=True,
             check=False,
         )
-        out = hook_res.stdout + hook_res.stderr
-        assert hook_res.returncode != 0 and expected_file in out, f"{hook_id}: {out}"
-        assert "clean.txt" not in out and "tests/allowed" not in out
+        hook_out = hook_res.stdout + hook_res.stderr
+        assert hook_res.returncode != 0 and expected_file in hook_out, f"{hook_id}: {hook_out}"
+        assert "clean.txt" not in hook_out and "tests/allowed" not in hook_out
 
 
 def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
@@ -2211,7 +2232,10 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
     # PyYAML SafeLoader parses bare `on` as boolean True.
     triggers = wf.get("on", wf.get(True))
     assert isinstance(triggers, dict) and set(triggers) == {"workflow_call"}
-    assert "banned_script_ext_regex" not in triggers["workflow_call"]["inputs"]
+    inputs = triggers["workflow_call"]["inputs"]
+    assert "allowed_prefixes" in inputs
+    assert "allow_regex" not in inputs
+    assert "banned_script_ext_regex" not in inputs
     assert wf["permissions"] == {}
     assert "concurrency" not in wf
     job = wf["jobs"]["zero-self-invention"]
@@ -2235,7 +2259,7 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
         for s in job["steps"]
         if s["name"] == "Install SHA-256 verified pinned upstream scanners"
     )
-    for tool in ("gitleaks", "prek", "ast-grep", "opa"):
+    for tool in ("gitleaks", "prek", "ast-grep", "opa", "yq"):
         entry = mise_lock[tool][0]
         digest = entry["platforms.linux-x64"]["checksum"].removeprefix("sha256:")
         assert entry["version"] in install_run, f"Missing pinned version for {tool}"
@@ -2245,49 +2269,159 @@ def test_reusable_zero_self_invention_workflow_contract(tmp_path: Path) -> None:
     guard_run = next(
         s["run"] for s in job["steps"] if s["name"] == "Enforce 3-vector zero non-test script guard"
     )
-    base_env = {**os.environ, "ALLOW_REGEX": "^tests/"}
 
-    def run_guard(cwd: Path, allow_regex: str = "^tests/") -> subprocess.CompletedProcess[str]:
+    def run_guard(cwd: Path, allowed_prefixes: str = "tests/") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", "-c", guard_run],
             cwd=cwd,
-            env={**base_env, "ALLOW_REGEX": allow_regex},
+            env=_clean_git_env(ALLOWED_PREFIXES=allowed_prefixes),
             text=True,
             capture_output=True,
             check=False,
         )
 
+    clean_env = _clean_git_env()
     assert run_guard(REPO_ROOT).returncode == 0
-    for bad_regex in ("", "tests/", "[invalid", "^tests/\nfoo"):
-        assert run_guard(REPO_ROOT, bad_regex).returncode != 0, f"Accepted bad regex: {bad_regex!r}"
+    for bad_prefix in (
+        "tests",
+        "^tests/",
+        "tests/|run",
+        "^.*",
+        "../tests/",
+        "./tests/",
+        "/tests/",
+        "tests/../src/",
+        "tests/\r",
+    ):
+        assert run_guard(REPO_ROOT, bad_prefix).returncode != 0, (
+            f"Accepted bad prefix: {bad_prefix!r}"
+        )
 
     hostile = tmp_path / "hostile"
     (hostile / "tests").mkdir(parents=True)
     (hostile / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
     (hostile / "tests" / "ok.sh").write_text("#!/bin/sh\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=hostile, check=True)
-    subprocess.run(["git", "add", "."], cwd=hostile, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=hostile, env=clean_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=hostile, env=clean_env, check=True)
     assert run_guard(hostile).returncode == 0
+    # Empty allowed_prefixes allows zero directories (fails closed on tests/ok.sh).
+    empty_res = run_guard(hostile, "")
+    assert empty_res.returncode != 0 and "tests/ok.sh" in empty_res.stderr, empty_res.stderr
 
     for name, content, mode in (
-        ("ext.PY", "x\n", None),
-        ("exec-file", "x\n", "+x"),
-        ("shebang-noexec", "#!/bin/sh\n", None),
+        ("ext.PY", b"x\n", None),
+        ("exec-file", b"x\n", "+x"),
+        ("shebang-noexec", b"#!/bin/sh\n", None),
+        ("bin-shebang", b"#!/bin/sh\n\x00\x01binary", None),
     ):
         case_dir = tmp_path / name
         case_dir.mkdir()
-        (case_dir / name).write_text(content, encoding="utf-8")
-        subprocess.run(["git", "init", "-q"], cwd=case_dir, check=True)
-        subprocess.run(["git", "add", "."], cwd=case_dir, check=True)
+        (case_dir / name).write_bytes(content)
+        subprocess.run(["git", "init", "-q"], cwd=case_dir, env=clean_env, check=True)
+        subprocess.run(["git", "add", "."], cwd=case_dir, env=clean_env, check=True)
         if mode == "+x":
-            subprocess.run(["git", "update-index", "--chmod=+x", name], cwd=case_dir, check=True)
+            subprocess.run(
+                ["git", "update-index", "--chmod=+x", name],
+                cwd=case_dir,
+                env=clean_env,
+                check=True,
+            )
         res = run_guard(case_dir)
         assert res.returncode != 0 and name in res.stderr, f"Guard missed {name}: {res.stderr}"
 
     sym_dir = tmp_path / "sym"
     sym_dir.mkdir()
     (sym_dir / "link").symlink_to("clean.txt")
-    subprocess.run(["git", "init", "-q"], cwd=sym_dir, check=True)
-    subprocess.run(["git", "add", "."], cwd=sym_dir, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=sym_dir, env=clean_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=sym_dir, env=clean_env, check=True)
     sym_res = run_guard(sym_dir)
     assert sym_res.returncode != 0 and "symlink" in sym_res.stderr.lower()
+
+    if shutil.which("gitleaks") is not None:
+        gl_run = next(
+            s["run"]
+            for s in job["steps"]
+            if s["name"] == "Scan git history and working tree with Gitleaks"
+        )
+        gl_dir = tmp_path / "hostile-gitleaks"
+        gl_dir.mkdir()
+        (gl_dir / ".gitleaks.toml").write_text('title = "disabled"\n', encoding="utf-8")
+        # Construct a synthetic ghp_-shaped fixture without committing any literal token.
+        fake_tok = "ghp_" + "ABCDEF1234567890" + "abcdEFGH123456789012"
+        (gl_dir / "leaked.txt").write_text(f'token = "{fake_tok}"\n', encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=gl_dir, env=clean_env, check=True)
+        subprocess.run(["git", "add", "."], cwd=gl_dir, env=clean_env, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=fixture", "commit", "-qm", "init"],
+            cwd=gl_dir,
+            env=clean_env,
+            check=True,
+        )
+        gl_res = subprocess.run(
+            ["bash", "-c", gl_run],
+            cwd=gl_dir,
+            env=_clean_git_env(GITLEAKS_CONFIG=""),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert gl_res.returncode != 0, "Hostile title-only .gitleaks.toml bypassed Gitleaks"
+
+    if shutil.which("yq") is not None:
+        gl_run = next(
+            s["run"]
+            for s in job["steps"]
+            if s["name"] == "Scan git history and working tree with Gitleaks"
+        )
+        for bad_name, bad_body in (
+            ("title-only.toml", 'title = "disabled"\n'),
+            ("false.toml", "[extend]\nuseDefault = false\n"),
+            ("str-true.toml", '[extend]\nuseDefault = "true"\n'),
+        ):
+            bad_cfg = tmp_path / bad_name
+            bad_cfg.write_text(bad_body, encoding="utf-8")
+            bad_res = subprocess.run(
+                ["bash", "-c", gl_run],
+                cwd=REPO_ROOT,
+                env=_clean_git_env(GITLEAKS_CONFIG=str(bad_cfg)),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert bad_res.returncode != 0, f"Accepted bad gitleaks config: {bad_name}"
+
+    if shutil.which("yq") is not None and shutil.which("ast-grep") is not None:
+        sg_run = next(
+            s["run"] for s in job["steps"] if s["name"] == "Run ast-grep structural guard"
+        )
+        assert (
+            subprocess.run(
+                ["bash", "-c", sg_run],
+                cwd=REPO_ROOT,
+                env=_clean_git_env(AST_GREP_CONFIG="sgconfig.yml"),
+                text=True,
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+        for sg_name, sg_body, mk_rules in (
+            ("empty-dir", "ruleDirs:\n  - rules\n", True),
+            ("dot-self", "ruleDirs:\n  - .\n", False),
+            ("bad-type", "ruleDirs:\n  - 123\n", False),
+            ("empty-seq", "ruleDirs: []\n", False),
+        ):
+            sg_dir = tmp_path / sg_name
+            sg_dir.mkdir()
+            if mk_rules:
+                (sg_dir / "rules").mkdir()
+            (sg_dir / "sgconfig.yml").write_text(sg_body, encoding="utf-8")
+            sg_res = subprocess.run(
+                ["bash", "-c", sg_run],
+                cwd=sg_dir,
+                env=_clean_git_env(AST_GREP_CONFIG="sgconfig.yml"),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert sg_res.returncode != 0, f"ast-grep guard accepted {sg_name}"

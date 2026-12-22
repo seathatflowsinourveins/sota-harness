@@ -5,13 +5,13 @@ name: Reusable Zero-Self-Invention Guard
 on:
   workflow_call:
     inputs:
-      allow_regex:
-        description: "Anchored (^...) ERE matching paths allowed to contain scripts or executables."
+      allowed_prefixes:
+        description: "Newline-separated literal relative dir prefixes (each ending with /) allowed to contain scripts or executables; empty allows none."
         type: string
         required: false
-        default: "^tests/"
+        default: "tests/"
       run_ast_grep:
-        description: "Run ast-grep scan using ast_grep_config."
+        description: "Run ast-grep scan using ast_grep_config (fails closed if ruleDirs is empty or has no rule files)."
         type: boolean
         required: false
         default: false
@@ -31,7 +31,7 @@ on:
         required: false
         default: ""
       gitleaks_config:
-        description: "Optional relative path to .gitleaks.toml."
+        description: "Optional relative path to .gitleaks.toml (must set [extend] useDefault = true). When empty, runner-temp defaults are enforced so untrusted repo configs cannot disable scanning."
         type: string
         required: false
         default: ""
@@ -65,7 +65,7 @@ jobs:
       - name: Validate workflow inputs fail-closed
         shell: bash
         env:
-          ALLOW_REGEX: ${{ inputs.allow_regex }}
+          ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
           RUN_AST_GREP: ${{ inputs.run_ast_grep }}
           AST_GREP_CONFIG: ${{ inputs.ast_grep_config }}
           RUN_OPA: ${{ inputs.run_opa }}
@@ -73,9 +73,10 @@ jobs:
           GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
         run: |
           set -euo pipefail
+          export LC_ALL=C
           check_rel_path() {
             local label="$1" path="$2" kind="$3"
-            if [[ -z "$path" || "$path" == -* || "$path" == /* || "$path" == *$'\n'* || "$path" == *$'\r'* || "$path" =~ (^|/)\.\.(/|$) ]]; then
+            if [[ -z "$path" || "$path" == -* || "$path" == /* || "$path" == *$'\n'* || "$path" =~ [[:cntrl:]] || "$path" =~ (^|/)\.\.(/|$) ]]; then
               printf 'Invalid %s path: %q\n' "$label" "$path" >&2
               exit 1
             fi
@@ -93,32 +94,31 @@ jobs:
             fi
           }
 
-          if [[ -z "$ALLOW_REGEX" || "$ALLOW_REGEX" != "^"* || "$ALLOW_REGEX" == *$'\n'* || "$ALLOW_REGEX" == *$'\r'* ]]; then
-            printf 'allow_regex must be non-empty, single-line, and ^-anchored: %q\n' "$ALLOW_REGEX" >&2
+          if [[ "$ALLOWED_PREFIXES" == *$'\r'* ]]; then
+            printf 'CR not allowed in allowed_prefixes\n' >&2
             exit 1
           fi
-          if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< ""; then
-            regex_rc=0
-          else
-            regex_rc=$?
-          fi
-          if (( regex_rc > 1 )); then
-            printf 'Invalid allow_regex syntax (grep exit %d): %q\n' "$regex_rc" "$ALLOW_REGEX" >&2
-            exit 1
-          fi
+          while IFS= read -r prefix || [[ -n "$prefix" ]]; do
+            if [[ -z "$prefix" ]]; then continue; fi
+            if [[ "$prefix" =~ [[:cntrl:]] || ! "$prefix" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$ ]]; then
+              printf 'Invalid allowed_prefixes entry (must be literal relative dir/ ending with /): %q\n' "$prefix" >&2
+              exit 1
+            fi
+            IFS='/' read -r -a segs <<<"$prefix"
+            for seg in "${segs[@]}"; do
+              if [[ "$seg" == "." || "$seg" == ".." ]]; then
+                printf 'Dot segment forbidden in allowed_prefixes entry: %q\n' "$prefix" >&2
+                exit 1
+              fi
+            done
+          done <<<"$ALLOWED_PREFIXES"
 
-          if [[ "$RUN_AST_GREP" == "true" ]]; then
+          if [[ "$RUN_AST_GREP" == "true" || -n "$AST_GREP_CONFIG" ]]; then
             check_rel_path "ast_grep_config" "$AST_GREP_CONFIG" "file"
-          elif [[ -n "$AST_GREP_CONFIG" ]]; then
-            check_rel_path "ast_grep_config" "$AST_GREP_CONFIG" "file"
           fi
-
-          if [[ "$RUN_OPA" == "true" ]]; then
-            check_rel_path "opa_policy_dir" "$OPA_POLICY_DIR" "dir"
-          elif [[ -n "$OPA_POLICY_DIR" ]]; then
+          if [[ "$RUN_OPA" == "true" || -n "$OPA_POLICY_DIR" ]]; then
             check_rel_path "opa_policy_dir" "$OPA_POLICY_DIR" "dir"
           fi
-
           if [[ -n "$GITLEAKS_CONFIG" ]]; then
             check_rel_path "gitleaks_config" "$GITLEAKS_CONFIG" "file"
           fi
@@ -126,23 +126,30 @@ jobs:
       - name: Enforce 3-vector zero non-test script guard
         shell: bash
         env:
-          ALLOW_REGEX: ${{ inputs.allow_regex }}
+          ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
         run: |
           set -euo pipefail
-          # Validate allow_regex independently so this step fails closed even if run standalone.
-          if [[ -z "$ALLOW_REGEX" || "$ALLOW_REGEX" != "^"* || "$ALLOW_REGEX" == *$'\n'* || "$ALLOW_REGEX" == *$'\r'* ]]; then
-            printf 'allow_regex must be non-empty, single-line, and ^-anchored: %q\n' "$ALLOW_REGEX" >&2
+          export LC_ALL=C
+          prefixes=()
+          if [[ "$ALLOWED_PREFIXES" == *$'\r'* ]]; then
+            printf 'CR not allowed in allowed_prefixes\n' >&2
             exit 1
           fi
-          if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< ""; then
-            regex_rc=0
-          else
-            regex_rc=$?
-          fi
-          if (( regex_rc > 1 )); then
-            printf 'Invalid allow_regex syntax (grep exit %d): %q\n' "$regex_rc" "$ALLOW_REGEX" >&2
-            exit 1
-          fi
+          while IFS= read -r prefix || [[ -n "$prefix" ]]; do
+            if [[ -z "$prefix" ]]; then continue; fi
+            if [[ "$prefix" =~ [[:cntrl:]] || ! "$prefix" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$ ]]; then
+              printf 'Invalid allowed_prefixes entry (must be literal relative dir/ ending with /): %q\n' "$prefix" >&2
+              exit 1
+            fi
+            IFS='/' read -r -a segs <<<"$prefix"
+            for seg in "${segs[@]}"; do
+              if [[ "$seg" == "." || "$seg" == ".." ]]; then
+                printf 'Dot segment forbidden in allowed_prefixes entry: %q\n' "$prefix" >&2
+                exit 1
+              fi
+            done
+            prefixes+=("$prefix")
+          done <<<"$ALLOWED_PREFIXES"
 
           INDEX_LIST_FILE="$(mktemp)"
           trap 'rm -f "$INDEX_LIST_FILE"' EXIT
@@ -155,7 +162,7 @@ jobs:
               printf 'Malformed git index entry: %q\n' "$entry" >&2
               exit 1
             fi
-            if [[ "$rel" == *$'\n'* || "$rel" == *$'\r'* ]]; then
+            if [[ "$rel" == *$'\n'* || "$rel" =~ [[:cntrl:]] ]]; then
               printf 'Control character in tracked path forbidden: %q\n' "$rel" >&2
               exit 1
             fi
@@ -171,16 +178,16 @@ jobs:
             if [[ "$mode" == "160000" ]]; then
               continue
             fi
-            if LC_ALL=C grep -Eq -- "$ALLOW_REGEX" <<< "$rel"; then
-              allow_rc=0
-            else
-              allow_rc=$?
+            allowed=false
+            if (( ${#prefixes[@]} > 0 )); then
+              for prefix in "${prefixes[@]}"; do
+                if [[ "$rel" == "$prefix"* ]]; then
+                  allowed=true
+                  break
+                fi
+              done
             fi
-            if (( allow_rc > 1 )); then
-              printf 'allow_regex match error (grep exit %d) on %q\n' "$allow_rc" "$rel" >&2
-              exit 1
-            fi
-            if (( allow_rc == 0 )); then
+            if [[ "$allowed" == true ]]; then
               continue
             fi
             lower="$(printf '%s' "$rel" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
@@ -214,6 +221,7 @@ jobs:
           RUN_AST_GREP: ${{ inputs.run_ast_grep }}
           RUN_OPA: ${{ inputs.run_opa }}
           RUN_PREK_VALIDATE: ${{ inputs.run_prek_validate }}
+          GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
@@ -248,6 +256,13 @@ jobs:
             install -m 0755 "$tmp/opa" /usr/local/bin/opa
           fi
 
+          if [[ "$RUN_AST_GREP" == "true" || -n "$GITLEAKS_CONFIG" ]]; then
+            curl -fsSL -o "$tmp/yq" \
+              https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64
+            echo "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9  $tmp/yq" | sha256sum -c -
+            install -m 0755 "$tmp/yq" /usr/local/bin/yq
+          fi
+
       - name: Validate prek configuration
         if: inputs.run_prek_validate
         shell: bash
@@ -268,6 +283,27 @@ jobs:
           AST_GREP_CONFIG: ${{ inputs.ast_grep_config }}
         run: |
           set -euo pipefail
+          export LC_ALL=C
+          yq -e '(.ruleDirs | tag == "!!seq") and (.ruleDirs | length > 0) and (.ruleDirs | all_c(tag == "!!str"))' "$AST_GREP_CONFIG" >/dev/null
+          cfg_dir="$(dirname -- "$AST_GREP_CONFIG")"
+          rule_files=0
+          while IFS= read -r rdir; do
+            if [[ -z "$rdir" || "$rdir" == -* || "$rdir" == /* || "$rdir" == *$'\n'* || "$rdir" =~ [[:cntrl:]] || "$rdir" =~ (^|/)\.\.(/|$) ]]; then
+              printf 'Invalid ast-grep ruleDirs entry: %q\n' "$rdir" >&2
+              exit 1
+            fi
+            full="$cfg_dir/$rdir"
+            if [[ -L "$full" || ! -d "$full" ]]; then
+              printf 'Missing or symlinked ast-grep ruleDir: %q\n' "$full" >&2
+              exit 1
+            fi
+            count="$(find "$full" -type f \( -name '*.yml' -o -name '*.yaml' \) ! -samefile "$AST_GREP_CONFIG" | wc -l | tr -d ' ')"
+            rule_files=$(( rule_files + count ))
+          done < <(yq -r '.ruleDirs[]' "$AST_GREP_CONFIG")
+          if (( rule_files == 0 )); then
+            echo "ast-grep ruleDirs contain zero .yml/.yaml rule files" >&2
+            exit 1
+          fi
           ast-grep scan --config "$AST_GREP_CONFIG"
 
       - name: Run OPA policy tests
@@ -285,10 +321,16 @@ jobs:
           GITLEAKS_CONFIG: ${{ inputs.gitleaks_config }}
         run: |
           set -euo pipefail
+          tmp_cfg=""
+          trap '[[ -z "$tmp_cfg" ]] || rm -f "$tmp_cfg"' EXIT
           if [[ -n "$GITLEAKS_CONFIG" ]]; then
-            gitleaks git --redact --config "$GITLEAKS_CONFIG" --no-banner --no-color --log-opts="--all" .
-            gitleaks dir --redact --config "$GITLEAKS_CONFIG" --no-banner --no-color .
+            yq -p toml -e '(.extend.useDefault | tag == "!!bool") and .extend.useDefault == true' "$GITLEAKS_CONFIG" >/dev/null
+            cfg_path="$GITLEAKS_CONFIG"
           else
-            gitleaks git --redact --no-banner --no-color --log-opts="--all" .
-            gitleaks dir --redact --no-banner --no-color .
+            # Always pass an explicit runner-temp config so a repo-root .gitleaks.toml cannot disable defaults.
+            tmp_cfg="$(mktemp)"
+            printf '[extend]\nuseDefault = true\n' > "$tmp_cfg"
+            cfg_path="$tmp_cfg"
           fi
+          gitleaks git --redact --config "$cfg_path" --no-banner --no-color --log-opts="--all" .
+          gitleaks dir --redact --config "$cfg_path" --no-banner --no-color .
