@@ -1,0 +1,7 @@
+# Dedicated sota-harness XERJ node (:9210) embedding configuration.
+# Routes semantic_text embeddings strictly to local Ollama (UPSTREAM_MANIFEST.toml
+# [frontier_models].local_embedding_only) so XERJ never downloads all-MiniLM-L6-v2.
+[embedding]
+mode = "proxy"
+default_endpoint = "http://127.0.0.1:11434/v1/embeddings"
+default_model = "embeddinggemma-2:740m"
