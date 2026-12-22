@@ -961,7 +961,8 @@ def test_zensical_nav_entries_exist() -> None:
     # Zensical turns an entry it can't match, such as `missing/../index.md`, into a dead link and
     # still passes --strict. Entries are therefore compared with the real paths, never resolved.
     docs_dir = REPO_ROOT / "docs"
-    pages = {path.relative_to(docs_dir).as_posix() for path in docs_dir.rglob("*.md")}
+    found = (path for path in docs_dir.rglob("*.md") if path.is_file())
+    pages = {path.relative_to(docs_dir).as_posix() for path in found}
     broken = [entry for entry in entries if entry not in pages]
     assert broken == [], f"zensical.toml nav entries that are not exact paths in docs/: {broken}"
 
@@ -1239,26 +1240,44 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
 
 
+# Tools read config files with many names, from many folders. So every tracked file must match one
+# of these patterns. Add a pattern only for a file that can't change how a gate runs.
+TRACKED_FILE_PATTERNS = (
+    *(".gitignore", ".gitleaks.toml", ".mcp.json", ".pre-commit-config.yaml", ".xerjignore"),
+    *(
+        "AGENTS.md",
+        "CLAUDE.md",
+        "CODEOWNERS",
+        "HANDOFF_BOOTSTRAP.md",
+        "LICENSE",
+        "README.md",
+        "REVIEW.md",
+    ),
+    *("UPSTREAM_MANIFEST.toml", "justfile", "mise.lock", "mise.toml", "pyproject.toml", "uv.lock"),
+    *("sgconfig.yml", "zensical.toml", ".claude/settings.json", ".claude/agents/*.md"),
+    *(".claude/skills/*/SKILL.md", ".github/dependabot.yml", ".github/osv-scanner.toml"),
+    *(".github/workflows/ci.yml", ".github/workflows/pages.yml", "configs/*/*.*", "docs/*.md"),
+    *("docs/adrs/*.md", "policy/*.rego", "rules/*.yml", "tests/ast-grep/*-test.yml"),
+    *("tests/eval_*.py", "tests/test_*.py"),
+)
+
+
 def test_no_file_or_comment_silences_a_scanner() -> None:
     """No tracked file may hide a finding, apart from the reviewed settings compared here."""
-    files = {
-        *(".ignore", "ruff.toml", ".ruff.toml", "ty.toml"),
-        *(
-            ".gitleaksignore",
-            ".trivyignore",
-            ".trivyignore.yaml",
-            "trivy.yaml",
-            "trivy-secret.yaml",
-        ),
-        *("zizmor.yml", "zizmor.yaml", "actionlint.yml", "actionlint.yaml"),
-    }
     tracked = _git_tracked_files()
-    found = [rel for rel in tracked if PurePosixPath(rel).name.lower() in files]
-    assert found == [], f"Scanner config or ignore files are not allowed: {found}"
+    unexpected = [
+        rel
+        for rel in tracked
+        if not any(
+            PurePosixPath("/", rel).match(f"/{pattern}") for pattern in TRACKED_FILE_PATTERNS
+        )
+    ]
+    assert unexpected == [], f"Files that match no pattern in TRACKED_FILE_PATTERNS: {unexpected}"
     # Joined from parts, so that this file does not contain the comments it looks for.
-    comment = re.compile(
-        "|".join(("ast-grep" + "-ignore", "zizmor" + r":\s*ignore", "trivy" + ":ignore"))
-    )
+    comments = ("ast-grep" + "-ignore", "zizmor" + r":\s*ignore", "trivy" + ":ignore")
+    # For ruff and ty, only the forms that silence a whole file.
+    comments += (r"^\s*#\s*(?:ruff|flake8)" + r":\s*noqa", r"^\s*#\s*(?:ty|type)" + r":\s*ignore")
+    comment = re.compile("|".join(comments), re.MULTILINE)
     for rel in tracked:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
         assert not comment.search(text), f"{rel} has a comment that silences a scanner"
@@ -1282,6 +1301,11 @@ def test_ast_grep_rules_block_and_have_rule_tests() -> None:
         name: {key: rule[key] for key in rule.keys() - {"message", "rule"}}
         for name, rule in rules.items()
     }
+    # The rule names exactly the banned packages. TA-Lib is imported as `talib`.
+    modules = {name.replace("-", "_") for name in _banned_names()} | {"talib"}
+    for matcher in rules["ban-legacy-imports"]["rule"]["any"]:
+        names = re.search(r"\(\?:([^)]*)\)", matcher["regex"])
+        assert names and set(names[1].split("|")) == modules, matcher["kind"]
     # `files` or a wider `ignores` would narrow a rule without failing its rule tests.
     assert settings == {
         "ban-legacy-imports": {"language": "python", "severity": "error"},
@@ -2548,8 +2572,11 @@ def test_manifest_matches_mise_tool_pins_and_cooldown() -> None:
     )
     # mise-action exports an [env] table to every later step, where it can turn a gate off.
     assert set(mise) == {"settings", "tools"}
+    assert mise["settings"] == {
+        "lockfile_platforms": ["linux-x64", "macos-arm64"],
+        "minimum_release_age": "7d",
+    }
     assert manifest["lockfile_cooldown_days"] == 7
-    assert mise["settings"]["minimum_release_age"] == "7d"
     assert pyproject["tool"]["uv"]["exclude-newer"] == "7 days"
 
     # CI names some versions itself instead of taking them from mise.toml.
@@ -2608,11 +2635,9 @@ def test_ci_mise_version_matches_manifest_pin() -> None:
 
 
 JUST_CHECK, LINUX_JOB, MACOS_JOB = "just check", "ubuntu-latest", "macos-15"
-BOTH_JOBS = {LINUX_JOB, MACOS_JOB}
 CHECK_AND_LINUX = {JUST_CHECK, LINUX_JOB}
-EVERYWHERE = {JUST_CHECK, *BOTH_JOBS}
-# Each command that must stop a commit or a merge when it fails, and where it must run. `*` matches
-# any text. GATE_STUBS drops -v, -q, --no-banner and --no-color, so those may change freely.
+EVERYWHERE = {JUST_CHECK, LINUX_JOB, MACOS_JOB}
+# Commands that must stop a commit or a merge when they fail, and where they must run.
 REQUIRED_GATES = {
     "uv lock --check": EVERYWHERE,
     "mise lock --check --platform linux-x64,macos-arm64": EVERYWHERE,
@@ -2620,134 +2645,103 @@ REQUIRED_GATES = {
     "uv run --no-sync ruff check tests": EVERYWHERE,
     "uv run --no-sync ty check tests": EVERYWHERE,
     "uv run --no-sync zensical build --clean --strict": EVERYWHERE,
-    "uv run --no-sync pytest -n auto --dist worksteal": {JUST_CHECK, MACOS_JOB},
-    "uv run --no-sync pytest -n auto --dist worksteal --junitxml=tmp/pytest.xml": {LINUX_JOB},
+    "uv run --no-sync pytest -n auto --dist worksteal": EVERYWHERE,
     "ast-grep scan --config sgconfig.yml --no-ignore hidden": CHECK_AND_LINUX,
     "ast-grep test --config sgconfig.yml --skip-snapshot-tests": CHECK_AND_LINUX,
     "actionlint": CHECK_AND_LINUX,
     "opa test --fail-on-empty policy": CHECK_AND_LINUX,
     "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock": CHECK_AND_LINUX,
-    "gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml .": CHECK_AND_LINUX,
+    "gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml": CHECK_AND_LINUX,
+    "gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml": {LINUX_JOB},
     "zizmor --offline --strict-collection --persona=pedantic .": {JUST_CHECK},
-    "gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml --log-opts=--all .": {
-        LINUX_JOB
-    },
-    "syft dir:. *-o cyclonedx-json=*": {LINUX_JOB},
-    "sha256sum -c -": {LINUX_JOB},
-    "prek validate-config .pre-commit-config.yaml": BOTH_JOBS,
-    "uv run --no-sync python -c *assert sys.version_info*": BOTH_JOBS,
+    "uses: aquasecurity/trivy-action": {LINUX_JOB},
+    "uses: zizmorcore/zizmor-action": {LINUX_JOB},
+    "prek validate-config .pre-commit-config.yaml": {LINUX_JOB, MACOS_JOB},
 }
-# The Linux gates that are actions, with all their settings except FREE_ACTION_SETTINGS.
-REQUIRED_ACTIONS = {
-    # `gitleaks git` can only scan the history that the checkout fetches.
-    "actions/checkout": {"fetch-depth": 0, "persist-credentials": False},
-    "actions/upload-artifact": {"retention-days": 14, "if-no-files-found": "error"},
-    "zizmorcore/zizmor-action": {
-        "inputs": ".",
-        "online-audits": "false",
-        "persona": "pedantic",
-        "advanced-security": "false",
-        "strict-collection": "true",
-    },
-    "aquasecurity/trivy-action": {
-        "scan-type": "fs",
-        "scan-ref": ".",
-        "scanners": "vuln,secret,misconfig",
-        "severity": "HIGH,CRITICAL",
-        "exit-code": "1",
-        "format": "table",
-        "skip-dirs": ".venv,.git,site,.pytest_cache,.ruff_cache,.hypothesis",
-    },
+# Fingerprints of the gate definitions. Whoever changes a gate must also change its fingerprint
+# here, so a reviewer sees it. A test that tries to recognize every weaker form always misses some.
+GATE_SHA256 = {
+    "ci.yml": "1ae9ae364ddea6224034b48bbe5e33796e8de36d09e2300e7656619272a7163c",
+    "just check": "27e82b5d8b2d5c2bde50a3064033576edc83053e6699d193fecdc657e204ffe5",
 }
-FREE_ACTION_SETTINGS = {"version", "name", "path"}
-# The Linux policy step repeats assertions of this file in yq, jq and opa. This counts the places
-# where it can fail, so whoever removes one must also lower the number, where a reviewer sees it.
-POLICY_STEP_CHECKS = 66
-POLICY_CHECK_RE = re.compile(r"\b[jy]q -[A-Za-z]*e|^(?:grep -F|test -n)[^|]*$|\bexit 1$|\berror\(")
-# Every stubbed tool succeeds, except that the command matching $GATE fails with exit code 97. It
-# succeeds too if it gets a variable that is not listed here, such as PYTEST_ADDOPTS, because a
-# variable can turn a gate off without changing its command.
-GATE_STUBS = """\
-gate() {
-  local arg name args=()
-  for name in $(compgen -e); do
-    case $name in
-      PATH | HOME | PWD | OLDPWD | SHLVL | _ | BASH_ENV | GATE | RUNNER_TEMP) ;;
-      MISE_* | __MISE_* | ZIZMOR_OFFLINE | __CF_USER_TEXT_ENCODING) ;;
-      *) return 0 ;;
-    esac
-  done
-  for arg; do case $arg in -v | -q | --no-banner | --no-color) ;; *) args+=("$arg") ;; esac; done
-  [[ ${args[*]} != $GATE ]] || return 97
-}
-"""
-STUBBED_TOOLS = {gate.split()[0] for gate in REQUIRED_GATES} | {"rm", "curl", "chmod"}
-# How GitHub starts bash for each `shell:` value. Any other shell could ignore a failure.
-RUNNER_SHELLS = {None: ["-e"], "bash": ["-e", "-o", "pipefail"]}
 
 
-def test_required_gates_run_and_block(tmp_path: Path) -> None:
-    just, bash = shutil.which("just"), shutil.which("bash")
-    assert just is not None and bash is not None, "just and bash must be installed"
+def _ci_gates() -> dict[str, Any]:
+    """Return ci.yml without what routine updates change: step names, and actions' versions."""
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")
-    assert "defaults" not in workflow, "A default shell could ignore failures"
-    assert workflow["env"] == {"PYTHONDONTWRITEBYTECODE": "1"}
-    source = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert not re.search("GITHUB_(ENV|PATH)", source), "A step could change every later step"
-    commands: dict[str, list[list[str]]] = {JUST_CHECK: [[just, "check"]]}
-    actions: dict[str, dict[str, object]] = {}
-    action_env: dict[str, object] = {}
-    for name, job in workflow["jobs"].items():
-        # GitHub reports a skipped job as successful, so its required status check would still pass.
-        switches = job.keys() & {"if", "needs", "continue-on-error", "defaults", "env"}
-        assert not switches, f"{sorted(switches)} can turn off every gate in {name}"
-        steps = [s for s in job["steps"] if not s.keys() & {"if", "continue-on-error"}]
-        commands[job["runs-on"]] = [
-            [bash, *RUNNER_SHELLS[step.get("shell")], "-c", step["run"]]
-            for step in steps
-            if step.keys() <= {"name", "run", "shell"} and step.get("shell") in RUNNER_SHELLS
+    workflow["on"] = workflow.pop(True)  # YAML 1.1 reads the key `on` as a boolean.
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            step.pop("name", None)
+            if "uses" in step:
+                step["uses"] = step["uses"].partition("@")[0]
+                for key in ("version", "checksum"):
+                    step.get("with", {}).pop(key, None)
+    return workflow
+
+
+def _just_check_gates() -> dict[str, Any]:
+    """Return the `set` lines, the variables, and every recipe that `just check` runs."""
+    just = shutil.which("just")
+    assert just is not None, "just is required"
+    command = [just, "--justfile", "justfile", "--dump", "--dump-format", "json"]
+    dump = json.loads(subprocess.check_output(command, cwd=REPO_ROOT, text=True))
+    recipes: dict[str, Any] = {}
+    pending = ["check"]
+    while pending:
+        name = pending.pop()
+        recipe = dump["recipes"][name]
+        recipes[name] = {key: value for key, value in recipe.items() if key != "doc"}
+        pending += [dep["recipe"] for dep in recipe["dependencies"] if dep["recipe"] not in recipes]
+    # The dump also lists default settings, which change with the version of just.
+    source = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    settings = re.findall(r"^set\b.*$", source, re.MULTILINE)
+    return {"recipes": recipes, "assignments": dump["assignments"], "settings": settings}
+
+
+def test_gates_change_only_together_with_this_file() -> None:
+    ci, just_check = _ci_gates(), _just_check_gates()
+    commands = {
+        JUST_CHECK: [
+            "".join(line).strip() for r in just_check["recipes"].values() for line in r["body"]
         ]
-        if job["runs-on"] == LINUX_JOB:
-            actions = {s["uses"].split("@")[0]: s.get("with", {}) for s in steps if "uses" in s}
-            action_env = {
-                s["uses"].split("@")[0]: s["env"] for s in steps if {"uses", "env"} <= s.keys()
-            }
-
-    # PATH holds only bash, so no real tool can run. bash reads the stubs from BASH_ENV.
-    (tmp_path / "bash").symlink_to(bash)
-    stubs = "".join(f'{tool}() {{ gate {tool} "$@"; }}\n' for tool in sorted(STUBBED_TOOLS))
-    (tmp_path / "stubs").write_text(GATE_STUBS + stubs, encoding="utf-8")
-    # A mise shim of `just` needs HOME and the MISE_* settings.
-    env = {k: v for k, v in os.environ.items() if k == "HOME" or k.startswith("MISE_")}
-    env |= {"PATH": str(tmp_path), "BASH_ENV": str(tmp_path / "stubs")}
-    env["RUNNER_TEMP"] = "tmp"
-
-    def blocks(command: list[str], gate: str) -> bool:
-        run_env = {**env, "GATE": gate}
-        res = subprocess.run(command, cwd=REPO_ROOT, env=run_env, capture_output=True, check=False)
-        return res.returncode == 97
-
-    ignored = [
+    }
+    for job in ci["jobs"].values():
+        lines = [line.strip() for s in job["steps"] for line in s.get("run", "").splitlines()]
+        actions = [f"uses: {step['uses']}" for step in job["steps"] if "uses" in step]
+        commands[job["runs-on"]] = lines + actions
+    # Named one by one, so that a new fingerprint can't quietly bless a missing gate.
+    setting, end = r"(?:[A-Z_]+=\S+ )?", r"(?:$| (?!-*version))"
+    missing = [
         f"{place}: {gate}"
         for gate, places in REQUIRED_GATES.items()
         for place in sorted(places)
-        if not any(blocks(command, gate) for command in commands.get(place, []))
+        if not any(re.match(setting + re.escape(gate) + end, line) for line in commands[place])
     ]
-    assert ignored == [], "These gates do not run, or their failure is ignored"
-    assert action_env == {"zizmorcore/zizmor-action": {"ZIZMOR_OFFLINE": "true"}}
-    for action, expected in REQUIRED_ACTIONS.items():
-        settings = actions.get(action, {}).items()
-        found = {key: value for key, value in settings if key not in FREE_ACTION_SETTINGS}
-        assert found == expected, f"{action} is missing, optional or changed in the Linux job"
+    assert missing == [], "Required gates are gone"
+    found = {
+        name: hashlib.sha256(json.dumps(gates, sort_keys=True).encode()).hexdigest()
+        for name, gates in (("ci.yml", ci), ("just check", just_check))
+    }
+    assert found == GATE_SHA256, (
+        f"A gate changed. If none got weaker, set GATE_SHA256 to {found} and explain it in the PR"
+    )
 
-    scripts = [c[-1] for c in commands[LINUX_JOB] if "data.sota.harness.allow" in c[-1]]
-    assert len(scripts) == 1, "The Linux job must evaluate the OPA policy in one step"
-    code = [line for line in scripts[0].splitlines() if not line.lstrip().startswith("#")]
-    ignored_failure = re.search(r"\bexit 0\b|\bset \+|\|\| *(?:true|:)", "\n".join(code))
-    assert not ignored_failure, "The policy step can stop early or ignore a failure"
-    assert 'if [ "$ALLOW" != "true" ]; then' in [line.strip() for line in code]
-    checks = sum(len(POLICY_CHECK_RE.findall(line)) for line in code)
-    assert checks == POLICY_STEP_CHECKS, "The Linux policy step gained or lost a check"
+
+def test_tool_settings_that_can_weaken_a_gate() -> None:
+    tool = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]
+    assert {name: tool[name] for name in ("ruff", "ty", "pytest")} == {
+        "ruff": {
+            "line-length": 100,
+            "src": ["tests"],
+            "lint": {
+                "select": ["E", "F", "UP", "B", "SIM", "I", "S"],
+                "per-file-ignores": {"tests/*": ["S101", "S603", "S607"]},
+            },
+        },
+        "ty": {"src": {"include": ["tests"]}},
+        "pytest": {"ini_options": {"testpaths": ["tests"], "addopts": "-ra"}},
+    }
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:

@@ -7,4 +7,6 @@ invalid:
   - import litellm
   - import autogen_agentchat
   - from autogen_core import Agent
+  - import autogen_ext
+  - from autogen_ext.models import openai
   - from langchain_core.messages import HumanMessage

@@ -26,7 +26,7 @@ Every pull request merging into `main` must pass:
 - **Lockstep:** a pin, port, model slug, or effort level that changed in some but not all of the configs, `UPSTREAM_MANIFEST.toml`, the ADRs, `tests/test_harness_contracts.py`, and `.github/workflows/ci.yml`.
 - **Credentials:** a key that is not a `$ENV_VAR` reference, or consumer OAuth on the `:20128` gateway.
 - **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port; the sole loopback exception, recorded in [ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md), is the Mac Orca desktop runtime pinned via `--bind` to the host's private Tailscale `utun` interface (CGNAT `100.64.0.0/10`, port `6768`) solely for paired Mac↔WSL remote orchestration, never `0.0.0.0` or a LAN address.
-- **Gates:** a check that was weakened, skipped, or can no longer fail.
+- **Gates:** a check that was weakened, skipped, or can no longer fail. A changed `GATE_SHA256` in `tests/test_harness_contracts.py` means that a gate changed: compare the old and the new gate, and check that the PR explains it.
 - **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
 - **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), an SPDX license, proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
 - **`L11` boundary:** wording that weakens the `noesis#622` freeze signal, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.

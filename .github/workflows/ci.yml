@@ -106,7 +106,7 @@ jobs:
           opa test --fail-on-empty policy -v
           # The contract tests check the other gates, so this checks that they really ran and passed. It reads their
           # report, because many settings can make pytest exit 0 without running a test.
-          yq -p=xml -o=json "${RUNNER_TEMP}/pytest.xml" | jq -e '[.testsuites.testsuite.testcase[] | select(has("skipped") or has("failure") or has("error") | not) | .["+@name"]] | (length >= 131) and (index("test_required_gates_run_and_block") != null)' >/dev/null
+          yq -p=xml -o=json "${RUNNER_TEMP}/pytest.xml" | jq -e '[.testsuites.testsuite.testcase[]] | (any(.[]; has("skipped") or has("failure") or has("error")) | not) and ([.[] | "\(.["+@classname"])::\(.["+@name"])"] | unique | (length >= 132) and (["gates_change_only_together_with_this_file", "tool_settings_that_can_weaken_a_gate", "no_file_or_comment_silences_a_scanner"] - map(split("::test_")[1]) == []))' >/dev/null
           # Reads the git index, not the working tree, so a symlink cannot hide a script. NUL-safe and fail-closed.
           INDEX_LIST_FILE="$(mktemp)"
           git ls-files -s -z > "$INDEX_LIST_FILE"
@@ -475,6 +475,9 @@ jobs:
 
       - name: Filesystem vulnerability, secret & misconfig scan (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Every dependency here is in a dependency group, which Trivy skips as a development dependency.
+          TRIVY_INCLUDE_DEV_DEPS: "true"
         with:
           scan-type: "fs"
           scan-ref: "."

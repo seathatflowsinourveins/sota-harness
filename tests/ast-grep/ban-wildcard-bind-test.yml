@@ -5,6 +5,9 @@ valid:
   - 'version: "10.0.0.0"'
   - 'note: "std::string"'
   - 'url: "http://[::1]:20128"'
+  - |
+    note: |
+      std::string
 invalid:
   - 'bind: 0.0.0.0'
   - 'bind: "0.0.0.0:20128"'
@@ -24,3 +27,9 @@ invalid:
   - |
     cmd: |
       serve --listen [::]:20128
+  - |
+    bind: |-
+      ::
+  - |
+    bind: >-
+      ::
