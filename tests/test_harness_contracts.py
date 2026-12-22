@@ -1221,8 +1221,12 @@ def _run_gateway_validate_runtime(
         digest = "0" * 64
     elif case == "drift":
         config.write_text(config.read_text(encoding="utf-8") + "# drift\n", encoding="utf-8")
-    gateway.chmod(0o755 if case == "bin-mode" else 0o500)
-    config.chmod(0o644 if case == "config-mode" else 0o400)
+    gateway.chmod({"bin-mode": 0o755, "bin-setuid": 0o4500}.get(case, 0o500))
+    config.chmod({"config-mode": 0o644, "config-setuid": 0o4400}.get(case, 0o400))
+    if case in {"bin-setuid", "config-setuid"}:
+        path = gateway if case == "bin-setuid" else config
+        if not path.stat().st_mode & 0o4000:
+            pytest.skip("this filesystem drops the setuid bit")
     if case in {"bin-link", "config-link"}:
         path = gateway if case == "bin-link" else config
         path.symlink_to(path.rename(tmp_path / "target"))
@@ -1255,6 +1259,8 @@ def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> 
     [
         ("bin-mode", "binary mode must be 500, got 755"),
         ("config-mode", "config mode must be 400, got 644"),
+        ("bin-setuid", "binary mode must be 500, got 4500"),
+        ("config-setuid", "config mode must be 400, got 4400"),
         ("bin-link", "binary is a link"),
         ("config-link", "config is a link"),
         ("digest", "agentgateway SHA-256 mismatch"),
@@ -1309,6 +1315,7 @@ def test_systemd_gateway_unit_contract() -> None:
     repo, runtime = "%h/sota-harness", "%t/sota-agentgateway"
     binary, config = f"{runtime}/agentgateway", f"{runtime}/agentgateway.banked.yaml"
     keys = "OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY"
+    clean_env = "/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h"
     # Comparing the whole section also rejects an added directive and a changed order.
     assert sections["[Service]"] == [
         "Type=simple",
@@ -1319,19 +1326,95 @@ def test_systemd_gateway_unit_contract() -> None:
         "Environment=PATH=/usr/local/bin:/usr/bin:/bin",
         "Environment=NO_PROXY=127.0.0.1",
         "Environment=no_proxy=127.0.0.1",
-        "UnsetEnvironment=ADMIN_ADDR STATS_ADDR READINESS_ADDR "
+        "UnsetEnvironment=JUST_DRY_RUN ADMIN_ADDR STATS_ADDR READINESS_ADDR "
         "HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy",
         f"ExecStartPre=/usr/bin/rm -f {binary} {config}",
         f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway {binary}",
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
-        f"ExecStartPre={just} --justfile {repo}/justfile --working-directory {repo} "
+        f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-runtime {binary} {config} {yq}",
-        f"ExecStart={fnox} --no-defaults --profile banked_api exec --only {keys} "
+        f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 {fnox} "
+        f"--no-defaults --profile banked_api exec --only {keys} "
         f"-- {binary} -f {config}",
         f"ExecStopPost=-/usr/bin/rm -f {binary} {config}",
         "Restart=on-failure",
         "RestartSec=5s",
     ]
+
+
+def _gateway_unit_command(tool: str, tmp_path: Path) -> tuple[list[str], Path]:
+    """Return the unit command that runs `tool`, using tmp_path for %h and %t, and its path."""
+    lines = (REPO_ROOT / GATEWAY_UNIT).read_text(encoding="utf-8").splitlines()
+    commands = [line.partition("=")[2].split() for line in lines if line.startswith("ExecStart")]
+    matches = [command for command in commands if any(arg.endswith(f"/{tool}") for arg in command)]
+    assert len(matches) == 1, f"The unit must run {tool} exactly once"
+    home, runtime = str(tmp_path / "home"), str(tmp_path / "run")
+    argv = [arg.replace("%h", home).replace("%t", runtime) for arg in matches[0]]
+    path = Path(next(arg for arg in argv if arg.endswith(f"/{tool}")))
+    path.parent.mkdir(parents=True)
+    return argv, path
+
+
+def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) -> None:
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    argv, unit_just = _gateway_unit_command("just", tmp_path)
+    # A mise shim needs the caller's environment, so ask just for the path of its real binary.
+    probe = tmp_path / "probe.just"
+    probe.write_text("path := just_executable()\n", encoding="utf-8")
+    unit_just.symlink_to(
+        subprocess.check_output(
+            [just, "--justfile", str(probe), "--evaluate", "path"], cwd=REPO_ROOT, text=True
+        )
+    )
+    (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
+    # The staged files do not exist, so the recipe must fail. A dry run would print it and exit 0.
+    res = subprocess.run(
+        argv, env={"JUST_DRY_RUN": "true"}, text=True, capture_output=True, check=False
+    )
+    assert res.returncode != 0, "An inherited JUST_DRY_RUN skipped the runtime validation"
+    missing = tmp_path / "run" / "sota-agentgateway" / "agentgateway"
+    assert f"binary is a link, missing, or not a regular file: {missing}" in res.stderr
+
+
+def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path) -> None:
+    argv, fnox = _gateway_unit_command("fnox", tmp_path)
+    gateway = tmp_path / "run" / "sota-agentgateway" / "agentgateway"
+    gateway.parent.mkdir(parents=True)
+    fnox_env = {
+        "PATH": VALIDATE_RUNTIME_ENV["PATH"],
+        "HOME": str(tmp_path / "home"),
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
+    }
+    expected = {**fnox_env, **VALIDATE_RUNTIME_ENV}
+    keys = " ".join(f"{name}=placeholder" for name in expected.keys() - fnox_env.keys())
+    # Like the real fnox, the stub passes on whatever it inherits. Only the names are recorded, plus
+    # the fixed values, and the caller's own environment is never used.
+    stubs = {
+        fnox: f"env | cut -d= -f1 > '{tmp_path}/fnox-names'\n"
+        f'while [ "$1" != "--" ]; do shift || exit 2; done; shift\n{keys} exec "$@"',
+        gateway: f"env | cut -d= -f1 > '{tmp_path}/names'\n"
+        f"env | grep -E '^({'|'.join(expected)})=' > '{tmp_path}/values'",
+    }
+    for path, body in stubs.items():
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+    hostile = {
+        **dict.fromkeys([*HOSTILE_EVAL_ENV, *expected], "inherited"),
+        "CLAUDE_CODE_OAUTH_TOKEN": "sentinel",
+        "ADMIN_ADDR": "192.0.2.1:15000",
+    }
+    res = subprocess.run(argv, env=hostile, text=True, capture_output=True, check=False)
+    assert res.returncode == 0, res.stderr
+    received = {
+        name: set((tmp_path / name).read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+        for name in ("fnox-names", "names")
+    }
+    assert received == {"fnox-names": set(fnox_env), "names": set(expected)}
+    assert set((tmp_path / "values").read_text(encoding="utf-8").splitlines()) == {
+        f"{name}={value}" for name, value in expected.items()
+    }
 
 
 def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:

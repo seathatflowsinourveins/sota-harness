@@ -134,7 +134,7 @@ gateway-validate-runtime bin config yq_bin="yq":
     mode_of() {
       case "$(uname -s)" in
         Linux) stat -c '%a' -- "$1" ;;
-        Darwin) stat -f '%Lp' -- "$1" ;;
+        Darwin) mode="$(stat -f '%Mp%Lp' -- "$1")"; printf '%s\n' "${mode#0}" ;;
         *) echo "No stat format is known for $(uname -s)" >&2; return 1 ;;
       esac
     }
