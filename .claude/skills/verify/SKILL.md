@@ -35,9 +35,24 @@ A cloud session usually lacks those programs, so `just doctor` and `just eval-pr
   ```bash
   (
     set -euo pipefail
+    just gateway-validate
+    if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN >/dev/null 2>&1; then
+      echo "test port already in use" >&2
+      exit 1
+    fi
     d="$(mktemp -d)"
     gw_pid=""
-    trap 'if [ -n "$gw_pid" ]; then kill "$gw_pid" 2>/dev/null || true; wait "$gw_pid" 2>/dev/null || true; fi; rm -rf "${d:?}"' EXIT HUP INT TERM
+    cleanup() {
+      if [ -n "$gw_pid" ]; then
+        kill "$gw_pid" 2>/dev/null || true
+        wait "$gw_pid" 2>/dev/null || true
+      fi
+      rm -rf "${d:?}"
+    }
+    trap cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     gw_bin="$(command -v agentgateway)"
     yq '.gateways.banked-api-loopback.port = 28128 | .config.statsAddr = "127.0.0.1:28020" | .config.readinessAddr = "127.0.0.1:28021"' \
       configs/gateway/agentgateway.banked.yaml >"$d/gateway.yaml"
@@ -56,15 +71,20 @@ A cloud session usually lacks those programs, so `just doctor` and `just eval-pr
         echo "agentgateway exited before becoming ready" >&2
         exit 1
       fi
-      if curl -q -sf --noproxy '*' http://127.0.0.1:28128/healthz >/dev/null 2>&1; then
+      if curl -q -sf --noproxy '*' --max-time 2 http://127.0.0.1:28128/healthz >/dev/null 2>&1 \
+        && kill -0 "$gw_pid" 2>/dev/null \
+        && lsof -nP -a -p "$gw_pid" -iTCP:28128 -sTCP:LISTEN >/dev/null 2>&1; then
         ready=1
         break
       fi
       sleep 0.1
     done
     test "$ready" -eq 1
-    curl -q -sS --noproxy '*' -o /dev/null -w '%{http_code}\n' http://127.0.0.1:28128/v1/models
-    curl -q -sS --noproxy '*' -o /dev/null -w '%{http_code}\n' --oauth2-bearer placeholder 'http://127.0.0.1:28128/v1/models?n=[1-61]' | sort | uniq -c
+    code1="$(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:28128/v1/models)"
+    kill -0 "$gw_pid" 2>/dev/null
+    printf '%s\n' "$code1"
+    curl -q -sS --noproxy '*' --fail-early --max-time 5 -o /dev/null -w '%{http_code}\n' --oauth2-bearer placeholder 'http://127.0.0.1:28128/v1/models?n=[1-61]' | sort | uniq -c
+    kill -0 "$gw_pid" 2>/dev/null
   )
   ```
 
@@ -77,36 +97,39 @@ A cloud session usually lacks those programs, so `just doctor` and `just eval-pr
 
 A check that can't fail proves nothing. Work in a throwaway clone so your own files stay untouched. `git add` new files first, or the clone won't have them.
 
-Shell variables and `cd` do not persist across separate Bash tool calls. Always run setup, mutation, check, and `trap 'rm -rf "${t:?}"' EXIT HUP INT TERM` cleanup inside one subshell invocation, and guard every path with `${t:?}/repo` so an unset `t` fails immediately instead of expanding to `/repo`.
+Shell variables and `cd` do not persist across separate Bash tool calls. Always run setup, mutation, check, and cleanup inside one subshell invocation, register `EXIT` cleanup separately from signal traps that exit nonzero, and guard every path with `${t:?}/repo` so an unset `t` fails immediately instead of expanding to `/repo`.
 
 ```bash
 (
   set -euo pipefail
   t="$(mktemp -d)"
-  trap 'rm -rf "${t:?}"' EXIT HUP INT TERM
+  trap 'rm -rf "${t:?}"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   git clone -q . "${t:?}/repo"
   git diff --binary HEAD | git -C "${t:?}/repo" apply --index --allow-empty
   mise -C "${t:?}/repo" trust
   uv --directory "${t:?}/repo" sync --locked --all-groups --no-progress
   # Mistake:
   yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"
-  # Check (must fail):
-  if uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval; then
-    echo "Check unexpectedly passed" >&2
-    exit 1
-  fi
+  # Check (must fail with its diagnostic and nonzero status):
+  rc=0
+  uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval || rc=$?
+  echo "Check exited $rc"
+  test "$rc" -ne 0
 )
 ```
 
-To test a different mistake, replace the `# Mistake:` command with the left column below and the command after `if` with the right column. If none of the three fits your change, write your own pair in the same shape.
+To test a different mistake, replace the `# Mistake:` command with the left column below and the command before `|| rc=$?` with the right column. If none of the three fits your change, write your own pair in the same shape.
 
-| Mistake in the copy | Must fail |
-| :--- | :--- |
-| `yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval` |
-| `yq -i '.gateways.banked-api-loopback.bindAddress = "0.0.0.0"' "${t:?}/repo/configs/gateway/agentgateway.yaml"` | `just --justfile "${t:?}/repo/justfile" --working-directory "${t:?}/repo" lint` |
-| `touch "${t:?}/repo/tool.sh" && git -C "${t:?}/repo" add tool.sh` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k zero_non_test_scripts` |
+| Mistake in the copy | Must fail | Expected diagnostic |
+| :--- | :--- | :--- |
+| `yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval` | `Unexpected structure in configs/gateway/agentgateway.banked.yaml` (full-dict check; does not name the field) |
+| `yq -i '.gateways.banked-api-loopback.bindAddress = "0.0.0.0"' "${t:?}/repo/configs/gateway/agentgateway.yaml"` | `just --justfile "${t:?}/repo/justfile" --working-directory "${t:?}/repo" lint` | `ast-grep` wildcard `0.0.0.0` match |
+| `touch "${t:?}/repo/tool.sh" && git -C "${t:?}/repo" add tool.sh` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k zero_non_test_scripts` | `tool.sh` reported by `zero_non_test_scripts` |
 
-Expect a failure that names the mistake. An exit code alone isn't enough: a missing tool can also exit `1`. If it still passes, the check is broken; fix the check before going on.
+Read both the printed exit status and the diagnostic: a missing tool or invocation error can also exit nonzero (for example, `uv` exits `2`), so verify the failure matches the mistake. If it still passes, the check is broken; fix the check before going on.
 
 ## 5. Report
 
