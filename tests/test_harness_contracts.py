@@ -119,6 +119,7 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "tests/test_harness_contracts.py",
 }
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
@@ -523,6 +524,23 @@ def test_manifest_matches_locked_uv_versions() -> None:
         if locked.get(pkg) != want
     }
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
+
+
+def test_mise_lock_tracked_and_covers_all_tools() -> None:
+    assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
+    tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
+    locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
+    assert tools, "mise.toml [tools] must be non-empty"
+    for tool in tools:
+        entries = locked.get(tool)
+        assert entries, f"mise.lock has no entry for {tool!r}"
+        for entry in entries:
+            for platform in MISE_LOCK_PLATFORMS:
+                checksum = entry.get(f"platforms.{platform}", {}).get("checksum", "")
+                algorithm, _, digest = checksum.partition(":")
+                assert algorithm == "sha256" and SHA256_HEX_RE.match(digest), (
+                    f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
+                )
 
 
 def test_opa_live_policy_allows_repo() -> None:

@@ -20,7 +20,7 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 Adopt a strictly declarative `L0` foundation powered solely by verified OSI upstream tools:
 
-- **`mise` (`2026.12.4` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation.
+- **`mise` (`2026.12.8` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) in `mise.lock` verified by `mise lock --check`.
 - **`uv` (`0.13.14`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`).
 - **`fnox` (`1.52.0`) + `age`** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`)** reading `justfile`.

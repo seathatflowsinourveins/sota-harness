@@ -1,4 +1,7 @@
-# Pure-upstream cooled toolchain pins (Lockfiles-7d policy, verified 2026-12-21).
+# Pure-upstream toolchain pins (Lockfiles-7d policy, verified 2026-12-21; opa 1.23.3 carries an explicit security-patch exemption for 7 GHSAs in <=1.23.2, reaching 7d cooldown 2026-12-23T19:22:00Z).
+[settings]
+lockfile_platforms = ["linux-x64", "macos-arm64"]
+
 [tools]
 python = "3.13"
 uv = "0.13.14"

@@ -25,7 +25,7 @@ local_chat_models_permitted = false
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
-pins = { mise = "2026.12.4", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
+pins = { mise = "2026.12.8", uv = "0.13.14", fnox = "1.52.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
 [layers.L1]
@@ -75,6 +75,7 @@ name = "Policy, Formal Verification & Supply Chain"
 adr = "ADR-0007"
 winners = ["open-policy-agent/opa", "informalsystems/quint", "ast-grep/ast-grep", "astral-sh/ruff", "astral-sh/ty", "gitleaks/gitleaks", "zizmorcore/zizmor", "rhysd/actionlint", "google/osv-scanner", "aquasecurity/trivy", "anchore/syft"]
 pins = { opa = "1.23.3", quint = "0.35.0", ast_grep = "0.51.4", ruff = "0.17.7", ty = "1.4.0", gitleaks = "8.30.1", zizmor = "1.33.1", actionlint = "1.7.12", osv_scanner = "2.7.1", trivy = "0.77.0", syft = "1.57.2" }
+opa_security_patch_exemption = { version = "1.23.3", published_utc = "2026-12-16T19:21:58Z", cooldown_complete_utc = "2026-12-23T19:22:00Z", ghsas_fixed = ["GHSA-5g9p-48c5-fv9h", "GHSA-7f3v-xhx9-r8wj", "GHSA-3vxw-p2w9-mgrj", "GHSA-j899-53v3-qr3r", "GHSA-23v7-jj5x-3vqm", "GHSA-9fg8-2894-vcxm", "GHSA-vr2q-gvqr-8546"] }
 quint_ci_scope = "pinned_for_L11_domain_specs_not_run_in_L0_L10_ci"
 candidates_not_adopted = ["cedar-policy/cedar", "github/gh-aw", "sigstore/cosign", "anchore/grype"]
 security_holds = ["github/gh-aw"]
