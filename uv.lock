@@ -1894,6 +1894,7 @@ wheels = [
 name = "sota-harness"
 version = "1.0.0"
 source = { virtual = "." }
+default-groups = ["agents", "dev", "evals"]
 
 [package.dev-dependencies]
 agents = [
