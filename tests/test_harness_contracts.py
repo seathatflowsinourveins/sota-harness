@@ -921,6 +921,7 @@ def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
     catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
+    rows = []
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
@@ -933,14 +934,18 @@ def test_bounded_ten_madr_adrs() -> None:
         assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
-        front, title = FRONTMATTER_RE.match(text), re.search(r"^# ADR-\d{4}: (.+)$", text, re.M)
+        front = FRONTMATTER_RE.match(text)
+        title = re.match(rf"\s*# ADR-{idx:04d}: (.+)\n", front[2]) if front else None
         assert front and title, f"Unreadable front matter or title in {adr.name}"
-        meta = yaml.safe_load(front[1])
-        row = (
+        meta = _loads_yaml_strict(front[1], adr.name)
+        assert isinstance(meta, dict)
+        rows.append(
             f"| [ADR-{idx:04d}]({adr.name}) | `{meta['layer'].replace('-', chr(0x2013))}` "
             f"| {meta['status']} | {title[1]} | `{meta['date']}` |"
         )
-        assert row in catalog.splitlines(), f"CATALOG.md row differs from {adr.name}: {row}"
+    # The whole table is compared, and nothing in the file may be hidden in a comment.
+    assert [line for line in catalog.splitlines() if "|" in line][2:] == rows
+    assert "<" not in catalog, "CATALOG.md must not contain HTML"
 
 
 def _nav_entries(node: object) -> list[str]:
@@ -952,19 +957,19 @@ def _nav_entries(node: object) -> list[str]:
     return [entry for child in children for entry in _nav_entries(child)]
 
 
-def test_zensical_nav_entries_exist() -> None:
-    # Zensical's own parser: the nav uses TOML 1.1 multi-line inline tables, which tomllib rejects.
+def test_zensical_publishes_every_nav_page(tmp_path: Path) -> None:
+    # `zensical build --strict` passes when a nav entry leads to no page, so look at the built site.
     config = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
     entries = _nav_entries(config["project"]["nav"])
     assert entries, "zensical.toml nav must list at least one page"
-    # Zensical turns an entry it can't match, such as `missing/../index.md`, into a dead link and
-    # still passes --strict. Entries are therefore compared with the real paths, never resolved.
-    assert config["project"].get("docs_dir", "docs") == "docs", "The nav is relative to docs/"
-    docs_dir = REPO_ROOT / "docs"
-    found = (path for path in docs_dir.rglob("*.md") if path.is_file())
-    pages = {path.relative_to(docs_dir).as_posix() for path in found}
-    broken = [entry for entry in entries if entry not in pages]
-    assert broken == [], f"zensical.toml nav entries that are not exact paths in docs/: {broken}"
+    shutil.copytree(REPO_ROOT / "docs", tmp_path / "docs")
+    shutil.copyfile(REPO_ROOT / "zensical.toml", tmp_path / "zensical.toml")
+    zensical = Path(sys.executable).with_name("zensical")
+    subprocess.run([zensical, "build", "--strict"], cwd=tmp_path, check=True, capture_output=True)
+    site = tmp_path / "site"
+    published = {page.relative_to(site).as_posix() for page in site.rglob("*.html")}
+    dead = [entry for entry in entries if f"{entry.removesuffix('.md')}.html" not in published]
+    assert dead == [], f"zensical.toml nav entries without a published page: {dead}"
 
 
 def test_evidence_section_citation_helper_rejects_false_positives() -> None:
@@ -1047,8 +1052,19 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert {role: fm[role] for role in FRONTIER_MODEL_ROLES} == FRONTIER_MODEL_ROLES
     assert fm["local_chat_models_permitted"] is False
     assert manifest["layers"]["L5"]["oauth_on_gateway_permitted"] is False
-    tables = [layer.get("license_exceptions", {}) for layer in manifest["layers"].values()]
-    assert sorted(name for table in tables for name in table) == ["just", "xerj"]
+    exceptions = {
+        name: layer.get("license_exceptions") for name, layer in manifest["layers"].items()
+    }
+    assert {name: table for name, table in exceptions.items() if table is not None} == {
+        "L0": {"just": {"spdx": "CC0-1.0", "scope": "personal_workspace_public_domain_dedication"}},
+        "L6": {
+            "xerj": {
+                "source_spdx": "Apache-2.0",
+                "release_binary_note": "proprietary_model_crates_since_rc101_accepted_personal_"
+                "workspace_exception_source_build_fallback",
+            }
+        },
+    }
 
     claude = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
@@ -2429,7 +2445,11 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
 def test_manifest_matches_locked_uv_versions() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    # `uv lock --check` accepts an artifact from any host, as long as the entry has a hash.
+    # `uv lock --check` accepts other sources and hosts, as long as the entry has a hash.
+    sources = [pkg["source"] for pkg in lock["package"]]
+    assert [s for s in sources if s != {"registry": "https://pypi.org/simple"}] == [
+        {"virtual": "."}
+    ]
     artifacts = [a for p in lock["package"] for a in (*p.get("wheels", ()), p.get("sdist")) if a]
     host = "https://files.pythonhosted.org/packages/"
     foreign = [a["url"] for a in artifacts if not a["url"].startswith(host)]
@@ -2469,8 +2489,10 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     )
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
-        # `mise lock --check` accepts another version than the pin. Python has no full pin.
-        assert tool == "python" or entries[0]["version"] == tools[tool], f"Stale lock for {tool!r}"
+        # `mise lock --check` accepts another version than the pin. Python's pin has no patch.
+        version = entries[0]["version"]
+        pinned = version.rpartition(".")[0] if tool == "python" else version
+        assert pinned == tools[tool], f"mise.lock has {tool} {version}, mise.toml {tools[tool]}"
         for platform in MISE_LOCK_PLATFORMS:
             artifact = entries[0].get(f"platforms.{platform}", {})
             checksum = artifact.get("checksum", "")

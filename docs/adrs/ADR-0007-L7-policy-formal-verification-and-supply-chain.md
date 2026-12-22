@@ -25,7 +25,7 @@ Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `
 - **Supply Chain & Secrets:** `gitleaks` (`8.30.1`), `zizmor` (`1.33.1`, `--offline --strict-collection --persona=pedantic`), `actionlint` (`1.7.12`), `osv-scanner` (`2.7.1`), `trivy` (`0.77.0`), `syft` (`1.57.2` CycloneDX SBOM uploaded via `actions/upload-artifact` with `14`-day retention).
 - **Full dependency scan:** `trivy-action` runs with `TRIVY_INCLUDE_DEV_DEPS`, because every dependency is in a dependency group, which Trivy otherwise skips.
 - **Stricter scans:** `gitleaks` runs with `--ignore-gitleaks-allow`, so an inline comment can't hide a secret. `ast-grep` also scans hidden folders, and `ast-grep test` runs the rule tests in `tests/ast-grep/`.
-- **Left to the review:** Tests cover only parts of the gate definitions in `ci.yml`, the `justfile`, scanner rules, ignore files, and tool settings. A PR can therefore weaken a gate and still pass. Such a change shows in the diff, and the review in `REVIEW.md` has to judge it.
+- **Left to the review:** Tests cover only parts of the gate definitions in `ci.yml`, the `justfile`, scanner rules, ignore files, and tool settings, and none looks for ignore comments other than those of `gitleaks`. A PR can therefore weaken a gate and still pass. The `uv.lock` test accepts only PyPI as source and host, but it can't tell whether a URL or digest belongs to the named package, and nothing checks the URLs in `mise.lock`. Such a change shows in the diff, and the review in `REVIEW.md` has to judge it.
 - **Security Hold:** `github/gh-aw` held pending resolution of published high-severity advisories.
 - **Rejected Overlaps:** `black`, `isort`, `flake8`, `mypy`, `pyright`, and `pre-commit` (replaced by `prek`).
 

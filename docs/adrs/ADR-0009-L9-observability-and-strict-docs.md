@@ -24,7 +24,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
 
 ## Consequences
 
-- Zero custom frontend maintenance; a broken ADR link, or a nav entry that is not the exact path of a Markdown file in `docs/`, fails CI immediately.
+- Zero custom frontend maintenance; a broken ADR link, or a nav entry without a published page, fails CI immediately.
 
 ## Primary-Source Evidence
 
