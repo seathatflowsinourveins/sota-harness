@@ -1,5 +1,8 @@
 # Pure-upstream fnox template (age-encrypted secret injection; zero plaintext secrets).
-# Copy to ~/.config/fnox/config.toml and bind real age recipients outside git.
+# fnox reads fnox.<name>.toml as the config of a profile called <name> (here "template"), so this file
+# fails validation under its own name. Copy it to ~/.config/fnox/config.toml, which fnox loads from any
+# directory, and bind real age recipients there. A copy named ~/.config/fnox/fnox.toml needs `fnox -c <file>`.
+# Then use `fnox -P banked_api`.
 
 [providers.age]
 type = "age"

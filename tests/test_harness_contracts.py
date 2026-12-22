@@ -193,21 +193,35 @@ EXPECTED_BANKED_LLM = {
         )
     ],
 }
-PROVIDER_KEY_NAMES = (
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "ANTHROPIC_API_KEY_2",
-    "ANTHROPIC_API_KEY_3",
-    "ANTHROPIC_API_KEY_4",
-)
 EVAL_BANKED_COMMAND = (
-    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- env "
-    + " ".join(f"-u {name}" for name in PROVIDER_KEY_NAMES)
-    + " DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval"
-    + f" --config {BANKED_EVAL} --no-write --no-cache --no-share"
+    "fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c '"
+    'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    'OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null '
+    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
+    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share'"
 )
+EVAL_BANKED_FIXED_ENV = {
+    "OMNIROUTE_MASTER_API_KEY": "placeholder",
+    "DOTENV_PATH": "/dev/null",
+    "NO_PROXY": "127.0.0.1",
+    "no_proxy": "127.0.0.1",
+    "PROMPTFOO_DISABLE_TELEMETRY": "true",
+}
+HOSTILE_EVAL_ENV = {
+    "OPENAI_API_KEY": "placeholder",
+    "ANTHROPIC_API_KEY": "placeholder",
+    "GEMINI_API_KEY": "placeholder",
+    "GOOGLE_API_KEY": "placeholder",
+    "GOOGLE_GENERATIVE_AI_API_KEY": "placeholder",
+    "PALM_API_KEY": "placeholder",
+    "HTTP_PROXY": "http://proxy.invalid:8080",
+    "HTTPS_PROXY": "http://proxy.invalid:8080",
+    "ALL_PROXY": "socks5://proxy.invalid:1080",
+    "http_proxy": "http://proxy.invalid:8080",
+    "UNEXPECTED_SECRET": "leaked",
+}
+# A /bin/sh stub may set these for itself; `env -i` passes none of them.
+SHELL_OWN_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
 EXPECTED_AGENTGATEWAY_SHA256 = {
     "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
@@ -860,23 +874,41 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     recipe = json.loads(dump)["recipes"]["eval-banked"]
     assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
     assert recipe["dependencies"] == []
-    received = tmp_path / "received"
-    checked = "|".join((*PROVIDER_KEY_NAMES, "OMNIROUTE_MASTER_API_KEY", "DOTENV_PATH"))
+    # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
+    names, values = tmp_path / "names", tmp_path / "values"
+    fixed = "|".join(EVAL_BANKED_FIXED_ENV)
     res = _run_just_with_stubs(
         "eval-banked",
         tmp_path,
         {
             "fnox": 'while [ "$1" != "--" ]; do shift; done; shift\n'
             'OMNIROUTE_MASTER_API_KEY=placeholder exec "$@"',
-            "promptfoo": f"env | grep -E '^({checked})=' > '{received}'",
+            "promptfoo": f"env | cut -d= -f1 > '{names}'\nenv | grep -E '^({fixed})=' > '{values}'",
         },
-        dict.fromkeys(PROVIDER_KEY_NAMES, "placeholder"),
+        HOSTILE_EVAL_ENV,
     )
     assert res.returncode == 0, res.stderr
-    assert set(received.read_text(encoding="utf-8").splitlines()) == {
-        "OMNIROUTE_MASTER_API_KEY=placeholder",
-        "DOTENV_PATH=/dev/null",
+    received = set(names.read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
+    assert received == {"PATH", "HOME", "TMPDIR", *EVAL_BANKED_FIXED_ENV}
+    assert set(values.read_text(encoding="utf-8").splitlines()) == {
+        f"{name}={value}" for name, value in EVAL_BANKED_FIXED_ENV.items()
     }
+
+
+@pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
+def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
+    config = tmp_path / "fnox.toml"
+    shutil.copyfile(REPO_ROOT / "configs" / "fnox" / "fnox.template.toml", config)
+    # FNOX_CONFIG_DIR keeps the user's real fnox config out of this check.
+    res = subprocess.run(
+        ["fnox", "-c", str(config), "-P", "banked_api", "check"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
 
 
 def test_agentgateway_sha256_digests_pinned() -> None:

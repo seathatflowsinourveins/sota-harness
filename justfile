@@ -66,10 +66,10 @@ gateway-validate:
     OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
-# Calls a real model through the running banked gateway. Promptfoo gets the client key and no provider key.
-# DOTENV_PATH stops it from loading provider keys back from a local .env file.
+# Calls a real model through the running banked gateway. `env -i` starts promptfoo with only the variables
+# listed here, so no provider key or proxy setting reaches it. DOTENV_PATH stops it from loading a local .env.
 eval-banked:
-    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u ANTHROPIC_API_KEY_2 -u ANTHROPIC_API_KEY_3 -u ANTHROPIC_API_KEY_4 DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
+    fnox exec --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- bash -euo pipefail -c 'exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_API_KEY="$OMNIROUTE_MASTER_API_KEY" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share'
 
 # OpenAI review for changes authored by another model family.
 review-codex:
