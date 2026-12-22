@@ -97,11 +97,12 @@ doctor: gateway-validate prek-validate
         exit 1
       fi
     done
+    pins=$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)
     # The address is fixed here so that no edit of the manifest can send this request anywhere else.
-    if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags |
-      jq -e --argjson pins "$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)" '
-        .models | any(.[]; .name == $pins.local_embedding_only)
-          and all(.[]; .digest | IN($pins.local_embedding_digests[]))
+    if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags | jq -se --argjson pins "$pins" '
+      length == 1 and (.[0].models | type == "array"
+        and any(.[]; .name == $pins.local_embedding_only)
+        and all(.[]; .digest | IN($pins.local_embedding_digests[])))
       ' >/dev/null
     then
       echo "Ollama on 127.0.0.1:11434 did not answer, lacks the pinned embedding model, or has a model with another digest" >&2

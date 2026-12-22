@@ -1162,9 +1162,9 @@ def _doctor_host(home: Path) -> dict[str, str]:
     return {
         "agentgateway": gateway,
         "prek": 'echo "prek-called $*"',
-        "yq": f'case "$*" in "{query}") cat "{home}/pins" ;; '
+        "yq": f'case "$*" in "{query}") cat "$HOME/pins" ;; '
         f"*sha256*) echo {gateway_digest} ;; *) exit 9 ;; esac",
-        "curl": f"[ \"$*\" = '{curl}' ] && cat '{home}/tags'",
+        "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
     }
 
 
@@ -1296,6 +1296,22 @@ def test_host_doctor_ollama_has_only_pinned_models(
     res = _run_doctor_with_good_configs(tmp_path, stubs)
     assert (res.returncode == 0) is ok, res.stderr
     assert ("Ollama on 127.0.0.1:11434 did not answer" in res.stderr) is not ok
+
+
+@pytest.mark.parametrize("kind", ["two documents", "models is an object", "yq fails"])
+def test_host_doctor_rejects_malformed_ollama_input(tmp_path: Path, kind: str) -> None:
+    stubs = _doctor_host(tmp_path)
+    tags = tmp_path / "tags"
+    good = json.loads(tags.read_text())
+    if kind == "two documents":
+        chat = {"models": [{"name": "chat:1b", "digest": "0" * 64}]}
+        tags.write_text(json.dumps(chat) + tags.read_text())
+    elif kind == "models is an object":
+        tags.write_text(json.dumps({"models": {"a": good["models"][0]}}))
+    else:
+        stubs["yq"] = stubs["yq"].replace('/pins" ;;', '/pins"; exit 7 ;;')
+    res = _run_doctor_with_good_configs(tmp_path, stubs)
+    assert res.returncode != 0 and "Validated" not in res.stdout
 
 
 def test_embedding_digests_match_the_adr() -> None:
