@@ -30,7 +30,7 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
   - `.mcp.json` strictly wiring `codebase-memory-mcp` and `xerj` over local `stdio` (`<= 3` eager server cap, zero broker/CDP servers).
 - Match each rule to the native Claude Code `2.1.355` layer built for it, following current vendor guidance:
     1. `CLAUDE.md` holds standing facts. Here it only imports `AGENTS.md`.
-    2. `.claude/skills/` holds workflows loaded on demand. None are committed yet.
+    2. `.claude/skills/` holds workflows loaded on demand. The committed one is the verification workflow, `.claude/skills/verify/SKILL.md` (ADR-0008). Claude can skip a skill, so CI stays the gate.
     3. `.claude/agents/` holds subagents that run in isolated context (the three above).
     4. `settings.json` and the `prek` Git hooks hold deterministic rules. The committed settings enforce permission denies and define no Claude Code `hooks`.
     5. `/code-review` checks each change, and `/eval-builder` tests `REVIEW.md` rules against past bugs once there are enough past PRs (ADR-0008). Neither replaces the opposite-family review.
@@ -63,7 +63,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [stablyai/orca](https://github.com/stablyai/orca/releases/tag/v1.4.315) | MIT | `1.4.315` | Observed Mac version (released 2026-12-19). Upstream latest as of 2026-12-22: [`v1.4.318`](https://github.com/stablyai/orca/releases/tag/v1.4.318) (`2026-12-22T00:09:52Z`). |
+| [stablyai/orca](https://github.com/stablyai/orca/releases/tag/v1.4.315) | MIT | `1.4.315` | Observed Mac version (released 2026-12-19). Upstream latest as of 2026-12-22: [`v1.4.319`](https://github.com/stablyai/orca/releases/tag/v1.4.319) (`2026-12-22T11:31:19Z`). |
 | [Orca remote servers](https://github.com/stablyai/orca/blob/v1.4.315/docs/site/content/docs/remote-servers.mdx) | MIT | `1.4.315` | Documents Tailscale pairing, `--bind <literal-ip>`, and `--refuse-public`. The source shows that a [pinned bind is never widened](https://github.com/stablyai/orca/blob/v1.4.315/src/main/runtime/rpc/server/runtime-rpc-network-exposure.ts) and what an unpinned start uses, both [by default](https://github.com/stablyai/orca/blob/v1.4.315/src/main/startup/serve-launch/serve-pinned-bind-host.ts) and [after a device has connected](https://github.com/stablyai/orca/blob/v1.4.315/src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts). On 2026-12-22 the Mac runtime was running with these flags, and its only listener on `6768` was the Tailscale address. |
 | [anthropics/claude-code](https://github.com/anthropics/claude-code/releases/tag/v2.1.355) | Not OSI: [Anthropic Commercial Terms](https://www.anthropic.com/legal/commercial-terms), per its `LICENSE.md` | `2.1.355` | Released 2026-12-22T05:55:45Z. First-party vendor CLI. |
 | [openai/codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0) | Apache-2.0 | `0.179.0` | Released 2026-12-17T22:51:58Z. |
