@@ -22,7 +22,7 @@ They don't depend on each other. Each must exit `0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
-| `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
+| `just check` | Every change | Lint, types, OPA policy unit tests, lockfiles, secrets, docs, and contract tests pass. Only the Linux CI job evaluates the policy on the whole repository and scans the Git index | A fresh clone and `jq` |
 | `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with `agentgateway` and a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 
@@ -129,7 +129,7 @@ To test a different mistake, replace the `# Mistake:` command with the left colu
 | :--- | :--- | :--- |
 | `yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval` | `Unexpected structure in configs/gateway/agentgateway.banked.yaml` (full-dict check; does not name the field) |
 | `yq -i '.gateways.banked-api-loopback.bindAddress = "0.0.0.0"' "${t:?}/repo/configs/gateway/agentgateway.yaml"` | `just --justfile "${t:?}/repo/justfile" --working-directory "${t:?}/repo" lint` | `ast-grep` wildcard `0.0.0.0` match |
-| `touch "${t:?}/repo/tool.sh" && git -C "${t:?}/repo" add tool.sh` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k zero_non_test_scripts` | `tool.sh` reported by `zero_non_test_scripts` |
+| `touch "${t:?}/repo/tool.sh" && git -C "${t:?}/repo" add tool.sh` | `prek --cd "${t:?}/repo" run --all-files ban-non-test-scripts` | `tool.sh` listed under `ban non-test scripts outside tests/` |
 
 Read both the printed exit status and the diagnostic: a missing tool or invocation error can also exit nonzero (for example, `uv` exits `2`), so verify the failure matches the mistake. If it still passes, the check is broken; fix the check before going on.
 

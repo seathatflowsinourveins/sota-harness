@@ -84,8 +84,10 @@ jobs:
           actionlint -version
           actionlint
 
-      - name: Validate prek hook configuration
-        run: prek validate-config .pre-commit-config.yaml
+      - name: Validate prek hook configuration & run the script bans
+        run: |
+          prek validate-config .pre-commit-config.yaml
+          prek run --config .pre-commit-config.yaml --all-files ban-non-test-scripts ban-non-test-executables ban-tracked-symlinks check-shebang-scripts-are-executable
 
       - name: Strict Zensical docs build
         run: |
@@ -369,7 +371,7 @@ jobs:
               and $f.topology == "stateless_ephemeral_workers"
               and $l2.fleet_topology == $f.topology
               and all($f, $l2; (.target_ecosystem_front_door_bots | is_int(1))
-                and (.air_gapped_personal_bots | is_int(1))
+                and (.air_gapped_personal_bots | is_int(0))
                 and (.transition_freeze_active_bot_cap | is_int(13)))
               and $f.ephemeral_worktree_lifecycle == "destroy_on_merge_or_close"
               and ($f.cold_start_opposite_family_review | is_bool(true))
@@ -521,8 +523,10 @@ jobs:
           uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
           uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
 
-      - name: Validate prek hook configuration
-        run: prek validate-config .pre-commit-config.yaml
+      - name: Validate prek hook configuration & run the script bans
+        run: |
+          prek validate-config .pre-commit-config.yaml
+          prek run --config .pre-commit-config.yaml --all-files ban-non-test-scripts ban-non-test-executables ban-tracked-symlinks check-shebang-scripts-are-executable
 
       - name: Lint, type check, docs & parallel pytest on macOS ARM64
         run: |

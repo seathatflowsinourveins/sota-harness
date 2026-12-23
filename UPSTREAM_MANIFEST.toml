@@ -33,7 +33,6 @@ name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
 pins = { mise = "2026.12.9", uv = "0.13.15", fnox = "1.53.0", age = "1.4.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
-python_security_patch_exemption = { version = "3.13.18", artifact_tag = "20261215", published_utc = "2026-12-15T21:46:23Z", cooldown_complete_utc = "2026-12-22T21:47:00Z", rationale = "For the floating python = 3.13 request, mise's python backend resolves the latest upstream build tag regardless of minimum_release_age (python.compile unset), so mise lock selected 20261215 over already-cooled 20261211. It delivers Python 3.13.18 (2026-10-25 expedited security release, python.org/downloads/release/python-31318/) with 2026-12-15 packaging fixes, not a new Python 3.13 CVE patch. 7d cooldown clears 2026-12-22T21:46:23Z." }
 license_exceptions = { just = { spdx = "CC0-1.0", scope = "personal_workspace_public_domain_dedication" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
@@ -51,7 +50,7 @@ winners = ["stablyai/orca", "claude-code", "codex-cli", "antigravity-agy"]
 observed_mac = { orca = "1.4.319", claude_code = "2.1.356", codex_cli = "0.179.0", agy = "1.6.1" }
 fleet_topology = "stateless_ephemeral_workers"
 target_ecosystem_front_door_bots = 1
-air_gapped_personal_bots = 1
+air_gapped_personal_bots = 0
 transition_freeze_active_bot_cap = 13
 
 [layers.L3_L4]
@@ -73,6 +72,7 @@ gateway_bind = "127.0.0.1:20128"
 gateway_admin_addr = "off" # An open admin port has no login and shows the keys of passing requests.
 gateway_stats_readiness_addrs = ["127.0.0.1:15020", "127.0.0.1:15021"]
 oauth_on_gateway_permitted = false
+candidates_not_adopted = ["a2aproject/A2A"]
 rejected = ["litellm", "tensorzero", "Portkey-AI/gateway", "CLIProxyAPI"]
 
 [layers.L6]

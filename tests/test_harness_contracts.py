@@ -14,7 +14,6 @@ import subprocess
 import sys
 import textwrap
 import tomllib
-from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -315,7 +314,7 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
 }
 EXPECTED_FLEET_BOT_COUNTS = {
     "target_ecosystem_front_door_bots": 1,
-    "air_gapped_personal_bots": 1,
+    "air_gapped_personal_bots": 0,
     "transition_freeze_active_bot_cap": 13,
 }
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
@@ -395,7 +394,6 @@ LEGACY_PROSE_RE = re.compile(
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
@@ -404,160 +402,11 @@ REQUIRED_MADR_SECTIONS = (
     "## Consequences",
     "## Primary-Source Evidence",
 )
-EVIDENCE_HEADING_RE = re.compile(r"^## Primary-Source Evidence[ \t]*$", re.MULTILINE)
-ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s", re.MULTILINE)
-# Fences and comments share one alternation so whichever opens first wins; unclosed ones run to EOF.
-HIDDEN_MARKDOWN_RE = re.compile(
-    r"^ {0,3}(?P<ticks>`{3,})[^`\n]*(?:\n.*?(?:^ {0,3}(?P=ticks)`*[ \t]*$|\Z)|\Z)"
-    r"|^ {0,3}(?P<tildes>~{3,})[^\n]*(?:\n.*?(?:^ {0,3}(?P=tildes)~*[ \t]*$|\Z)|\Z)"
-    r"|<!--.*?(?:-->|\Z)",
-    re.DOTALL | re.MULTILINE,
-)
-# Readers never see a link reference definition, so all are dropped and citations must be inline.
-# One may sit in a list item or quote, and may wrap its destination or title onto the next line.
-# Text after the destination that is not a single title makes the line visible prose instead.
-LINK_TITLE = r"(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))"
-WRAPPED_LINE = r"[ \t]*\n[ \t]*(?:>[ \t]*)*"
-REFERENCE_DEFINITION_RE = re.compile(
-    r"^[ \t]*(?:(?:[-*+>]|[0-9]{1,9}[.)])[ \t]*)*\[[^\]]+\]:"
-    rf"(?:{WRAPPED_LINE}|[ \t]*)(?:<[^<>\n]*>|[^\s<]\S*)"
-    rf"(?:(?:{WRAPPED_LINE}|[ \t]+){LINK_TITLE})?[ \t]*$",
-    re.MULTILINE,
-)
-# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. It
-# must then end at a path, query, fragment, whitespace, EOF, or closing delimiter with no userinfo.
-EVIDENCE_CITATION_RE = re.compile(
-    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::[0-9]{1,5})?"
-    r"(?=[/?#]|[.,;:!]*(?:\s|\Z|[)\]>\"'`|*](?![^\s/?#]*@)))",
-    re.ASCII,
-)
-IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
-IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
-
-
-def _clean_git_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
-def _fail_if_git_is_redirected() -> None:
-    """Fail if GIT_* variables point git at another index, repository, or worktree than REPO_ROOT's.
-
-    The scan drops GIT_*, so it would otherwise pass without reading the index the caller named.
-    Honoring GIT_INDEX_FILE is no safer: git lists a missing index file as an empty one.
-    """
-    command = ["git", "rev-parse", "--path-format=absolute"]
-    command += ["--git-dir", "--git-path", "index", "--show-toplevel"]
-    # Compare raw bytes (not text=True) so trailing \r or line-ending tricks cannot compare equal.
-    inherited, default = (
-        subprocess.run(command, cwd=REPO_ROOT, env=env, capture_output=True, check=False)
-        for env in (dict(os.environ), _clean_git_env())
-    )
-    if (
-        default.returncode != 0
-        or inherited.returncode != 0
-        or not default.stdout
-        or inherited.stdout != default.stdout
-    ):
-        pytest.fail(
-            "GIT_* variables redirect git. Unset GIT_INDEX_FILE, GIT_DIR and GIT_WORK_TREE: "
-            f"got rc={inherited.returncode} {inherited.stdout!r}, "
-            f"expected rc={default.returncode} {default.stdout!r}",
-            pytrace=False,
-        )
-    default_index = default.stdout.decode("utf-8").splitlines()[1]
-    raw_index = os.environ.get("GIT_INDEX_FILE")
-    if raw_index is not None:
-        raw_path = Path(raw_index)
-        if (
-            raw_index != default_index
-            or ".." in raw_path.parts
-            or "\r" in raw_index
-            or "\n" in raw_index
-            or not raw_path.is_file()
-            or not os.path.samefile(raw_path, default_index)
-        ):
-            pytest.fail(
-                "GIT_* variables redirect git: GIT_INDEX_FILE does not identify the default index: "
-                f"got {raw_index!r}, expected {default_index!r}",
-                pytrace=False,
-            )
-
-
-def _git_tracked_entries() -> list[tuple[str, str, str]]:
-    """Return (mode, oid, path) for each index entry. Symlinks and unmerged entries fail."""
-    _fail_if_git_is_redirected()
-    out = subprocess.check_output(
-        ["git", "ls-files", "-s", "-z"], cwd=REPO_ROOT, env=_clean_git_env()
-    ).decode("utf-8")
-    entries: list[tuple[str, str, str]] = []
-    for entry in out.split("\0"):
-        if not entry:
-            continue
-        meta, rel = entry.split("\t", 1)
-        mode, oid, stage = meta.split(" ")
-        if mode == "120000":
-            pytest.fail(f"Tracked symlink forbidden: {rel}", pytrace=False)
-        if stage != "0":
-            pytest.fail(f"Unmerged git index entry: {rel}", pytrace=False)
-        entries.append((mode, oid, rel))
-    return entries
 
 
 def _git_tracked_files() -> list[str]:
-    return [rel for _, _, rel in _git_tracked_entries()]
-
-
-def _has_shebang(oid: str, path: Path) -> bool:
-    """Check the git blob and, when it exists, the working-tree file."""
-    if (
-        subprocess.check_output(
-            ["git", "cat-file", "blob", oid], cwd=REPO_ROOT, env=_clean_git_env()
-        )[:2]
-        == b"#!"
-    ):
-        return True
-    if not path.is_file():
-        return False
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
-        return handle.read(2) == b"#!"
-
-
-def _non_test_script_files() -> list[str]:
-    scripts: list[str] = []
-    for mode, oid, rel in _git_tracked_entries():
-        if rel.startswith("tests/"):
-            continue
-        path = REPO_ROOT / rel
-        assert not path.is_symlink() and path.resolve() == path, (
-            f"Tracked file replaced by a symlink: {rel}"
-        )
-        if (
-            mode == "100755"
-            or rel.lower().endswith(tuple(BANNED_SCRIPT_EXTENSIONS))
-            or _has_shebang(oid, path)
-        ):
-            scripts.append(rel)
-    return scripts
-
-
-def _split_host_port(addr: str) -> tuple[str, int]:
-    match = IPV6_HP_RE.match(addr) or IPV4_HP_RE.match(addr)
-    if match is None:
-        raise ValueError(f"Invalid host:port address: {addr!r}")
-    return match.group(1), int(match.group(2))
-
-
-def _extract_evidence_section(text: str) -> str:
-    """Return the visible evidence section, or an empty string when it is missing."""
-    visible = HIDDEN_MARKDOWN_RE.sub(" ", text)
-    heading = EVIDENCE_HEADING_RE.search(visible)
-    if heading is None:
-        return ""
-    body = visible[heading.end() :]
-    following = ATX_HEADING_RE.search(body)
-    section = body[: following.start()] if following else body
-    return REFERENCE_DEFINITION_RE.sub(" ", section)
+    listed = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT, text=True)
+    return listed.split("\0")[:-1]
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -652,22 +501,6 @@ def _load_yaml_mapping(rel: str) -> dict[Any, Any]:
     loaded = _loads_yaml_strict((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
     assert isinstance(loaded, dict), f"{rel} must be a YAML mapping"
     return loaded
-
-
-def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
-    gw = _load_yaml_mapping(rel)
-    assert gw.get("binds") is None, f"Legacy binds[] omits bindAddress in {rel}; use gateways[]"
-    # An exact key set also rejects a runtime copy that carries a generated config.session.key.
-    assert set(gw["config"]) == {"enableIpv6", "adminAddr", "statsAddr", "readinessAddr"}, rel
-    assert gw["config"]["enableIpv6"] is False, rel
-    assert gw["gateways"], f"gateways must be non-empty in {rel}"
-    # Only the admin port may be off, and it must be. The others need a host and a port.
-    assert gw["config"]["adminAddr"] == "off", rel
-    addresses = [gw["config"][key] for key in ("statsAddr", "readinessAddr")]
-    addresses += [b["host"] for route in gw["routes"] for b in route.get("backends", [])]
-    pairs = [_split_host_port(address) for address in addresses]
-    pairs += [(g["bindAddress"], int(g["port"])) for g in gw["gateways"].values()]
-    return {host for host, _ in pairs}, {port for _, port in pairs}
 
 
 def _banked_gateway_pairs() -> list[tuple[str, str]]:
@@ -789,87 +622,6 @@ def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
     assert not _is_claude_agent_path("docs/agents/foo.md")
 
 
-def test_split_host_port_supports_ipv4_and_ipv6() -> None:
-    assert _split_host_port("127.0.0.1:15020") == ("127.0.0.1", 15020)
-    assert _split_host_port("[::1]:15020") == ("::1", 15020)
-
-
-def test_zero_non_test_scripts() -> None:
-    scripts = _non_test_script_files()
-    assert scripts == [], f"Unexpected non-test script files: {scripts}"
-
-
-def test_script_detector_flags_every_banned_kind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path.resolve()
-    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo)
-    for key in [k for k in os.environ if k.startswith("GIT_")]:
-        monkeypatch.delenv(key, raising=False)
-    (repo / "tests").mkdir()
-    scripts = {"blob-shebang": "#!/bin/sh\n", "executable": "x\n", "UPPER.PY": "x\n"}
-    clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
-    for rel, text in (scripts | clean).items():
-        (repo / rel).write_text(text, encoding="utf-8")
-    clean_env = _clean_git_env()
-    subprocess.run(["git", "init", "-q"], cwd=repo, env=clean_env, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, env=clean_env, check=True)
-    subprocess.run(
-        ["git", "update-index", "--chmod=+x", "executable"],
-        cwd=repo,
-        env=clean_env,
-        check=True,
-    )
-    assert sorted(_non_test_script_files()) == sorted(scripts)
-    (repo / "blob-shebang").write_text("x\n", encoding="utf-8")
-    (repo / "worktree-shebang").write_text("#!/bin/sh\n", encoding="utf-8")
-    assert sorted(_non_test_script_files()) == sorted([*scripts, "worktree-shebang"])
-
-
-def test_script_detector_refuses_a_redirected_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, other = tmp_path.resolve() / "repo", tmp_path.resolve() / "other"
-    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo)
-    clean_env = _clean_git_env()
-    for folder in (repo, other):
-        folder.mkdir()
-        (folder / "clean.txt").write_text("x\n", encoding="utf-8")
-        subprocess.run(["git", "init", "-q"], cwd=folder, env=clean_env, check=True)
-        subprocess.run(["git", "add", "clean.txt"], cwd=folder, env=clean_env, check=True)
-    # Staged only in the alternate index, so the default index still looks clean.
-    alternate = tmp_path.resolve() / "alternate-index"
-    alternate_env = {**clean_env, "GIT_INDEX_FILE": str(alternate)}
-    (repo / "tool.sh").write_text("echo hi\n", encoding="utf-8")
-    subprocess.run(["git", "add", "tool.sh"], cwd=repo, env=alternate_env, check=True)
-    (repo / "tool.sh").unlink()
-    listed = subprocess.check_output(["git", "ls-files"], cwd=repo, env=alternate_env, text=True)
-    assert listed == "tool.sh\n"
-
-    # Git hooks set these variables to the default paths, which must keep working.
-    defaults = {"GIT_DIR": repo / ".git", "GIT_INDEX_FILE": repo / ".git/index"}
-    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
-        monkeypatch.delenv(name, raising=False)
-    assert _non_test_script_files() == []
-    for name, value in defaults.items():
-        with monkeypatch.context() as patch:
-            patch.setenv(name, str(value))
-            assert _non_test_script_files() == [], name
-    for name, value in (
-        ("GIT_INDEX_FILE", alternate),
-        ("GIT_INDEX_FILE", tmp_path / "missing-index"),
-        ("GIT_INDEX_FILE", f"{repo / '.git/index'}\r"),
-        ("GIT_INDEX_FILE", f"{repo / '.git/missing/../index'}"),
-        ("GIT_DIR", other / ".git"),
-        ("GIT_DIR", tmp_path / "missing-dir"),
-        ("GIT_WORK_TREE", other),
-    ):
-        with monkeypatch.context() as patch:
-            patch.setenv(name, str(value))
-            with pytest.raises(pytest.fail.Exception, match="GIT_\\* variables redirect git"):
-                _non_test_script_files()
-
-
 def test_governance_docs_enforce_evidence_and_script_ban() -> None:
     extensions = ".py, .sh, .bash, .zsh, .js, .mjs, .cjs, .ts, .rb, .pl"
     assert set(extensions.split(", ")) == BANNED_SCRIPT_EXTENSIONS
@@ -918,9 +670,6 @@ def test_bounded_ten_madr_adrs() -> None:
         assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
         for section in REQUIRED_MADR_SECTIONS:
             assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
-            f"Missing visible https:// upstream citation in {adr.name}"
-        )
         assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
 
 
@@ -946,75 +695,21 @@ def test_zensical_nav_entries_exist() -> None:
     assert missing == [], f"zensical.toml nav names missing pages: {missing}"
 
 
-def test_evidence_section_citation_helper_rejects_false_positives() -> None:
-    heading = "# ADR\n\n## Primary-Source Evidence"
-    link = "https://github.com/jdx/mise"
-    accepted = {
-        "valid citation": f"{heading}\n\n| [mise]({link}) | MIT |\n",
-        "trailing whitespace on heading": f"{heading} \t\n\n{link}\n",
-        "citation after a closed fence": f"{heading}\n\n```sh\n# note\n```\n\n{link}\n",
-        "citation after a closed comment": f"{heading}\n\n<!-- note -->\n{link}\n",
-        "numeric port": f"{heading}\n\nhttps://example.org:8443/x\n",
-        "citation at end of file": f"{heading}\n\nhttps://example.org",
-        "visible link after a definition": f"{heading}\n\n[unused]: {link}\n[mise]({link})\n",
-        "visible link before a definition": f"{heading}\n\n[mise]({link})\n\n[unused]: {link}\n",
-        "bold link without a path": f"{heading}\n\n**[x](https://example.org)** is pinned.\n",
-        "compact table cell": f"{heading}\n\n|[x](https://example.org)|MIT|\n",
-        "italic bare link": f"{heading}\n\n*https://example.org*\n",
-        "bold bare link": f"{heading}\n\n**https://example.org**\n",
-        "prose after a label": f"{heading}\n\n[Source]: see [mise](https://example.org/docs)\n",
-    }
-    for ending in (")", ".", ",", ";", "]", ").", "],"):
-        accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
-    rejected = {
-        "missing section": f"# ADR\n\n## Consequences\n\n{link}\n",
-        "bare scheme": f"{heading}\n\nhttps://\n",
-        "hostname without a dot": f"{heading}\n\nhttps://localhost/x\n",
-        "only in a comment": f"{heading}\n\n<!--\n{link}\n-->\n",
-        "only in an unclosed comment": f"{heading}\n\n<!-- {link}\n",
-        "only in a backtick fence": f"{heading}\n\n```text\n{link}\n```\n",
-        "only in a tilde fence": f"{heading}\n\n~~~\n{link}\n~~~\n",
-        "only in an unclosed fence": f"{heading}\n\n```\n{link}\n",
-        "section only in a fence": f"# ADR\n\n```\n## Primary-Source Evidence\n{link}\n```\n",
-        "under an adjacent h1": f"{heading}\n# Other\n{link}\n",
-        "under an adjacent h2": f"{heading}\n## Other\n{link}\n",
-        "under an adjacent h3": f"{heading}\n### Other\n{link}\n",
-        "inside an adjacent heading": f"{heading}\n### {link}\n",
-        "under an indented heading": f"{heading}\n   ## Other\n{link}\n",
-        "backtick fence with a mixed closer": f"{heading}\n\n```\n```~\n{link}\n```\n",
-        "tilde fence with a mixed closer": f"{heading}\n\n~~~\n~~~`\n{link}\n~~~\n",
-        "only in a definition": f"{heading}\n\n[unused]: https://example.org/docs\n",
-        "only in an indented definition": f"{heading}\n\n   [unused]: <{link}>\n",
-        "only in a list item definition": f"{heading}\n\n- [unused]: {link}\n1. [other]: {link}\n",
-        "only in a quoted definition": f"{heading}\n\n> [unused]: {link}\n",
-        "definition with a wrapped destination": f"{heading}\n\n[unused]:\n  {link}\n",
-        "wrapped destination and title": f'{heading}\n\n[unused]:\n  {link} "Docs"\n',
-        "wrapped quoted definition": f"{heading}\n\n> [unused]:\n>   https://example.org/docs\n",
-        "wrapped trailing space": f"{heading}\n\n[unused]:\n  https://example.org/docs   \n",
-        "definition with a title": f'{heading}\n\n[unused]: {link} "Docs"  \n',
-        "definition with a wrapped title": f'{heading}\n\n[unused]: /docs\n  "See {link}"\n',
-    }
-    for authority in (
-        "127.0.0.1",
-        "999.999.999.999",
-        "example.org@localhost",
-        "example.org:443@localhost",
-        "example.org_bad",
-        "example.org:bad",
-        "example.org:80bad",
-        "example.org.123",
-        "example.org*info@127.0.0.1",
-        "example.org(foo)@localhost",
-        "example.org)@localhost",
-        "example.org:\uff11\uff12\uff13",
-        "example.org:123456",
-    ):
-        rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
-        rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
-    for label, text in accepted.items():
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
-    for label, text in rejected.items():
-        assert not EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
+def test_every_adr_publishes_an_upstream_citation(tmp_path: Path) -> None:
+    # Zensical renders the pages, so a link that readers can't see doesn't count.
+    shutil.copytree(REPO_ROOT / "docs", tmp_path / "docs")
+    shutil.copyfile(REPO_ROOT / "zensical.toml", tmp_path / "zensical.toml")
+    zensical = Path(sys.executable).with_name("zensical")
+    subprocess.run([zensical, "build", "--strict"], cwd=tmp_path, check=True, capture_output=True)
+    pages = sorted((tmp_path / "site" / "adrs").glob("ADR-*.html"))
+    assert len(pages) == 10
+    host = r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?::[0-9]{1,5})?"
+    for page in pages:
+        html = re.sub(r"<!--.*?-->", "", page.read_text(encoding="utf-8"), flags=re.DOTALL)
+        section = html.partition('<h2 id="primary-source-evidence">')[2]
+        section = re.split(r"<h[1-6][ >]|</article>", section, maxsplit=1)[0]
+        cited = re.search(rf'<a href="https://{host}[/?#"]', section, re.IGNORECASE)
+        assert cited, f"No visible https:// citation in {page.name}"
 
 
 def test_configs_parse_and_stay_loopback_only() -> None:
@@ -1023,6 +718,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert type(manifest["mac_broker_ports"]) is int and manifest["mac_broker_ports"] == 0
     assert manifest["loopback_only_bind"] == "127.0.0.1"
     fm = manifest["frontier_models"]
+    assert set(fm) == FRONTIER_MODEL_KEYS | FRONTIER_NON_MODEL_KEYS, sorted(fm)
     assert fm["anthropic_primary"] in ANTHROPIC_MODELS
     assert fm["anthropic_companion"] in ANTHROPIC_MODELS
     assert fm["openai_primary"] in OPENAI_MODELS
@@ -1130,11 +826,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         encoding="utf-8"
     )
 
-    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
-        hosts, ports = _gateway_hosts_and_ports(rel)
-        assert hosts <= ALLOWED_HOSTS, f"Non-loopback host in {rel}: {sorted(hosts)}"
-        assert not ports & FORBIDDEN_PORTS, f"Forbidden port in {rel}: {sorted(ports)}"
-
     assert _load_yaml_mapping(OFFLINE_EVAL)["providers"] == [{"id": "echo"}]
     for rel in (OFFLINE_EVAL, BANKED_EVAL):
         # `targets`, `defaultTest`, and model-graded assertions would call models unchecked here.
@@ -1167,7 +858,6 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
             subprocess.run(
                 ["git", "check-ignore", flag, name],
                 cwd=REPO_ROOT,
-                env=_clean_git_env(),
                 text=True,
                 capture_output=True,
                 check=False,
@@ -1264,15 +954,9 @@ def test_project_claude_settings_and_agents() -> None:
 
 def test_project_claude_skills_contract() -> None:
     # Case-folded because a case-insensitive filesystem loads `.claude/Skills/` as skills too.
-    modes = {
-        rel: mode
-        for mode, _, rel in _git_tracked_entries()
-        if "/.claude/skills/" in f"/{rel.casefold()}"
-    }
-    assert modes == dict.fromkeys(EXPECTED_CLAUDE_SKILL_PATHS, "100644"), (
-        f"Unexpected tracked Claude skills or modes: {modes}"
-    )
-    for rel in sorted(modes):
+    skills = {rel for rel in _git_tracked_files() if "/.claude/skills/" in f"/{rel.casefold()}"}
+    assert skills == EXPECTED_CLAUDE_SKILL_PATHS, f"Unexpected tracked Claude skills: {skills}"
+    for rel in sorted(skills):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         match = FRONTMATTER_RE.match(text)
         assert match is not None, f"Invalid YAML frontmatter in {rel}"
@@ -2420,22 +2104,20 @@ def test_manifest_matches_locked_uv_versions() -> None:
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
 
 
-def test_mise_lock_tracked_and_covers_all_tools() -> None:
-    assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
-    tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
+def test_mise_lock_has_the_same_tools_with_sha256_digests() -> None:
+    # `mise lock --check` finds a tool, platform, or checksum that the lock lacks. It accepts any
+    # digest type, and a tool that is only in the lock.
     locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
-    assert tools, "mise.toml [tools] must be non-empty"
-    assert set(locked) == set(tools), (
-        f"mise.lock / mise.toml tool drift: {sorted(set(locked) ^ set(tools))}"
-    )
-    for tool, entries in locked.items():
-        assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
-        for platform in MISE_LOCK_PLATFORMS:
-            checksum = entries[0].get(f"platforms.{platform}", {}).get("checksum", "")
-            algorithm, _, digest = checksum.partition(":")
-            assert algorithm == "sha256" and SHA256_HEX_RE.fullmatch(digest), (
-                f"mise.lock missing sha256 checksum for {tool!r} on {platform}"
-            )
+    tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
+    assert set(locked) == set(tools), f"Tool drift: {sorted(set(locked) ^ set(tools))}"
+    assert all(len(entries) == 1 for entries in locked.values()), "One entry per tool expected"
+    digests = [
+        value.get("checksum", "")
+        for (entry,) in locked.values()
+        for key, value in entry.items()
+        if key.startswith("platforms.")
+    ]
+    assert digests and all(re.fullmatch(r"sha256:[0-9a-f]{64}", item) for item in digests)
 
 
 def test_ci_mise_version_matches_manifest_pin() -> None:
@@ -2525,153 +2207,25 @@ def test_opa_bans_exactly_the_manifest_packages_however_spelled(deps: list[str])
     assert verdict["allow"] is (not banned)
 
 
-def _forbidden_ports() -> list[int]:
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    return manifest["layers"]["L10_L11"]["forbidden_ports"]
-
-
-LOOPBACK_V4, LOOPBACK_V6 = IPv4Address("127.0.0.1"), IPv6Address("::1")
-WILDCARD_V4, WILDCARD_V6 = IPv4Address(0), IPv6Address(0)
-
-
-@settings(max_examples=25, deadline=None, database=None, derandomize=True)
-@given(
-    binds=st.lists(
-        st.tuples(
-            st.sampled_from([LOOPBACK_V4, LOOPBACK_V6, WILDCARD_V4, WILDCARD_V6])
-            | st.ip_addresses(network="127.0.0.0/8")
-            | st.ip_addresses(),
-            st.deferred(lambda: st.sampled_from(_forbidden_ports())) | st.integers(1, 65535),
-        ),
-        min_size=1,
-        max_size=4,
-    )
-)
-@example(binds=[(LOOPBACK_V4, 20128), (LOOPBACK_V6, 15020)])
-@example(binds=[(WILDCARD_V4, 20128), (WILDCARD_V6, 15020)])
-@example(binds=[(LOOPBACK_V4, port) for port in sorted(FORBIDDEN_PORTS)])
-def test_opa_allows_only_loopback_binds_on_permitted_ports(
-    binds: list[tuple[IPv4Address | IPv6Address, int]],
-) -> None:
-    forbidden = set(_forbidden_ports())
-    # Addresses go through the same parser as the tracked gateway configs.
-    pairs = [_split_host_port(f"[{ip}]:{p}" if ip.version == 6 else f"{ip}:{p}") for ip, p in binds]
-    assert pairs == [(str(ip), port) for ip, port in binds]
-    hosts, ports = [host for host, _ in pairs], [port for _, port in pairs]
-    verdict = _opa_verdict(bind_hosts=hosts, bound_ports=ports)
-    assert set(verdict["allowed_hosts"]) == ALLOWED_HOSTS
-    assert set(verdict["forbidden_ports"]) == forbidden == FORBIDDEN_PORTS
-    assert set(verdict["deny"]) == {
-        *(f"non-loopback bind host forbidden: {host}" for host in set(hosts) - ALLOWED_HOSTS),
-        *(f"forbidden broker/CDP port bound: {port}" for port in forbidden.intersection(ports)),
-    }
-    assert verdict["allow"] is all(
-        ip in (LOOPBACK_V4, LOOPBACK_V6) and port not in forbidden for ip, port in binds
-    )
-
-
-def test_opa_live_policy_allows_repo() -> None:
-    opa = shutil.which("opa")
-    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
-    pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
-    raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
-    for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
-        raw_deps.extend(grp)
-    for grp in pyproj.get("dependency-groups", {}).values():
-        raw_deps.extend(i for i in grp if isinstance(i, str))
-    deps = sorted({Requirement(item).name for item in raw_deps})
-
-    hosts: set[str] = set()
-    ports: set[int] = set()
-    for rel in (BASE_GATEWAY, BANKED_GATEWAY):
-        gw_hosts, gw_ports = _gateway_hosts_and_ports(rel)
-        hosts |= gw_hosts
-        ports |= gw_ports
-    profile_models = [
-        tomllib.loads(
-            (REPO_ROOT / "configs" / "codex" / f"{name}.config.toml").read_text(encoding="utf-8")
-        )["model"]
-        for name in EXPECTED_CODEX_PROFILES
+def test_opa_allows_every_declared_dependency() -> None:
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    groups = [
+        project.get("dependencies", []),
+        pyproject.get("build-system", {}).get("requires", []),
+        *project.get("optional-dependencies", {}).values(),
+        *pyproject["dependency-groups"].values(),
     ]
+    names = [Requirement(item).name for group in groups for item in group if isinstance(item, str)]
+    assert names and _opa_verdict(dependencies=names)["deny"] == []
 
+
+def test_opa_hosts_and_ports_match_the_manifest() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    fm = manifest["frontier_models"]
-    assert set(fm) == FRONTIER_MODEL_KEYS | FRONTIER_NON_MODEL_KEYS, sorted(fm)
-    claude = _loads_json_strict(
-        (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
-        "configs/claude/settings.template.json",
-    )
-    project_claude = _loads_json_strict(
-        (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"),
-        ".claude/settings.json",
-    )
-    assert isinstance(claude, dict) and isinstance(project_claude, dict)
-    agent_models: list[str] = []
-    tracked_agents = sorted(p for p in _git_tracked_files() if _is_claude_agent_path(p))
-    assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
-    for rel in tracked_agents:
-        match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
-        assert match is not None
-        meta = _loads_yaml_strict(match.group(1), rel)
-        assert isinstance(meta, dict)
-        agent_models.append(meta["model"])
-    codex = tomllib.loads(
-        (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
-    )
-    fleet = tomllib.loads(
-        (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
-    )
-    models = sorted(
-        {
-            # Every key not listed as a non-model is sent, so OPA also sees a newly added model.
-            *(value for key, value in fm.items() if key not in FRONTIER_NON_MODEL_KEYS),
-            claude["model"],
-            *claude["fallbackModel"],
-            *claude["availableModels"],
-            *claude["env"].values(),
-            project_claude["model"],
-            *project_claude["fallbackModel"],
-            *project_claude["availableModels"],
-            *project_claude["env"].values(),
-            *agent_models,
-            codex["model"],
-            codex["agents"]["default_subagent_model"],
-            *profile_models,
-            *(model for _, model in _banked_gateway_pairs()),
-            *(model for _, model in _banked_eval_pairs()),
-            fleet["lead"]["model"],
-            *fleet["pools"]["mac"]["primary_models"],
-            *fleet["pools"]["wsl"]["primary_models"],
-            fleet["local_embeddings"]["model"],
-        }
-    )
-
-    payload = {
-        "non_test_script_files": _non_test_script_files(),
-        "dependencies": deps,
-        "bind_hosts": sorted(hosts),
-        "bound_ports": sorted(ports),
-        "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
-        "active_models": models,
-    }
-    res = subprocess.run(
-        [
-            opa,
-            "eval",
-            "--format",
-            "raw",
-            "-d",
-            str(REPO_ROOT / "policy" / "sota_harness.rego"),
-            "-I",
-            "data.sota.harness.allow",
-        ],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
+    verdict = _opa_verdict()
+    assert verdict["allow"] is True and set(verdict["allowed_hosts"]) == ALLOWED_HOSTS
+    ports = manifest["layers"]["L10_L11"]["forbidden_ports"]
+    assert set(verdict["forbidden_ports"]) == set(ports) == FORBIDDEN_PORTS
 
 
 def test_adr0008_live_eval_uses_only_the_banked_profile() -> None:
@@ -2723,110 +2277,90 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
-def test_prek_config_declares_all_non_test_script_hooks() -> None:
-    cfg = _load_yaml_mapping(".pre-commit-config.yaml")
-    assert set(cfg) == {"repos"}, "A top-level files or exclude key would narrow every hook"
-    assert [repo["repo"] for repo in cfg["repos"]] == ["local", "builtin"]
-    assert [h["id"] for h in cfg["repos"][0]["hooks"]] == [
-        "ruff-format",
-        "ruff-check",
-        "ty-check",
-        "ast-grep",
-        "ast-grep-test",
-        "opa-test",
-        "actionlint",
-        "zizmor",
-        "gitleaks",
-        "ban-non-test-scripts",
-        "ban-non-test-executables",
-        "ban-tracked-symlinks",
-    ]
-    local_hooks = {h["id"]: h for h in cfg["repos"][0]["hooks"]}
-    assert local_hooks["ban-non-test-scripts"] == {
-        "id": "ban-non-test-scripts",
-        "name": "ban non-test scripts outside tests/",
-        "entry": (
-            "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
-        ),
-        "language": "fail",
+PREK_HOOKS = [
+    "ruff-format",
+    "ruff-check",
+    "ty-check",
+    "ast-grep",
+    "ast-grep-test",
+    "opa-test",
+    "actionlint",
+    "zizmor",
+    "gitleaks",
+    "ban-non-test-scripts",
+    "ban-non-test-executables",
+    "ban-tracked-symlinks",
+    "check-shebang-scripts-are-executable",
+]
+SCRIPT_HOOK_FILTERS = {
+    "ban-non-test-scripts": {
         "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$",
         "types": [],
         "exclude": "^tests/",
-    }
-    assert local_hooks["ban-non-test-executables"] == {
-        "id": "ban-non-test-executables",
-        "name": "ban non-test executables outside tests/",
-        "entry": (
-            "Executable files are forbidden outside tests/ (use native upstream configs/CLIs)."
-        ),
-        "language": "fail",
-        "types": ["executable"],
-        "exclude": "^tests/",
-    }
-    assert local_hooks["ban-tracked-symlinks"] == {
-        "id": "ban-tracked-symlinks",
-        "name": "ban tracked symlinks",
-        "entry": "Tracked symlinks are forbidden everywhere, including tests/.",
-        "language": "fail",
-        "types": ["symlink"],
-    }
-    assert cfg["repos"][1] == {
-        "repo": "builtin",
-        "hooks": [{"id": "check-shebang-scripts-are-executable", "exclude": "^tests/"}],
-    }
+    },
+    "ban-non-test-executables": {"types": ["executable"], "exclude": "^tests/"},
+    "ban-tracked-symlinks": {"types": ["symlink"]},
+    "check-shebang-scripts-are-executable": {"exclude": "^tests/"},
+}
 
 
-def test_prek_enforces_all_non_test_script_hooks_live(tmp_path: Path) -> None:
+def test_prek_script_hooks_refuse_every_banned_kind(tmp_path: Path) -> None:
+    # `prek validate-config` accepts a hook that matches nothing, so give the hooks real files.
     prek = shutil.which("prek")
     assert prek is not None, "prek CLI is required"
-    git_env = _clean_git_env()
-
-    repo = tmp_path / "repo"
-    (repo / "tests").mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / ".pre-commit-config.yaml", repo / ".pre-commit-config.yaml")
-    (repo / "UPPER.PY").write_text("x\n", encoding="utf-8")
-    (repo / "exec-bin").write_text("x\n", encoding="utf-8")
-    (repo / "exec-bin").chmod(0o755)
-    (repo / "shebang-noexec").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
-    (repo / "clean.txt").write_text("x\n#!/bin/sh\n", encoding="utf-8")
-    (repo / "sym.py").symlink_to("clean.txt")
-    (repo / "tests" / "allowed").write_text("#!/bin/sh\n", encoding="utf-8")
-    (repo / "tests" / "allowed").chmod(0o755)
-    (repo / "tests" / "t.sh").write_text("#!/bin/sh\n", encoding="utf-8")
-    (repo / "tests" / "sym").symlink_to("allowed")
-    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
-    # prek reads staged files, so this needs no commit and no Git identity.
-    subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
-    # Run with cwd=REPO_ROOT and --cd so a mise shim resolves the repo's pinned prek.
-    res = subprocess.run(
-        [prek, "--cd", str(repo), "run", "--all-files", "ban-non-test-scripts"],
-        cwd=REPO_ROOT,
-        env=git_env,
-        text=True,
-        capture_output=True,
-        check=False,
+    (tmp_path / "tests").mkdir()
+    shutil.copy2(REPO_ROOT / ".pre-commit-config.yaml", tmp_path)
+    banned = {"shebang": "#!/bin/sh\n", "executable": "x\n", "UPPER.PY": "x\n"}
+    banned |= {f"script{extension}": "x\n" for extension in BANNED_SCRIPT_EXTENSIONS}
+    for name, text in (
+        banned | {"clean.txt": "x\n#!/bin/sh\n", "tests/run.sh": "#!/bin/sh\n"}
+    ).items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for name in ("executable", "tests/run.sh"):
+        (tmp_path / name).chmod(0o755)
+    for name in ("link", "tests/link"):
+        (tmp_path / name).symlink_to("clean.txt")
+    skip = ("GIT_", "SKIP", "PREK_SKIP")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(skip)}
+    for command in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", *command], cwd=tmp_path, env=env, check=True)
+    config = _load_yaml_mapping(".pre-commit-config.yaml")
+    assert set(config) == {"repos"}, "A top-level files or exclude key would narrow every hook"
+    assert [hook["id"] for source in config["repos"] for hook in source["hooks"]] == PREK_HOOKS
+    labels = {"id", "name", "entry", "language"}
+    filters = {
+        hook["id"]: {key: value for key, value in hook.items() if key not in labels}
+        for source in config["repos"]
+        for hook in source["hooks"]
+        if hook["id"] in SCRIPT_HOOK_FILTERS
+    }
+    assert filters == SCRIPT_HOOK_FILTERS, "A changed filter can skip files without any message"
+    line = re.compile(
+        r"^ +(?:env .+ )?prek run --config \.pre-commit-config\.yaml --all-files (ban-.+)$",
+        re.MULTILINE,
     )
-    out = res.stdout + res.stderr
-    assert res.returncode == 1 and "UPPER.PY" in out and "sym.py" in out, out
-    assert "clean.txt" not in out and "tests/allowed" not in out and "tests/t.sh" not in out
-    for hook_id, expected_file in (
-        ("ban-non-test-executables", "exec-bin"),
-        ("check-shebang-scripts-are-executable", "shebang-noexec"),
-        ("ban-tracked-symlinks", "sym.py"),
-        ("ban-tracked-symlinks", "tests/sym"),
-    ):
-        hook_res = subprocess.run(
-            [prek, "--cd", str(repo), "run", "--all-files", hook_id],
-            cwd=REPO_ROOT,
-            env=git_env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        hook_out = hook_res.stdout + hook_res.stderr
-        assert hook_res.returncode == 1 and expected_file in hook_out, f"{hook_id}: {hook_out}"
-        assert (
-            "clean.txt" not in hook_out
-            and "tests/allowed" not in hook_out
-            and "tests/t.sh" not in hook_out
-        )
+    hooks = line.findall((REPO_ROOT / "justfile").read_text(encoding="utf-8"))
+    assert len(hooks) == 1, "just lint must run the script hooks once"
+    assert set(hooks[0].split()) == set(SCRIPT_HOOK_FILTERS)
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    # prek only warns about an unknown hook name, so a misspelled one would drop its ban.
+    assert line.findall(ci) == hooks * 2, "Both CI jobs must run the same script hooks"
+    # Run from REPO_ROOT, so that a mise shim finds the pinned prek.
+    command = [
+        prek,
+        "--cd",
+        str(tmp_path),
+        "run",
+        "--color=never",
+        "--all-files",
+        *hooks[0].split(),
+    ]
+    res = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False
+    )
+    listed = {
+        name
+        for name in (*banned, "link", "tests/link", "clean.txt", "tests/run.sh")
+        if re.search(rf"^\W*{re.escape(name)}\b", res.stdout, re.MULTILINE)
+    }
+    assert res.returncode == 1 and listed == {*banned, "link", "tests/link"}, res.stdout
