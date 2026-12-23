@@ -5,6 +5,7 @@
 __pycache__/
 *.py[cod]
 site/
+dbos.sqlite*
 .claude/settings.local.json
 .claude/worktrees/
 .env*

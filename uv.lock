@@ -1541,6 +1541,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/30/66/2e006e8f384d9f81498b57ff3a209d46d664a98ae43ff7e774212b850189/pydantic_ai_slim-2.81.0-py3-none-any.whl", hash = "sha256:986c1049df24ea0a7719c7f8bd3c8c63b8e2e4fc9cfe4dfa1258e5c8e71b7a73", size = 3715449, upload-time = "2026-12-11T20:50:45.022Z" },
 ]
 
+[package.optional-dependencies]
+openai = [
+    { name = "openai" },
+    { name = "tiktoken" },
+]
+
 [[package]]
 name = "pydantic-core"
 version = "2.50.5"
@@ -1902,7 +1908,7 @@ agents = [
     { name = "mcp" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
-    { name = "pydantic-ai-slim" },
+    { name = "pydantic-ai-slim", extra = ["openai"] },
 ]
 dev = [
     { name = "hypothesis" },
@@ -1930,7 +1936,7 @@ agents = [
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "opentelemetry-api", specifier = ">=1.46.1" },
     { name = "opentelemetry-sdk", specifier = ">=1.46.1" },
-    { name = "pydantic-ai-slim", specifier = ">=2.81.0" },
+    { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.81.0" },
 ]
 dev = [
     { name = "hypothesis", specifier = ">=6.174.1" },

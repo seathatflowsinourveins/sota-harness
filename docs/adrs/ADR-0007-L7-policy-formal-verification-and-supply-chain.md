@@ -31,7 +31,7 @@ Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `
 
 ## Consequences
 
-- Zero custom validator scripts outside `tests/`. Custom checks are in `tests/`, in the inline Bash and `jq` of the OPA step in `.github/workflows/ci.yml`, and in `justfile` recipes such as `doctor` and `gateway-validate`. Every PR produces verifiable SBOM, policy, AST, secret, and workflow-security proof.
+- Zero custom validator scripts outside `tests/`. Custom checks are in `tests/`, in the inline Bash and `jq` of the OPA and observability steps in `.github/workflows/ci.yml`, and in `justfile` recipes such as `doctor` and `gateway-validate`. Every PR produces verifiable SBOM, policy, AST, secret, and workflow-security proof.
 
 ## Primary-Source Evidence
 
