@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import textwrap
 import tomllib
 from ipaddress import IPv4Address, IPv6Address
@@ -33,6 +35,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ANTHROPIC_MODELS = {"claude-opus-5-6", "claude-sonnet-5-6"}
 OPENAI_MODELS = {"gpt-6.3-astra"}
 GOOGLE_MODELS = {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
+# Focused executor tasks only (ADR-0002), so it is kept out of GOOGLE_MODELS.
+EXECUTOR_MODELS = {"gemini-helium"}
 RUNTIME_MODELS = {
     "claude-code": ANTHROPIC_MODELS,
     "codex": OPENAI_MODELS,
@@ -40,15 +44,18 @@ RUNTIME_MODELS = {
 }
 CHAT_FRONTIER_MODELS = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS
 EMBEDDING_MODELS = {"embeddinggemma-2:740m"}
-FRONTIER_MODEL_KEYS = {
-    "anthropic_primary",
-    "anthropic_companion",
-    "openai_primary",
-    "google_primary",
-    "google_long_horizon",
-    "google_fast",
-    "local_embedding_only",
+# ADR-0002 gives each role one model. A check that a model is approved would miss swapped roles.
+EXPECTED_MODEL_ROLES = {
+    "anthropic_primary": "claude-opus-5-6",
+    "anthropic_companion": "claude-sonnet-5-6",
+    "openai_primary": "gpt-6.3-astra",
+    "google_primary": "gemini-4-neon",
+    "google_long_horizon": "gemini-4-carbon",
+    "google_fast": "gemini-4-hydrogen",
+    "google_executor": "gemini-helium",
+    "local_embedding_only": "embeddinggemma-2:740m",
 }
+FRONTIER_MODEL_KEYS = set(EXPECTED_MODEL_ROLES)
 FRONTIER_NON_MODEL_KEYS = {
     "openai_reasoning_effort",
     "openai_service_tier",
@@ -451,7 +458,9 @@ EXPECTED_FLEET_BOT_COUNTS = {
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
 CANONICAL_TRADING_REPO = "seathatflowsinourveins/noesis"
 CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
+CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-28"
 CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
+CANONICAL_FREEZE_LIFT_FIRST_LINE = "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
 EXPECTED_FLEET_KEYS = {
     "schema_version",
     "topology",
@@ -490,6 +499,7 @@ EXPECTED_FLEET_POOL_KEYS = {
         "primary_models",
         "trading_repo_isolation",
         "freeze_until_utc",
+        "freeze_lift_not_before",
         "freeze_lift_signal",
     },
 }
@@ -840,21 +850,41 @@ def _compose_hosts_and_ports() -> list[tuple[str, int]]:
     return [(p["host_ip"], int(p["published"])) for s in services for p in s["ports"]]
 
 
-def _run_just_with_stubs(
-    recipe: str, stub_dir: Path, stubs: dict[str, str], env: dict[str, str], *args: str
-) -> subprocess.CompletedProcess[str]:
+@functools.cache
+def _real_just() -> str:
+    """Return the path of `just` itself. A mise shim could put host tools in PATH before a stub."""
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
+    return subprocess.run(
+        [just, "--justfile", "/dev/stdin", "--working-directory", ".", "--evaluate", "path"],
+        cwd=REPO_ROOT,
+        input="path := just_executable()\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
+def _run_just_with_stubs(
+    recipe: str,
+    stub_dir: Path,
+    stubs: dict[str, str],
+    env: dict[str, str],
+    *args: str,
+    host_path: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run a recipe with stubs in front of the host's PATH, or with `stub_dir` as the only PATH."""
     for name, body in stubs.items():
         (stub_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (stub_dir / name).chmod(0o755)
-    path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
-    # Host shell profiles (e.g., BASH_ENV on WSL) must not shadow tmp_path stubs.
+    path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}" if host_path else str(stub_dir)
     merged_env = {**os.environ, **env, "PATH": path}
-    merged_env.pop("BASH_ENV", None)
-    merged_env.pop("ENV", None)
+    # Host shell profiles (e.g., BASH_ENV on WSL) and exported functions must not shadow the stubs.
+    for name in list(merged_env):
+        if name in {"BASH_ENV", "ENV"} or name.startswith("BASH_FUNC_"):
+            del merged_env[name]
     return subprocess.run(
-        [just, recipe, *args],
+        [_real_just(), recipe, *args],
         cwd=REPO_ROOT,
         env=merged_env,
         text=True,
@@ -1180,6 +1210,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert fm["google_primary"] in GOOGLE_MODELS
     assert fm["google_long_horizon"] in GOOGLE_MODELS
     assert fm["google_fast"] in GOOGLE_MODELS
+    assert fm["google_executor"] in EXECUTOR_MODELS
     assert fm["local_embedding_only"] in EMBEDDING_MODELS
 
     claude = _loads_json_strict(
@@ -1265,7 +1296,9 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert wsl["trading_repo_isolation"] == CANONICAL_TRADING_REPO
     for custody in (l10_l11, wsl):
         assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
+        assert custody["freeze_lift_not_before"] == CANONICAL_FREEZE_LIFT_NOT_BEFORE
         assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
+    assert l10_l11["freeze_lift_first_line"] == CANONICAL_FREEZE_LIFT_FIRST_LINE
 
     embeddings = fleet["local_embeddings"]
     assert embeddings["runtime"] == "ollama"
@@ -2624,6 +2657,12 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     )
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
+        # mise.toml names only a minor version of Python, so the patch may differ (ADR-0007).
+        version = entries[0]["version"]
+        pinned_part = version.rpartition(".")[0] if tool == "python" else version
+        assert pinned_part == tools[tool], (
+            f"mise.lock has {tool} {version}, but mise.toml requests {tools[tool]}"
+        )
         for platform in MISE_LOCK_PLATFORMS:
             checksum = entries[0].get(f"platforms.{platform}", {}).get("checksum", "")
             algorithm, _, digest = checksum.partition(":")
@@ -2764,6 +2803,137 @@ def test_opa_allows_only_loopback_binds_on_permitted_ports(
     )
 
 
+def _run_ci_jq(before: str, value: object, **variables: object) -> tuple[bool, object, str]:
+    """Run the jq program that follows `before` in ci.yml on `value`.
+
+    Return whether jq accepted the value, its output, and its error text. The program is in single
+    quotes, which have no escapes in a shell, so it ends at the next one.
+    """
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert workflow.count(before) == 1, f"ci.yml must have exactly one {before!r}"
+    assert before.endswith("'")
+    program = workflow.partition(before)[2].partition("'")[0]
+    jq = shutil.which("jq")
+    assert jq is not None, "jq CLI must be installed"
+    args = [arg for k, v in variables.items() for arg in ("--argjson", k, json.dumps(v))]
+    res = subprocess.run(
+        [jq, "-ec", *args, program],
+        cwd=REPO_ROOT,
+        input=json.dumps(value),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return res.returncode == 0, json.loads(res.stdout or "null"), res.stderr
+
+
+def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    fm, roles = manifest["frontier_models"], EXPECTED_MODEL_ROLES
+    *hosted, embedding = roles.values()
+    assert {role: fm[role] for role in roles} == roles
+    assert set(hosted) == CHAT_FRONTIER_MODELS | EXECUTOR_MODELS and embedding in EMBEDDING_MODELS
+    assert not EXECUTOR_MODELS & CHAT_FRONTIER_MODELS
+    assert fm["local_chat_models_permitted"] is False
+    assert manifest["layers"]["L1"]["winners"] == [*hosted, f"ollama:{embedding}"]
+    # Sorted lists, not sets, so a model that is named twice hides no missing one.
+    allowed = _opa_verdict()["allowed_active_models"]
+    assert sorted(allowed) == sorted(roles.values()), "policy/sota_harness.rego drift"
+
+    primary, companion = roles["anthropic_primary"], roles["anthropic_companion"]
+    for rel in ("configs/claude/settings.template.json", ".claude/settings.json"):
+        cfg = _loads_json_strict((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+        assert isinstance(cfg, dict)
+        assert (cfg["model"], cfg["fallbackModel"]) == (primary, [companion]), rel
+        assert sorted(cfg["availableModels"]) == sorted([primary, companion]), rel
+        assert {name for name, model in cfg["env"].items() if model == companion} == {
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+        }, rel
+
+    # The executor leads nothing, works in no fleet pool, has no banked route, and reviews nothing.
+    leaders = sorted(roles[f"{vendor}_primary"] for vendor in ("anthropic", "openai", "google"))
+    for name, pool in fleet["pools"].items():
+        assert sorted(pool["primary_models"]) == leaders, f"[pools.{name}].primary_models drift"
+    assert fleet["lead"]["model"] == primary
+    assert fleet["local_embeddings"]["model"] == embedding
+    routed = sorted([provider, model] for provider, model in _banked_gateway_pairs())
+    assert routed == [
+        ["anthropic", "claude-opus-5-6"],
+        ["anthropic", "claude-sonnet-5-6"],
+        ["gemini", "gemini-4-carbon"],
+        ["gemini", "gemini-4-hydrogen"],
+        ["gemini", "gemini-4-neon"],
+        ["openai", "gpt-6.3-astra"],
+    ]
+    assert (
+        "`gemini-helium` is approved for focused executor tasks only (ADR-0002), "
+        "so its verdict does not count."
+    ) in (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+
+
+def test_ci_model_checks_match_the_frontier_models() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    fm = manifest["frontier_models"]
+    routed = sorted([provider, model] for provider, model in _banked_gateway_pairs())
+    before = "MANIFEST_MODELS=\"$(jq -ec '"
+    assert _run_ci_jq(before, manifest)[:2] == (True, list(EXPECTED_MODEL_ROLES.values()))
+    swapped = {**fm, "google_fast": fm["google_executor"], "google_executor": fm["google_fast"]}
+    ok, _, error = _run_ci_jq(before, {**manifest, "frontier_models": swapped})
+    assert not ok and "manifest model roles differ" in error
+
+    assert _run_ci_jq("APPROVED_PAIRS=\"$(jq -ec '", manifest)[:2] == (True, routed)
+
+    before = (
+        f'SPEC_MODELS="$(yq -o=json -I0 {AGENT_SPEC} | jq -ec --argjson routed "$ROUTED_PAIRS" \''
+    )
+    spec = _load_yaml_mapping(AGENT_SPEC)
+    assert _run_ci_jq(before, spec, routed=routed)[:2] == (True, [_agent_spec_pair()[1]])
+    spec["model"]["name"] = "openai-chat:gemini/gemini-helium"
+    ok, _, error = _run_ci_jq(before, spec, routed=routed)
+    assert not ok and "agent spec model without a route" in error
+    # The policy sees the model of the agent spec only if CI adds it to the list of active models.
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert workflow.count('--argjson h "$SPEC_MODELS"') == 1
+    assert workflow.count("'($a + $b + $c + $d + $e + $f + $g + $h) | unique'") == 1
+
+
+def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+
+    def ci_accepts() -> bool:
+        before = 'jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" \''
+        ok, _, error = _run_ci_jq(before, None, f=fleet, m=manifest)
+        assert ok or "fleet manifest violates the stateless topology contract" in error, error
+        return ok
+
+    assert ci_accepts()
+    l11, wsl = manifest["layers"]["L10_L11"], fleet["pools"]["wsl"]
+    # Each value is changed in both manifests, so only the constants in ci.yml can refuse it.
+    for key, value in (
+        ("freeze_until_utc", CANONICAL_FREEZE_UNTIL_UTC),
+        ("freeze_lift_not_before", CANONICAL_FREEZE_LIFT_NOT_BEFORE),
+        ("freeze_lift_signal", CANONICAL_FREEZE_LIFT_SIGNAL),
+    ):
+        assert l11[key] == wsl[key] == value
+        l11[key] = wsl[key] = f"{value}0"
+        assert not ci_accepts(), key
+        l11[key] = wsl[key] = value
+    l11["freeze_lift_first_line"] = f"{CANONICAL_FREEZE_LIFT_FIRST_LINE}0"
+    assert not ci_accepts()
+    l11["freeze_lift_first_line"] = CANONICAL_FREEZE_LIFT_FIRST_LINE
+    for pool in fleet["pools"].values():
+        pool["primary_models"].append("gemini-helium")
+        assert not ci_accepts(), pool["host"]
+        pool["primary_models"].pop()
+    assert ci_accepts()
+
+
 def test_opa_live_policy_allows_repo() -> None:
     opa = shutil.which("opa")
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
@@ -2878,6 +3048,129 @@ def test_adr0008_live_eval_uses_only_the_banked_profile() -> None:
     assert commands == [
         "fnox exec --no-defaults --profile banked_api --only OMNIROUTE_MASTER_API_KEY"
     ]
+
+
+def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fetch = "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main"
+    review = "codex review --base refs/remotes/origin/main"
+    dry_run = subprocess.run(
+        [_real_just(), "--dry-run", "review-codex"],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert (dry_run.stdout, dry_run.stderr.splitlines()) == ("", [fetch, review])
+
+    # Bash would run these before the stubs, so they prove that the runner drops them.
+    profile = tmp_path / "profile"
+    profile.write_text('git() { echo "leaked" >>"$STUB_LOG"; }\n', encoding="utf-8")
+    monkeypatch.setenv("BASH_ENV", str(profile))
+    monkeypatch.setenv("BASH_FUNC_codex%%", '() { echo "leaked" >>"$STUB_LOG"; }')
+    bash = shutil.which("bash")
+    assert bash is not None, "bash must be installed"
+    # A `:` would split the folder in PATH, and `tmp_path` may have one.
+    stub_dir = Path(tempfile.mkdtemp(dir="/tmp"))  # noqa: S108
+    try:
+        # With no other folder in PATH, neither the host's codex nor its git can start.
+        (stub_dir / "bash").symlink_to(bash)
+        log = stub_dir / "log"
+        record = 'echo "${0##*/} $*" >>"$STUB_LOG"'
+        stubs = {"git": f'{record}\nexit "$FETCH_STATUS"', "codex": record}
+        for status, calls in (("0", [fetch, review]), ("1", [fetch])):
+            env = {"STUB_LOG": str(log), "FETCH_STATUS": status}
+            res = _run_just_with_stubs("review-codex", stub_dir, stubs, env, host_path=False)
+            assert res.returncode == int(status), res.stderr
+            assert log.read_text(encoding="utf-8").splitlines() == calls
+            log.unlink()
+    finally:
+        shutil.rmtree(stub_dir)
+
+
+def test_freeze_lift_command_jq_filter() -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+    assert "Its output counts only if it exits with `0`" in adr
+    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, "ADR-0010 must document exactly one command"
+    # The whole block has this one form. Nothing follows `gh`, so its exit status is the result.
+    match = re.fullmatch(
+        r"gh api graphql --paginate -f query='([^']*)' --jq '([^']*)'\n",
+        textwrap.dedent(blocks[0][1]),
+    )
+    assert match is not None, "The documented freeze-lift command has another form"
+    query, jq_filter = match.groups()
+    # The filter could not tell a field that the query leaves out from one that is null.
+    assert " ".join(query.split()) == (
+        "query($endCursor: String) { "
+        'repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) { '
+        "comments(first: 100, after: $endCursor) { "
+        "nodes { author { login } body createdAt includesCreatedEdit "
+        "isMinimized lastEditedAt url } "
+        "pageInfo { endCursor hasNextPage } } } } }"
+    )
+
+    line = CANONICAL_FREEZE_LIFT_FIRST_LINE
+    lift = {
+        "author": {"login": "seathatflowsinourveins"},
+        "body": line,
+        "createdAt": f"{CANONICAL_FREEZE_LIFT_NOT_BEFORE}T00:00:00Z",
+        "includesCreatedEdit": False,
+        "isMinimized": False,
+        "lastEditedAt": None,
+    }
+    # Accepted comments stand between rejected ones, so no filter by position finds the same ones.
+    cases: list[tuple[bool, dict[str, object]]] = [
+        (False, {"author": {"login": "octocat"}}),
+        (False, {"createdAt": "2026-12-27T23:59:59Z"}),
+        (True, {}),
+        (False, {"createdAt": CANONICAL_FREEZE_UNTIL_UTC}),
+        (True, {"body": f"{line}\r\nThe paper switch is done."}),
+        (False, {"lastEditedAt": "2026-12-28T01:00:00Z"}),
+        (False, {"includesCreatedEdit": True}),
+        (False, {"isMinimized": True}),
+        (True, {"body": f"{line}\n\nDone.", "createdAt": "2027-01-04T09:30:00Z"}),
+        (False, {"author": None}),
+        (False, {"body": ""}),
+        (False, {"body": "The paper switch is done."}),
+        (False, {"body": f"Not yet.\n{line}"}),
+        (False, {"body": f"{line} \r\nDone."}),
+        (True, {"createdAt": "2026-12-28T23:59:59Z"}),
+        (False, {"body": f"> {line}"}),
+        (False, {"body": f"{line}0"}),
+        (False, {"body": line.lower()}),
+    ]
+    nodes = [{**lift, **change, "url": f"comment-{i}"} for i, (_, change) in enumerate(cases)]
+    jq = shutil.which("jq")
+    assert jq is not None, "jq CLI must be installed"
+    res = subprocess.run(
+        [jq, "-r", jq_filter],
+        cwd=REPO_ROOT,
+        input=json.dumps({"data": {"repository": {"pullRequest": {"comments": {"nodes": nodes}}}}}),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (res.returncode, res.stderr) == (0, "")
+    assert res.stdout.splitlines() == [
+        f"{node['createdAt']} {node['url']}"
+        for node, (accepted, _) in zip(nodes, cases, strict=True)
+        if accepted
+    ]
+
+
+def test_mysql_restore_names_required_flags() -> None:
+    """Only the literal flags are checked. The review judges the wording around them."""
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+    items = [text for text in adr.splitlines() if text.startswith("    - **Backup and restore:** ")]
+    assert len(items) == 1, "ADR-0010 must have one Backup and restore item"
+    for flag in (
+        "--network none",
+        "--event-scheduler=OFF",
+        "--single-transaction",
+        "--routines",
+        "--events",
+    ):
+        assert flag in items[0], f"ADR-0010 lacks {flag} in the Backup and restore item"
 
 
 def test_pyproject_floors_match_manifest_pins() -> None:

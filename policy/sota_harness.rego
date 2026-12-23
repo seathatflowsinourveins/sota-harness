@@ -30,6 +30,7 @@ allowed_active_models := {
 	"gemini-4-neon",
 	"gemini-4-carbon",
 	"gemini-4-hydrogen",
+	"gemini-helium",
 	"embeddinggemma-2:740m",
 }
 

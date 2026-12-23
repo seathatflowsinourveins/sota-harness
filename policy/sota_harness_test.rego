@@ -17,6 +17,7 @@ valid_input := {
 		"gemini-4-neon",
 		"gemini-4-carbon",
 		"gemini-4-hydrogen",
+		"gemini-helium",
 		"embeddinggemma-2:740m",
 	],
 }
@@ -85,4 +86,7 @@ test_unlisted_legacy_models_denied if {
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-opus-5-5"]})
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-opus-5.5"]})
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-fable-5-2"]})
+
+	# The published identifier has no version number.
+	not harness.allow with input as object.union(valid_input, {"active_models": ["gemini-4-helium"]})
 }
