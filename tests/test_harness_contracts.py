@@ -18,7 +18,6 @@ import sys
 import tempfile
 import textwrap
 import tomllib
-from collections import defaultdict
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
@@ -1161,11 +1160,20 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
 
 @dataclasses.dataclass
 class _Cell:
+    """A table cell: each inline tag it opens, and each run of text with the tags around it."""
+
     tag: str
-    text: str = ""
-    markup: list[str] = dataclasses.field(default_factory=list)
+    opened_tags: list[str] = dataclasses.field(default_factory=list)
+    parts: list[tuple[tuple[str, ...], str]] = dataclasses.field(default_factory=list)
     href: str | None = None
-    link_text: str = ""
+
+    @property
+    def text(self) -> str:
+        return "".join(text for _, text in self.parts)
+
+    def is_only(self, *tags: str) -> bool:
+        """Return whether the cell is one run of text inside exactly these tags."""
+        return self.opened_tags == list(tags) and [scope for scope, _ in self.parts] == [tags]
 
 
 class _TableParser(HTMLParser):
@@ -1185,11 +1193,15 @@ class _TableParser(HTMLParser):
         self.tables = 0
         self.rows: dict[str, list[list[_Cell]]] = {"thead": [], "tbody": []}
         self.open_tags: list[str] = []
+        self.inline_stack: list[str] = []
         self.cell: _Cell | None = None
-        self.in_link = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # A browser keeps the first of two equal attributes, but `dict(attrs)` keeps the last.
+        names = [name for name, _ in attrs]
+        assert len(names) == len(set(names)), f"Duplicate HTML attribute on <{tag}>: {attrs}"
         if tag in self.PARENTS:
+            assert not self.inline_stack, f"Unexpected <{tag}> inside <{self.inline_stack[-1]}>"
             parent = self.open_tags[-1] if self.open_tags else None
             assert parent in self.PARENTS[tag], f"Unexpected <{tag}> inside <{parent}>"
             self.open_tags.append(tag)
@@ -1201,25 +1213,33 @@ class _TableParser(HTMLParser):
                 self.cell = _Cell(tag)
                 self.rows[self.open_tags[-3]][-1].append(self.cell)
         elif self.cell:
-            self.cell.markup.append(tag)
+            self.cell.opened_tags.append(tag)
+            self.inline_stack.append(tag)
             if tag == "a":
                 self.cell.href = dict(attrs).get("href")
-                self.in_link = True
         else:
             assert not self.open_tags, f"Unexpected <{tag}> in a table outside its cells"
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The default would also call `handle_endtag`, but a browser ignores the slash in `<a/>`.
+        assert tag not in self.PARENTS and not self.open_tags, f"Self-closing <{tag}/> in a table"
+        self.handle_starttag(tag, attrs)
+
     def handle_endtag(self, tag: str) -> None:
         if tag in self.PARENTS:
+            assert not self.inline_stack, f"Unclosed {self.inline_stack} before </{tag}>"
             assert self.open_tags and self.open_tags.pop() == tag, f"Unexpected </{tag}>"
             self.cell = None
-        elif tag == "a":
-            self.in_link = False
+        elif self.cell:
+            assert self.inline_stack and self.inline_stack.pop() == tag, f"Unexpected </{tag}>"
 
     def handle_data(self, data: str) -> None:
         if self.cell:
-            self.cell.text += data
-            if self.in_link:
-                self.cell.link_text += data
+            scope = tuple(self.inline_stack)
+            # The parser can split one run of text, for example at a character reference.
+            if self.cell.parts and self.cell.parts[-1][0] == scope:
+                data = self.cell.parts.pop()[1] + data
+            self.cell.parts.append((scope, data))
         else:
             assert not self.open_tags or not data.strip(), f"Text outside table cells: {data!r}"
 
@@ -1236,25 +1256,23 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
     assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
     head, body = parser.rows["thead"], parser.rows["tbody"]
-    assert [[(cell.tag, cell.text) for cell in row] for row in head] == [
-        [("th", name) for name in ("ID", "Layer", "Status", "Title", "Date")]
+    assert [[(cell.tag, cell.opened_tags, cell.parts) for cell in row] for row in head] == [
+        [("th", [], [((), name)]) for name in ("ID", "Layer", "Status", "Title", "Date")]
     ], f"Unexpected CATALOG.md table header: {head}"
     assert len(body) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(body)}"
     for row in body:
         assert [cell.tag for cell in row] == ["td"] * 5, f"Malformed CATALOG.md row: {row}"
         adr, layer, status, title, date = row
-        # Equal texts mean that the cell holds nothing outside its single link.
         assert (
-            adr.markup == ["a"]
-            and adr.text == adr.link_text
+            adr.is_only("a")
             and re.fullmatch(r"ADR-[0-9]{4}", adr.text)
             and adr.href
             and adr.href.startswith(f"{adr.text}-")
         ), f"CATALOG.md ID / link mismatch: {adr}"
         # Text alone would hide markup that changes the meaning, such as a struck-through status.
-        assert [layer.markup, status.markup, date.markup] == [["code"], [], ["code"]], (
-            f"Unexpected markup in CATALOG.md row: {row}"
-        )
+        assert (
+            layer.is_only("code") and status.is_only() and title.is_only() and date.is_only("code")
+        ), f"Unexpected markup in CATALOG.md row: {row}"
         assert title.text.strip(), f"Empty CATALOG.md title: {row}"
     return body
 
@@ -1285,13 +1303,40 @@ def test_bounded_ten_madr_adrs() -> None:
     _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
 
 
+def _catalog_fixture() -> str:
+    """Build a catalog from the ADRs that ends at its last row, whatever CATALOG.md adds there."""
+    rows = []
+    for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")):
+        text = adr.read_text(encoding="utf-8")
+        layer, status, date = _validate_adr_frontmatter(text, adr.name)
+        heading = re.search(r"^# (ADR-[0-9]{4}): (.+)$", text, re.MULTILINE)
+        assert heading, f"Missing title in {adr.name}"
+        adr_id, title = heading.groups()
+        rows.append(f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | {title} | `{date}` |")
+    header = "| ID | Layer | Status | Title | Date |\n| :--- | :--- | :--- | :--- | :--- |"
+    return "\n".join(("# ADR Catalog\n\nOne row for each ADR.\n", header, *rows))
+
+
+def test_adr_catalog_accepts_a_footer_paragraph() -> None:
+    fixture = _catalog_fixture()
+    _check_adr_catalog(fixture)
+    _check_adr_catalog(f"{fixture}\n\nDates are UTC.\n")
+
+
 def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
-    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8").rstrip()
+    catalog = _catalog_fixture()
     intro, table = catalog.split("\n\n| ID |")
     table = f"| ID |{table}"
     row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
+    link, layer, status, title, date = (cell.strip() for cell in row.strip("|").split("|"))
+    href = link.partition("(")[2].removesuffix(")")
     duplicate = "  " + row.replace("| accepted |", "| proposed |")
     assert "| proposed |" in duplicate
+
+    def with_cell(old: str, new: str) -> str:
+        assert row.count(f"| {old} |") == 1
+        return catalog.replace(row, row.replace(f"| {old} |", f"| {new} |"))
+
     for broken, error in (
         (catalog.replace(row, f"\n{row}"), "exactly 10 CATALOG.md rows, got 8"),
         (catalog.replace(row, f"{row}\n{duplicate}"), "exactly 10 CATALOG.md rows, got 11"),
@@ -1302,21 +1347,49 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (f"{catalog}\n\u00a0\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 12"),
         (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
         (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
-        (catalog.replace("| [ADR-0009]", "| see [ADR-0009]"), "ID / link mismatch"),
-        (catalog.replace("| [ADR-0009]", "| [ADR-0008]"), "ID / link mismatch"),
-        (catalog.replace(row, row.replace("accepted", "~~accepted~~")), "Unexpected markup"),
-        (catalog.replace(row, row.replace("accepted", "proposed")), "ADR drift"),
-        (catalog.replace(row, row.replace("`L9`", "`L8`")), "ADR drift"),
+        (catalog.replace("| Status |", "| ~~Status~~ |"), "Unexpected CATALOG.md table header"),
+        (with_cell(link, f"see {link}"), "ID / link mismatch"),
+        (with_cell(link, link.replace("[ADR-0009]", "[ADR-0008]")), "ID / link mismatch"),
+        (
+            with_cell(link, f'<a href="ADR-0002-x.md" href="{href}">ADR-0009</a>'),
+            "Duplicate HTML attribute on <a>",
+        ),
+        (with_cell(layer, "L`9`"), "Unexpected markup"),
+        (with_cell(status, f"~~{status}~~"), "Unexpected markup"),
+        (with_cell(status, f"{status}<span></span>"), "Unexpected markup"),
+        (with_cell(title, f"~~{title}~~"), "Unexpected markup"),
+        (with_cell(date, date.strip("`")), "Unexpected markup"),
+        (with_cell(status, "proposed"), "ADR drift"),
+        (with_cell(layer, "`L8`"), "ADR drift"),
     ):
         assert broken != catalog
         with pytest.raises(AssertionError, match=error):
             _check_adr_catalog(broken)
-    with pytest.raises(AssertionError, match="Unexpected <table> inside <td>"):
-        _TableParser().feed("<table><tbody><tr><td><table>")
+
+
+@pytest.mark.parametrize(
+    ("html", "error"),
+    [
+        ("<table><tbody><tr><td><table>", "Unexpected <table> inside <td>"),
+        ("<table><tbody><tr><td><b><table>", "Unexpected <table> inside <b>"),
+        (
+            '<a href="ADR-0002-x.md" href="ADR-0001-x.md">ADR-0001</a>',
+            "Duplicate HTML attribute on <a>",
+        ),
+        ("<table><tbody><tr><td><a/>x</td>", "Self-closing <a/> in a table"),
+        ("<table><tbody><tr><td/>", "Self-closing <td/> in a table"),
+        ("<table><tbody><tr><td><a>x</td>", "Unclosed .* before </td>"),
+        ("<table><tbody><tr><td><a><b>x</a></b></td>", "Unexpected </a>"),
+        ("<table><tbody><tr><td>x</a></td>", "Unexpected </a>"),
+    ],
+)
+def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
+    with pytest.raises(AssertionError, match=error):
+        _TableParser().feed(html)
 
 
 def test_adr_catalog_decodes_character_references() -> None:
-    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
+    catalog = _catalog_fixture()
     title = "Observability and Strict Documentation"
     assert catalog.count(title) == 1
     escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
@@ -3017,10 +3090,12 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
         return found[0]
 
-    for label, job, runner, platform, version_checks in (
-        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1),
-        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1),
-        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", 0),
+    linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
+    macos_args = "python opa just yq fnox prek gitleaks"
+    for label, job, runner, platform, version_checks, expected_install_args in (
+        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
+        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
+        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", 0, "python"),
     ):
         # The runner decides which platform's checksum applies.
         assert job["runs-on"] == runner, f"Runner drift in {label}: {job['runs-on']!r}"
@@ -3033,8 +3108,9 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert set(mise) == {"version", "install_args"}, (
             f"Unexpected jdx/mise-action inputs in {label}: {sorted(mise)}"
         )
-        assert isinstance(mise["install_args"], str) and "python" in mise["install_args"].split(), (
-            label
+        # An exact match also refuses flags such as `--dry-run` and lookalike spaces.
+        assert mise["install_args"] == expected_install_args, (
+            f"mise install_args drift in {label}: {mise['install_args']!r}"
         )
         text = json.dumps(job["steps"])
         assert text.index("jdx/mise-action@") < text.index("uv sync "), (
@@ -3580,25 +3656,29 @@ def test_mysql_restore_names_required_flags() -> None:
         )
 
 
-def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) -> None:
-    """Check every declaration of a package, because the same one can be in several groups."""
-    project = pyproject.get("project", {})
-    floors: defaultdict[str, list[list[str]]] = defaultdict(list)
-    for deps in (
-        project.get("dependencies", []),
-        *project.get("optional-dependencies", {}).values(),
-        pyproject.get("build-system", {}).get("requires", []),
-        *pyproject.get("dependency-groups", {}).values(),
-    ):
+def _assert_dependency_floor(pyproject: dict[str, Any], group: str, name: str, want: str) -> None:
+    """Require a package directly in its group, and the same floor in every declaration of it."""
+
+    def declared(deps: list[Any]) -> list[Requirement]:
         # A dependency group can also hold `{include-group = "..."}` tables (PEP 735).
-        for req in (Requirement(item) for item in deps if isinstance(item, str)):
-            floors[canonicalize_name(req.name)].append(
-                [spec.version for spec in req.specifier if spec.operator == ">="]
-            )
-    entries = floors.get(canonicalize_name(name), [])
-    assert entries, f"pyproject.toml does not declare {name}"
-    assert all(entry == [want] for entry in entries), (
-        f"pyproject.toml floor drift: {name} {entries} != {want!r}"
+        reqs = [Requirement(item) for item in deps if isinstance(item, str)]
+        return [req for req in reqs if canonicalize_name(req.name) == canonicalize_name(name)]
+
+    project, groups = pyproject.get("project", {}), pyproject.get("dependency-groups", {})
+    # CI installs the dependency groups, so a declaration anywhere else doesn't replace this one.
+    assert declared(groups.get(group, [])), f"dependency-groups.{group} does not declare {name}"
+    floors = [
+        [spec.version for spec in req.specifier if spec.operator == ">="]
+        for deps in (
+            project.get("dependencies", []),
+            *project.get("optional-dependencies", {}).values(),
+            pyproject.get("build-system", {}).get("requires", []),
+            *groups.values(),
+        )
+        for req in declared(deps)
+    ]
+    assert all(floor == [want] for floor in floors), (
+        f"pyproject.toml floor drift: {name} {floors} != {want!r}"
     )
 
 
@@ -3622,11 +3702,27 @@ def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) ->
 )
 def test_dependency_floor_rejects_a_drifted_duplicate(duplicate: dict[str, Any]) -> None:
     only_evals = {"dependency-groups": {"evals": ["alembic>=1.20.1"]}}
-    _assert_dependency_floor(only_evals, "alembic", "1.20.1")
+    _assert_dependency_floor(only_evals, "evals", "alembic", "1.20.1")
     with_include = {"dependency-groups": {"evals": [{"include-group": "dev"}, "alembic>=1.20.1"]}}
-    _assert_dependency_floor(with_include, "alembic", "1.20.1")
+    _assert_dependency_floor(with_include, "evals", "alembic", "1.20.1")
     with pytest.raises(AssertionError, match="floor drift: alembic"):
-        _assert_dependency_floor(duplicate, "alembic", "1.20.1")
+        _assert_dependency_floor(duplicate, "evals", "alembic", "1.20.1")
+
+
+def test_dependency_floor_requires_the_named_group() -> None:
+    sdk = ["opentelemetry-sdk>=1.46.1"]
+    _assert_dependency_floor(
+        {"dependency-groups": {"agents": sdk}}, "agents", "opentelemetry_sdk", "1.46.1"
+    )
+    for moved in (
+        {
+            "project": {"optional-dependencies": {"agents": sdk}},
+            "dependency-groups": {"agents": []},
+        },
+        {"dependency-groups": {"agents": [{"include-group": "dev"}], "dev": sdk}},
+    ):
+        with pytest.raises(AssertionError, match="agents does not declare opentelemetry_sdk"):
+            _assert_dependency_floor(moved, "agents", "opentelemetry_sdk", "1.46.1")
 
 
 def test_pyproject_floors_match_manifest_pins() -> None:
@@ -3634,16 +3730,18 @@ def test_pyproject_floors_match_manifest_pins() -> None:
         "layers"
     ]
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    for layer, names in (
-        ("L3_L4", ("pydantic_ai_slim", "dbos")),
-        ("L5", ("mcp",)),
-        ("L7", ("ruff", "ty")),
-        ("L8", ("inspect_ai", "openai", "pytest", "pytest_xdist", "hypothesis")),
-        ("L9", ("opentelemetry_api", "opentelemetry_sdk", "mlflow_skinny")),
-        ("L9", ("alembic", "sqlalchemy", "zensical")),
+    for group, layer, names in (
+        ("dev", "L7", ("ruff", "ty")),
+        ("dev", "L8", ("pytest", "pytest_xdist", "hypothesis")),
+        ("dev", "L9", ("zensical",)),
+        ("agents", "L3_L4", ("pydantic_ai_slim", "dbos")),
+        ("agents", "L5", ("mcp",)),
+        ("agents", "L9", ("opentelemetry_api", "opentelemetry_sdk")),
+        ("evals", "L8", ("inspect_ai", "openai")),
+        ("evals", "L9", ("mlflow_skinny", "alembic", "sqlalchemy")),
     ):
         for pin in names:
-            _assert_dependency_floor(pyproject, pin, layers[layer]["pins"][pin])
+            _assert_dependency_floor(pyproject, group, pin, layers[layer]["pins"][pin])
 
 
 def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
