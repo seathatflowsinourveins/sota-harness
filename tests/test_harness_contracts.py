@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import functools
 import hashlib
 import importlib.util
@@ -536,6 +537,7 @@ LEGACY_PROSE_RE = re.compile(
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
+ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
@@ -1086,6 +1088,15 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         )
 
 
+def _is_calendar_date(literal: str) -> bool:
+    """Whether a YYYY-MM-DD literal names a day that exists."""
+    try:
+        datetime.date.fromisoformat(literal)
+    except ValueError:
+        return False
+    return True
+
+
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
@@ -1095,7 +1106,16 @@ def test_bounded_ten_madr_adrs() -> None:
         text = adr.read_text(encoding="utf-8")
         assert text.startswith("---\n"), f"Missing YAML frontmatter in {adr.name}"
         assert "\nstatus: accepted\n" in text, f"Missing accepted status in {adr.name}"
-        assert "\ndate: " in text, f"Missing date frontmatter in {adr.name}"
+        front_matter = FRONTMATTER_RE.match(text)
+        assert front_matter is not None, f"Unclosed YAML frontmatter in {adr.name}"
+        dates = re.findall(r"^date: (.*)$", front_matter[1], re.MULTILINE)
+        # `fromisoformat` alone also takes other forms, such as `20261223`.
+        assert len(dates) == 1 and re.fullmatch(ISO_DATE, dates[0]), (
+            f"Expected one YYYY-MM-DD date in the frontmatter of {adr.name}, got {dates}"
+        )
+        literals = re.findall(rf"(?<![0-9]){ISO_DATE}(?![0-9])", text)
+        impossible = [literal for literal in literals if not _is_calendar_date(literal)]
+        assert impossible == [], f"Impossible dates in {adr.name}: {impossible}"
         assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
         for section in REQUIRED_MADR_SECTIONS:
             assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
@@ -2658,9 +2678,8 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
         # mise.toml names only a minor version of Python, so the patch may differ (ADR-0007).
-        version = entries[0]["version"]
-        pinned_part = version.rpartition(".")[0] if tool == "python" else version
-        assert pinned_part == tools[tool], (
+        version, patch = entries[0]["version"], r"\.[0-9]+" if tool == "python" else ""
+        assert re.fullmatch(re.escape(tools[tool]) + patch, version), (
             f"mise.lock has {tool} {version}, but mise.toml requests {tools[tool]}"
         )
         for platform in MISE_LOCK_PLATFORMS:
@@ -3099,6 +3118,8 @@ def test_freeze_lift_command_jq_filter() -> None:
     )
     assert match is not None, "The documented freeze-lift command has another form"
     query, jq_filter = match.groups()
+    # `split` also takes whitespace that GraphQL refuses, such as U+00A0.
+    assert re.search(r"[^\S \t\r\n]", query) is None, "Whitespace that GraphQL does not allow"
     # The filter could not tell a field that the query leaves out from one that is null.
     assert " ".join(query.split()) == (
         "query($endCursor: String) { "
@@ -3170,7 +3191,10 @@ def test_mysql_restore_names_required_flags() -> None:
         "--routines",
         "--events",
     ):
-        assert flag in items[0], f"ADR-0010 lacks {flag} in the Backup and restore item"
+        # Only a space or a backtick may touch a flag, so `--events=OFF` is not `--events`.
+        assert re.search(rf"(?<=[ `]){re.escape(flag)}(?=[ `])", items[0]), (
+            f"ADR-0010 lacks {flag} in the Backup and restore item"
+        )
 
 
 def test_pyproject_floors_match_manifest_pins() -> None:

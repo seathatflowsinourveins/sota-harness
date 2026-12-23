@@ -90,3 +90,13 @@ test_unlisted_legacy_models_denied if {
 	# The published identifier has no version number.
 	not harness.allow with input as object.union(valid_input, {"active_models": ["gemini-4-helium"]})
 }
+
+# Lowercasing U+0130 gives an ASCII "i", so a case-folded match would allow both spellings.
+test_respelled_allowed_model_denied if {
+	every model in ["GEMINI-HELIUM", "gemini-hel\u0130um"] {
+		bad := object.union(valid_input, {"active_models": [model]})
+		not harness.allow with input as bad
+		some msg in harness.deny with input as bad
+		msg == sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
+	}
+}
