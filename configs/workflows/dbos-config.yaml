@@ -1,0 +1,3 @@
+name: sota-harness
+language: python
+system_database_url: sqlite:///dbos.sqlite
