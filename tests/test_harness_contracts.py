@@ -17,6 +17,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+from collections import defaultdict
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -544,6 +545,7 @@ SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
+CATALOG_HEADER = "| ID | Layer | Status | Title | Date |"
 CATALOG_ROW_RE = re.compile(
     r"\| \[(ADR-[0-9]{4})\]\(([^()\s]+)\) \| `([^`]+)` \| (\S+) \| [^|]+ \| `([^`]+)` \|"
 )
@@ -1157,29 +1159,64 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         )
 
 
+def _parse_adr_catalog_rows(catalog: str) -> list[tuple[str, str, str, str]]:
+    """Return the file name, layer, status, and date of each row in the one catalog table."""
+    lines = catalog.splitlines()
+    headers = [i for i, line in enumerate(lines) if line.strip() == CATALOG_HEADER]
+    assert len(headers) == 1, f"Expected one CATALOG.md table header, got {len(headers)}"
+    start = headers[0] + 2
+    assert lines[headers[0] : start] == [CATALOG_HEADER, "| :--- | :--- | :--- | :--- | :--- |"]
+    end = start
+    while end < len(lines) and lines[end].startswith("|"):
+        end += 1
+    # Markdown ends the table at a blank line, but still renders an indented row.
+    stray = [
+        line
+        for line in lines[:start] + lines[end:]
+        if "|" in line and re.search(r"ADR-[0-9]{4}", line)
+    ]
+    assert not stray, f"ADR rows outside the contiguous CATALOG.md table: {stray}"
+    assert end - start == 10, f"Expected exactly 10 CATALOG.md rows, got {end - start}"
+    rows: list[tuple[str, str, str, str]] = []
+    for line in lines[start:end]:
+        match = CATALOG_ROW_RE.fullmatch(line)
+        assert match, f"Malformed CATALOG.md row: {line!r}"
+        adr_id, filename, layer, status, date = match.groups()
+        assert filename.startswith(f"{adr_id}-"), f"CATALOG.md ID / link mismatch: {line!r}"
+        rows.append((filename, layer, status, date))
+    return rows
+
+
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
-    expected_rows: list[tuple[str, ...]] = []
+    expected_rows: list[tuple[str, str, str, str]] = []
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
         layer, status, date = _validate_adr_frontmatter(text, adr.name)
-        expected_rows.append((adr.name[:8], adr.name, layer, status, date))
+        expected_rows.append((adr.name, layer, status, date))
         for section in REQUIRED_MADR_SECTIONS:
             assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
         assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
     catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
-    table = [line for line in catalog.splitlines() if line.startswith("|")]
-    assert table[:2] == [
-        "| ID | Layer | Status | Title | Date |",
-        "| :--- | :--- | :--- | :--- | :--- |",
-    ]
-    rows = [CATALOG_ROW_RE.fullmatch(line) for line in table[2:]]
-    assert len(rows) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(rows)}"
-    assert [row and row.groups() for row in rows] == expected_rows, "CATALOG.md / ADR drift"
+    assert _parse_adr_catalog_rows(catalog) == expected_rows, "CATALOG.md / ADR drift"
+
+
+def test_adr_catalog_rejects_rows_outside_the_contiguous_table() -> None:
+    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
+    row = next(line for line in catalog.splitlines() if line.startswith("| [ADR-0009]"))
+    duplicate = "  " + row.replace("| accepted |", "| proposed |")
+    assert "| proposed |" in duplicate
+    for broken in (
+        catalog.replace(row, f"\n{row}"),
+        catalog.replace(row, f"{row}\n{duplicate}"),
+        f"{catalog.rstrip()}\n{duplicate}\n",
+    ):
+        with pytest.raises(AssertionError, match="outside the contiguous"):
+            _parse_adr_catalog_rows(broken)
 
 
 VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n\n# ADR\n"
@@ -2876,11 +2913,13 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
         return found[0]
 
-    for label, job, platform, version_checks in (
-        ("ci linux", ci["linux-gates"], "linux-x64", 1),
-        ("ci macos", ci["macos-arm64-native"], "macos-arm64", 1),
-        ("pages build", pages["build"], "linux-x64", 0),
+    for label, job, runner, platform, version_checks in (
+        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1),
+        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1),
+        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", 0),
     ):
+        # The runner decides which platform's checksum applies.
+        assert job["runs-on"] == runner, f"Runner drift in {label}: {job['runs-on']!r}"
         setup_uv = action_inputs(job, "astral-sh/setup-uv")
         assert setup_uv["version"] == l0["uv"], f"uv pin drift in {label}"
         assert setup_uv["checksum"] == digest("uv", platform), f"uv checksum drift in {label}"
@@ -2891,9 +2930,19 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
             f"uv runs before mise in {label}"
         )
         runs = "\n".join(step.get("run", "") for step in job["steps"])
-        syncs = re.findall(r"uv sync (?:--python (\S+) --python-preference only-system )?", runs)
+        syncs = re.findall(
+            r"^ *uv sync (?:--python (\S+) --python-preference only-system )?",
+            runs,
+            re.MULTILINE,
+        )
         assert syncs == [python], f"Python pin drift in {label}: {syncs} != [{python!r}]"
-        checked = re.findall(r"sys\.version_info\[:3\] == \(([0-9, ]+)\)", runs)
+        # The anchors keep a commented-out command from counting.
+        checked = re.findall(
+            r"^ *uv run --no-sync python -c "
+            r"'import sys; assert sys\.version_info\[:3\] == \(([0-9, ]+)\), sys\.version'$",
+            runs,
+            re.MULTILINE,
+        )
         assert checked == [python.replace(".", ", ")] * version_checks, (
             f"Python version check drift in {label}: {checked}"
         )
@@ -2903,9 +2952,9 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
     assert len(opa) == 1, "Expected exactly one OPA install step"
     assert opa[0]["name"].endswith(f" OPA v{l7['opa']}")
     assert re.findall(r"/opa/releases/download/([^/]+)/", opa[0]["run"]) == [f"v{l7['opa']}"]
-    assert re.findall(r'echo "(\S+)  \S+" \| sha256sum -c -', opa[0]["run"]) == [
-        digest("opa", "linux-x64")
-    ]
+    assert re.findall(
+        r'^ *echo "(\S+)  /usr/local/bin/opa" \| sha256sum -c -$', opa[0]["run"], re.MULTILINE
+    ) == [digest("opa", "linux-x64")], "OPA checksum drift"
     assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
     assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
 
@@ -3419,17 +3468,52 @@ def test_mysql_restore_names_required_flags() -> None:
         )
 
 
+def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) -> None:
+    """Check every declaration of a package, because the same one can be in several groups."""
+    project = pyproject.get("project", {})
+    floors: defaultdict[str, list[list[str]]] = defaultdict(list)
+    for deps in (
+        project.get("dependencies", []),
+        *project.get("optional-dependencies", {}).values(),
+        *pyproject.get("dependency-groups", {}).values(),
+    ):
+        for req in map(Requirement, deps):
+            floors[canonicalize_name(req.name)].append(
+                [spec.version for spec in req.specifier if spec.operator == ">="]
+            )
+    entries = floors.get(canonicalize_name(name), [])
+    assert entries, f"pyproject.toml does not declare {name}"
+    assert all(entry == [want] for entry in entries), (
+        f"pyproject.toml floor drift: {name} {entries} != {want!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [
+        {"dependency-groups": {"agents": ["alembic>=1.20.0"], "evals": ["alembic>=1.20.1"]}},
+        {
+            "project": {"dependencies": ["Alembic>=1.20.0"]},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
+        {
+            "project": {"optional-dependencies": {"db": ["alembic"]}},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
+    ],
+)
+def test_dependency_floor_rejects_a_drifted_duplicate(duplicate: dict[str, Any]) -> None:
+    only_evals = {"dependency-groups": {"evals": ["alembic>=1.20.1"]}}
+    _assert_dependency_floor(only_evals, "alembic", "1.20.1")
+    with pytest.raises(AssertionError, match="floor drift: alembic"):
+        _assert_dependency_floor(duplicate, "alembic", "1.20.1")
+
+
 def test_pyproject_floors_match_manifest_pins() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
     ]
-    groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "dependency-groups"
-    ]
-    floors = {
-        req.name: [spec.version for spec in req.specifier if spec.operator == ">="]
-        for req in (Requirement(dep) for deps in groups.values() for dep in deps)
-    }
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for layer, names in (
         ("L3_L4", ("pydantic_ai_slim", "dbos")),
         ("L5", ("mcp",)),
@@ -3439,10 +3523,7 @@ def test_pyproject_floors_match_manifest_pins() -> None:
         ("L9", ("alembic", "sqlalchemy", "zensical")),
     ):
         for pin in names:
-            name = pin.replace("_", "-")
-            assert floors[name] == [layers[layer]["pins"][pin]], (
-                f"pyproject.toml floor drift: {name}"
-            )
+            _assert_dependency_floor(pyproject, pin, layers[layer]["pins"][pin])
 
 
 def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:

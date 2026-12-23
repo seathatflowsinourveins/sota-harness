@@ -77,7 +77,7 @@ test_broker_port_denied if {
 }
 
 test_port_out_of_range_denied if {
-	every port in [0, -1, 0.5, 65536] {
+	every port in [0, -1, 0.5, 1.5, 65536] {
 		bad := object.union(valid_input, {"bound_ports": [port]})
 		not harness.allow with input as bad
 		some msg in harness.deny with input as bad
