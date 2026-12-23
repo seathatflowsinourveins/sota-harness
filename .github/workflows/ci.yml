@@ -528,6 +528,22 @@ jobs:
           skip-dirs: ".venv,.git,site,.pytest_cache,.ruff_cache,.hypothesis"
           version: "v0.77.0"
 
+      # Below empty folders, a dead link such as ../../guide.html finds no other file of the runner.
+      - name: Copy the built docs below empty folders
+        run: |
+          mkdir "$RUNNER_TEMP/pages" # Without -p, it fails if the folder already exists.
+          mkdir -p "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8"
+          cp -R site "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8/sota-harness"
+
+      # Last on purpose: the action does not verify the lychee binary that it downloads, so no gate of this job follows.
+      - name: Look for dead links in the built docs (lychee, offline)
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          workingDirectory: ${{ runner.temp }}/pages/1/2/3/4/5/6/7/8
+          args: --offline --include-fragments --no-ignore --no-progress --index-files index.html --root-dir "$PWD" sota-harness
+          failIfEmpty: true # lychee itself accepts a site without any link.
+          token: ""
+
   macos-arm64-native:
     name: macOS Apple Silicon (macos-15) Native Verification
     runs-on: macos-15
