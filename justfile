@@ -1,6 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Default: run every pure-upstream quality, policy, security, docs, and test gate.
+# Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
+# repository. CI repeats that evaluation with yq and jq, and also runs Trivy, the full-history gitleaks scan, prek
+# config validation, and the SBOM.
 check: lint policy security docs test
 
 lint:
@@ -8,6 +10,7 @@ lint:
     uv run --no-sync ruff check tests
     uv run --no-sync ty check tests
     ast-grep scan --config sgconfig.yml
+    ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 
 policy:
@@ -18,7 +21,7 @@ security:
     MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64
     ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
-    gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
+    gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
 docs:
     uv run --no-sync zensical build --clean --strict
@@ -182,8 +185,9 @@ gateway-validate-runtime bin config yq_bin="yq":
       "$bin" --validate-only -f "$config"
 
 # Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
-# provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo
-# directly, with no shell or `env` after it, so the key is never a process argument and no trace prints it.
+# provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo.
+# This recipe puts no shell and no `env` after fnox. The promptfoo launcher may start through a shell itself, but
+# the key is only in the environment, so it is never a process argument.
 # BANKED_EVAL_KEY_NAME is the name of the key's variable. DOTENV_PATH stops promptfoo from loading a local .env.
 eval-banked:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share

@@ -3,7 +3,11 @@
     "codebase-memory-mcp": {
       "type": "stdio",
       "command": "codebase-memory-mcp",
-      "args": []
+      "args": [],
+      "env": {
+        "CBM_CACHE_DIR": "${HOME}/.cache/cbm-sota-harness",
+        "CBM_RUNTIME_DIR": "${HOME}/.cache/cbm-sota-harness"
+      }
     },
     "xerj": {
       "type": "stdio",

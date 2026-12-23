@@ -80,6 +80,7 @@ jobs:
         run: |
           ast-grep --version
           ast-grep scan --config sgconfig.yml
+          ast-grep test --config sgconfig.yml --skip-snapshot-tests
           actionlint -version
           actionlint
 
@@ -89,7 +90,6 @@ jobs:
       - name: Strict Zensical docs build
         run: |
           uv run --no-sync zensical build --clean --strict
-          rm -rf site
 
       - name: Run parallel contract test suite (pytest-xdist)
         run: uv run --no-sync pytest -n auto --dist worksteal -q
@@ -157,7 +157,7 @@ jobs:
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml | jq -c --argjson banked "$BANKED_JSON" '[., $banked]')"
           # Comparing the whole structure also rejects a runtime copy that carries a generated config.session.key.
           EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"off","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021"},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"policies":{"requestHeaderModifier":{"remove":["authorization","x-api-key","x-goog-api-key"]}},"backends":[{"host":"127.0.0.1:11434"}]}]}'
-          EXPECTED_BANKED_LLM="$(jq -nc '{gateways: ["banked-api-loopback"], policies: {apiKey: {mode: "strict", keys: [{key: "$OMNIROUTE_MASTER_API_KEY", metadata: {client: "banked-master"}}]}, authorization: {rules: [{allow: "request.method == \"POST\" && request.path in [\"/v1/chat/completions\", \"/v1/messages\", \"/v1/responses\"]"}, {allow: "request.method == \"GET\" && request.path == \"/v1/models\""}, {require: "apiKey.key.unredacted().trim() != \"\""}, {require: "![\"x-api-key\", \"x-goog-api-key\", \"api-key\", \"proxy-authorization\"].exists(name, name in request.headers)"}]}, localRateLimit: [{type: "requests", maxTokens: 60, tokensPerFill: 60, fillInterval: "60s", key: "apiKey.client"}, {type: "tokens", maxTokens: 200000, tokensPerFill: 200000, fillInterval: "1h", key: "apiKey.client + \"/\" + llm.requestModel"}]}, models: [(["openai","gpt-6.3-astra"], ["anthropic","claude-opus-5-6"], ["anthropic","claude-sonnet-5-6"], ["gemini","gemini-4-neon"], ["gemini","gemini-4-carbon"], ["gemini","gemini-4-hydrogen"]) as [$p, $m] | {name: "\($p)/\($m)", provider: $p, params: {apiKey: "$\($p | ascii_upcase)_API_KEY"}, transformation: {model: "llmRequest.model.stripPrefix(\"\($p)/\")"}}]}')"
+          EXPECTED_BANKED_LLM="$(jq -nc '{gateways: ["banked-api-loopback"], policies: {apiKey: {mode: "strict", keys: [{key: "$OMNIROUTE_MASTER_API_KEY", metadata: {client: "banked-master"}}]}, authorization: {rules: [{allow: "request.method == \"POST\" && request.path in [\"/v1/chat/completions\", \"/v1/messages\", \"/v1/responses\"]"}, {allow: "request.method == \"GET\" && request.path == \"/v1/models\""}, {require: "apiKey.key.unredacted().trim() != \"\""}, {require: "![\"x-api-key\", \"x-goog-api-key\", \"api-key\", \"proxy-authorization\"].exists(name, name in request.headers)"}, {require: "default(llmRequest.background, false) == false"}]}, localRateLimit: [{type: "requests", maxTokens: 60, tokensPerFill: 60, fillInterval: "60s", key: "apiKey.client"}, {type: "tokens", maxTokens: 200000, tokensPerFill: 200000, fillInterval: "1h", key: "apiKey.client + \"/\" + llm.requestModel"}]}, models: [(["openai","gpt-6.3-astra"], ["anthropic","claude-opus-5-6"], ["anthropic","claude-sonnet-5-6"], ["gemini","gemini-4-neon"], ["gemini","gemini-4-carbon"], ["gemini","gemini-4-hydrogen"]) as [$p, $m] | {name: "\($p)/\($m)", provider: $p, params: {apiKey: "$\($p | ascii_upcase)_API_KEY"}, transformation: {model: "llmRequest.model.stripPrefix(\"\($p)/\")"}}]}')"
           jq -e --argjson base "$EXPECTED_GATEWAY" --argjson llm "$EXPECTED_BANKED_LLM" '. == [$base, ($base + {llm: $llm})]' <<<"$GW_JSON" >/dev/null
           # The tag and style are printed too, because !!float 200000 and !!int "200000" both print as 200000.
           GW_NUMS="$(yq -N '.. | select(tag == "!!int" or tag == "!!float") | "\(tag)|\(style)|\(.)"' configs/gateway/*.yaml)"
@@ -250,7 +250,9 @@ jobs:
             AGENT_MODELS="$(jq -c --argjson m "$m" '. + [$m]' <<<"$AGENT_MODELS")"
           done
           jq -ne --stream "$NO_DUP_KEYS_JQ" < .mcp.json >/dev/null
-          EXPECTED_MCP='{"mcpServers":{"codebase-memory-mcp":{"type":"stdio","command":"codebase-memory-mcp","args":[]},"xerj":{"type":"stdio","command":"xerj","args":["mcp","--no-autostart","--disable-feedback"],"env":{"XERJ_URL":"http://127.0.0.1:9210"}}}}'
+          # Claude Code expands ${HOME} in .mcp.json, so it is compared here as plain text.
+          # shellcheck disable=SC2016
+          EXPECTED_MCP='{"mcpServers":{"codebase-memory-mcp":{"type":"stdio","command":"codebase-memory-mcp","args":[],"env":{"CBM_CACHE_DIR":"${HOME}/.cache/cbm-sota-harness","CBM_RUNTIME_DIR":"${HOME}/.cache/cbm-sota-harness"}},"xerj":{"type":"stdio","command":"xerj","args":["mcp","--no-autostart","--disable-feedback"],"env":{"XERJ_URL":"http://127.0.0.1:9210"}}}}'
           jq -e --argjson want "$EXPECTED_MCP" '. == $want' .mcp.json >/dev/null
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
           MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
@@ -448,8 +450,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gitleaks git --redact --config .gitleaks.toml --no-banner --no-color -v --log-opts="--all" .
-          gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color -v .
+          gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color -v --log-opts="--all" .
+          gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color -v .
 
       - name: Workflow security audit (zizmor offline pedantic)
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
@@ -465,6 +467,9 @@ jobs:
 
       - name: Filesystem vulnerability, secret & misconfig scan (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Every dependency here is in a dependency group, which Trivy skips as a development dependency.
+          TRIVY_INCLUDE_DEV_DEPS: "true"
         with:
           scan-type: "fs"
           scan-ref: "."
@@ -525,5 +530,4 @@ jobs:
           uv run --no-sync ruff check tests
           uv run --no-sync ty check tests
           uv run --no-sync zensical build --clean --strict
-          rm -rf site
           uv run --no-sync pytest -n auto --dist worksteal -q

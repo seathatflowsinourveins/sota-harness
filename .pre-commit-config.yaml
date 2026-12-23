@@ -22,6 +22,11 @@ repos:
         entry: ast-grep scan --config sgconfig.yml
         language: system
         pass_filenames: false
+      - id: ast-grep-test
+        name: ast-grep rule tests
+        entry: ast-grep test --config sgconfig.yml --skip-snapshot-tests
+        language: system
+        pass_filenames: false
       - id: opa-test
         name: opa policy test
         entry: opa test --fail-on-empty policy
@@ -40,7 +45,7 @@ repos:
         pass_filenames: false
       - id: gitleaks
         name: gitleaks secret scan
-        entry: gitleaks dir --redact --config .gitleaks.toml --no-banner --no-color .
+        entry: gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
         language: system
         pass_filenames: false
       - id: ban-non-test-scripts
