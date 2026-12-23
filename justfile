@@ -1,8 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
-# repository. CI repeats that evaluation with yq and jq, starts the observability stack, and also runs Trivy, the
-# full-history gitleaks scan, prek config validation, and the SBOM.
+# repository. CI repeats that evaluation with yq and jq, starts the observability stack, checks the links in the
+# built docs, and also runs Trivy, the full-history gitleaks scan, prek config validation, and the SBOM.
 check: lint policy security docs test
 
 lint:
