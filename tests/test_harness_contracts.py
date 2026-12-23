@@ -588,13 +588,32 @@ REFERENCE_DEFINITION_RE = re.compile(
     re.MULTILINE,
 )
 # The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. It
-# must then end at a path, query, fragment, whitespace, EOF, or closing delimiter with no userinfo.
-EVIDENCE_CITATION_RE = re.compile(
-    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::[0-9]{1,5})?"
-    r"(?=[/?#]|[.,;:!]*(?:\s|\Z|[)\]>\"'`|*](?![^\s/?#]*@)))",
+# must then end at a path, query, fragment, or the end of the destination, with no userinfo.
+EVIDENCE_HREF_RE = re.compile(
+    r"\A(?i:https)://"
+    r"(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9])"
+    r"(?::[1-9][0-9]{0,4})?"
+    r"(?=[/?#]|\Z)",
     re.ASCII,
 )
+# These HTML elements never have content or an end tag.
+VOID_TAGS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
@@ -736,29 +755,90 @@ def _extract_evidence_section(text: str) -> str:
     return REFERENCE_DEFINITION_RE.sub(" ", section)
 
 
+def _is_valid_evidence_href(href: str) -> bool:
+    """Return whether a link destination is an https URL with a DNS host and a valid port."""
+    # `urlsplit` silently drops line breaks and tabs, so look at the raw destination first.
+    if any(ch in href for ch in "\r\n\t "):
+        return False
+    match = EVIDENCE_HREF_RE.match(href)
+    if match is None:
+        return False
+    try:
+        parsed = urlsplit(href)
+        _ = parsed.port  # Raises for a port above 65535.
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and parsed.hostname == match.group("host").lower()
+
+
+class _EvidenceLinkParser(HTMLParser):
+    """Look for a visible link with a valid destination before the first heading."""
+
+    EXCLUDED_TAGS = frozenset(("pre", "template", "script", "style", "noscript"))
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        # Each open element, and whether it or one around it is excluded.
+        self.open_elements: list[tuple[str, bool]] = []
+        self.href: str | None = None
+        self.link_text = ""
+        self.stopped = False
+        self.found_valid = False
+
+    @property
+    def excluded(self) -> bool:
+        return bool(self.open_elements) and self.open_elements[-1][1]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The Markdown patterns miss some headings, such as `###Notes` and an underlined title.
+        self.stopped |= tag in HEADING_TAGS
+        if self.stopped or tag in VOID_TAGS:
+            return
+        # A browser keeps the first of two equal attributes, but `dict(attrs)` keeps the last.
+        attributes = dict(reversed(attrs))
+        classes = (attributes.get("class") or "").split()
+        excluded = (
+            self.excluded
+            or tag in self.EXCLUDED_TAGS
+            or "hidden" in attributes
+            or "footnote" in classes
+        )
+        self.open_elements.append((tag, excluded))
+        if tag == "a":
+            self.href = None if "headerlink" in classes else attributes.get("href")
+            self.link_text = ""
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The default would also call `handle_endtag`, but a browser ignores the slash in `<a/>`.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.stopped or tag not in [name for name, _ in self.open_elements]:
+            return
+        was_excluded = self.excluded
+        closed, excluded = self.open_elements.pop()
+        while closed != tag:
+            closed, excluded = self.open_elements.pop()
+        # `</p>` does not end an open `<b hidden>`: a browser opens it again in the next paragraph.
+        self.stopped = was_excluded and not excluded
+        if tag == "a" and self.href is not None:
+            # A zero-width space is not whitespace to `str.strip`, but it is not printable.
+            visible = any(ch != " " and ch.isprintable() for ch in self.link_text)
+            self.found_valid |= visible and _is_valid_evidence_href(self.href)
+            self.href = None
+
+    def handle_data(self, data: str) -> None:
+        if self.href is not None and not self.excluded:
+            self.link_text += data
+
+
 def _has_valid_evidence_citation(text: str) -> bool:
-    """Return whether the evidence section contains a visible https URL with a valid port."""
+    """Return whether Zensical renders a visible, valid https link in the evidence section."""
     section = _extract_evidence_section(text)
-    for match in EVIDENCE_CITATION_RE.finditer(section):
-        # In `[x](https://host.)` and `<https://host.>` the dot is part of the link destination.
-        if (
-            match.start() > 0
-            and section[match.start() - 1] in "(<"
-            and match.end() < len(section)
-            and section[match.end()] == "."
-            and match.end() + 1 < len(section)
-            and section[match.end() + 1] in ")> \t\r\n"
-        ):
-            continue
-        netloc = urlsplit(match.group(0)).netloc
-        if ":" in netloc:
-            port_str = netloc.rsplit(":", 1)[1]
-            if not (
-                re.fullmatch(r"[1-9][0-9]{0,4}", port_str, re.ASCII) and int(port_str) <= 65535
-            ):
-                continue
-        return True
-    return False
+    parser = _EvidenceLinkParser()
+    parser.feed(_render_page(section, "adrs/evidence.md", "adrs/evidence.html")["content"])
+    parser.close()
+    return parser.found_valid
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -1378,35 +1458,98 @@ def _check_adr_catalog(catalog: str) -> None:
     assert rows == expected, "CATALOG.md / ADR drift"
 
 
-def _rendered_h2_titles(body: str, rel_md: str, rel_html: str) -> list[str]:
-    """Return the level-2 titles, in order, in the table of contents that Zensical renders."""
+class _H2TextParser(HTMLParser):
+    """Collect each level-2 heading, and refuse one that Zensical would not render from `## x`."""
 
-    def titles(nodes: list[dict[str, Any]]) -> list[str]:
-        found: list[str] = []
-        for node in nodes:
-            if node.get("level") == 2:
-                found.append(node["title"])
-            found += titles(node["children"])
-        return found
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.open_tags: list[str] = []
+        self.h2_ids: list[str] = []
+        self.h2_titles: list[str] = []
+        self.permalink = ""
 
-    return titles(_render_page(body, rel_md, rel_html)["toc"])
+    @property
+    def in_h2(self) -> bool:
+        return self.open_tags[:1] == ["h2"]
+
+    @property
+    def in_permalink(self) -> bool:
+        return self.open_tags == ["h2", "a"]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.in_h2:
+            # Comparing the whole list also refuses a duplicate or an extra attribute.
+            permalink = [
+                ("class", "headerlink"),
+                ("href", f"#{self.h2_ids[-1]}"),
+                ("title", "Permanent link"),
+            ]
+            assert tag == "a" and attrs == permalink and not self.in_permalink, (
+                f"Unexpected <{tag}> inside <h2>: {attrs}"
+            )
+            assert not self.permalink, "Second permalink inside <h2>"
+        elif tag == "h2":
+            assert not self.open_tags, f"Unexpected <h2> inside <{self.open_tags[-1]}>"
+            assert [name for name, _ in attrs] == ["id"], f"Unexpected <h2> attributes: {attrs}"
+            self.h2_ids.append(attrs[0][1] or "")
+            self.h2_titles.append("")
+            self.permalink = ""
+        if tag not in VOID_TAGS:
+            self.open_tags.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert not self.in_h2, f"Self-closing <{tag}/> inside <h2>"
+        # The default would also call `handle_endtag`, but a browser ignores the slash in
+        # `<div hidden/>`, which then hides every heading after it.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.in_h2:
+            assert self.open_tags.pop() == tag, f"Unexpected </{tag}> inside <h2>"
+            assert self.permalink == "\N{PILCROW SIGN}", f"Bad <h2> permalink: {self.permalink!r}"
+        elif tag in self.open_tags:
+            while self.open_tags.pop() != tag:
+                pass
+
+    def handle_data(self, data: str) -> None:
+        if self.in_permalink:
+            self.permalink += data
+        elif self.in_h2:
+            self.h2_titles[-1] += data
+
+
+def _toc_h2s(nodes: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Return the id and the title of each level-2 entry in a table of contents, in order."""
+    found: list[tuple[str, str]] = []
+    for node in nodes:
+        if node["level"] == 2:
+            found.append((node["id"], node["title"]))
+        found += _toc_h2s(node["children"])
+    return found
 
 
 def _assert_valid_madr_sections(text: str, rel_md: str, rel_html: str) -> None:
-    """Fail unless the ADR has exactly the MADR 4.0 sections, as plain headings and in order."""
+    """Fail unless the page shows exactly the MADR 4.0 sections, in order, as plain headings."""
     # Zensical removes the frontmatter before it calls `render`, which would show it as text.
     _, body = _parse_frontmatter(text, rel_md)
-    # Neither check is enough alone. `data-toc-label` can give a heading another title in the table
-    # of contents, and the plain lines alone can be repeated, reordered, or mixed with extra ones.
-    visible = HIDDEN_MARKDOWN_RE.sub(" ", body)
-    for title in REQUIRED_MADR_SECTION_TITLES:
-        assert re.search(rf"^## {re.escape(title)}[ \t]*$", visible, re.MULTILINE) is not None, (
-            f"Missing plain MADR 4.0 heading '## {title}' in {rel_md}"
-        )
-    titles = _rendered_h2_titles(body, rel_md, rel_html)
-    assert titles == list(REQUIRED_MADR_SECTION_TITLES), (
-        f"Unexpected rendered MADR 4.0 sections in {rel_md}: {titles}"
-    )
+    rendered = _render_page(body, rel_md, rel_html)
+    required = list(REQUIRED_MADR_SECTION_TITLES)
+    # Neither list is enough alone. `data-toc-label` can give a heading another title in the table
+    # of contents, and raw HTML can add an `<h2>` that the table of contents does not have.
+    toc = _toc_h2s(rendered["toc"])
+    toc_titles = [title for _, title in toc]
+    assert toc_titles == required, f"Unexpected MADR 4.0 contents in {rel_md}: {toc_titles}"
+    parser = _H2TextParser()
+    parser.feed(rendered["content"])
+    parser.close()
+    assert not parser.in_h2 and not parser.in_permalink, f"Unclosed <h2> in {rel_md}"
+    h2_titles = [title.strip() for title in parser.h2_titles]
+    assert h2_titles == required, f"Unexpected MADR 4.0 headings in {rel_md}: {h2_titles}"
+    toc_ids = [h2_id for h2_id, _ in toc]
+    assert parser.h2_ids == toc_ids, f"Unexpected <h2> ids in {rel_md}: {parser.h2_ids}"
+    # Zensical also renders a heading from `##Consequences`, which GitHub shows as plain text.
+    missing = [title for title in required if f"## {title}" not in body]
+    assert missing == [], f"Missing '## <title>' lines in {rel_md}: {missing}"
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1453,47 +1596,104 @@ The evidence.
 """
 
 
+def _generated_h2(h2_id: str, title: str) -> str:
+    """Return raw HTML that looks like the heading Zensical renders."""
+    permalink = f'<a class="headerlink" href="#{h2_id}" title="Permanent link">&para;</a>'
+    return f'<h2 id="{h2_id}">{title}{permalink}</h2>'
+
+
 def test_madr_sections_reject_hidden_renamed_and_reordered_headings() -> None:
     def check(text: str) -> None:
         _assert_valid_madr_sections(text, "adrs/fixture.md", "adrs/fixture.html")
 
-    check(ADR_FIXTURE)
-    # If the frontmatter were rendered, its last line would become another level-2 heading here.
-    spaced_frontmatter = ADR_FIXTURE.replace("\nlayer: L0\n", "\n\nlayer: L0\n")
-    assert spaced_frontmatter != ADR_FIXTURE
-    check(spaced_frontmatter)
+    def replaced(*pairs: tuple[str, str]) -> str:
+        text = ADR_FIXTURE
+        for old, new in pairs:
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        return text
+
+    for accepted in (
+        ADR_FIXTURE,
+        # If the frontmatter were rendered, its last line would become a level-2 heading here.
+        replaced(("\nlayer: L0\n", "\n\nlayer: L0\n")),
+        # Inline code shows comment markers as text, so they hide none of the headings between them.
+        replaced(("The context.", "Use `<!--`."), ("The options.", "Use `-->`.")),
+        replaced(("The outcome.", "The outcome.\n\n***")),
+        replaced(("The context.", "<div>\n<p>One<br>two\n<p>Three\n</div>\n</div>")),
+    ):
+        check(accepted)
 
     heading = "\n\n## Consequences\n"
-    options, outcome = "\n## Considered Options\n", "\n## Decision Outcome\n"
-    for needle in (heading, options, outcome):
-        assert ADR_FIXTURE.count(needle) == 1, needle
-    not_plain, not_rendered = "Missing plain MADR 4.0 heading", "Unexpected rendered MADR 4.0"
+    contents, headings = "Unexpected MADR 4.0 contents", "Unexpected MADR 4.0 headings"
+    other = '## Other {data-toc-label="Consequences"}'
+    framed = f'<iframe markdown="1">\n{heading}\n</iframe>'
     for replacement, error in (
-        (" ## Consequences\n", not_plain),
-        ("\n\n", not_plain),
-        ('\n\n## Different {data-toc-label="Consequences"}\n', not_plain),
-        ('\n\n## Consequences {data-toc-label="Consequences"}\n', not_plain),
-        ("\n\n## <span hidden>Consequences</span>\n", not_plain),
-        ('\n\n<h2 id="consequences">Consequences</h2>\n', not_plain),
-        ("\n\n```\n## Consequences\n```\n", not_plain),
-        ("\n\n<!--\n## Consequences\n-->\n", not_plain),
-        (f"{heading}{heading}", not_rendered),
-        (f"\n\n## Extra\n{heading}", not_rendered),
+        (" ## Consequences\n", contents),
+        ("\n\n", contents),
+        ("\n\n```\n## Consequences\n```\n", contents),
+        ("\n\n<!--\n## Consequences\n-->\n", contents),
+        ("\n\n<div hidden>\n\n## Consequences\n\n</div>\n", contents),
+        ('\n\n<h2 id="consequences">Consequences</h2>\n', contents),
+        (f"\n\n{_generated_h2('consequences', 'Consequences')}\n", contents),
+        ("\n\n## Consequences\u200b\n", contents),
+        (f"{heading}{heading}", contents),
+        (f"\n\n## Extra\n{heading}", contents),
+        ('\n\n## Different {data-toc-label="Consequences"}\n', headings),
+        (f"\n\n{other}\n\n{_generated_h2('consequences', 'Consequences')}\n", headings),
+        (f"\n\n{framed}\n\n{_generated_h2('other', 'Consequences')}\n", "Unexpected <h2> ids"),
+        ("\n\n## <span hidden>Consequences</span>\n", "Unexpected <span> inside <h2>"),
+        ("\n\n## Consequences {hidden}\n", "Unexpected <h2> attributes"),
+        (f"\n\n<h2>Extra</h2>\n{heading}", "Unexpected <h2> attributes"),
+        (f"\n\n<div hidden markdown>\n{heading}\n</div>\n", "Unexpected <h2> inside <div>"),
+        (f"\n\n<div hidden/>\n{heading}", "Unexpected <h2> inside <div>"),
+        ("\n\n> ## Consequences\n", "Unexpected <h2> inside <blockquote>"),
+        ("\n\n##Consequences\n", "Missing '## <title>' lines"),
+        ("\n\nConsequences\n---\n", "Missing '## <title>' lines"),
     ):
         with pytest.raises(AssertionError, match=re.escape(error)):
-            check(ADR_FIXTURE.replace(heading, replacement))
+            check(replaced((heading, replacement)))
     # The comment holds the plain heading line, and the label fakes the title in the contents.
     evidence = "\n## Primary-Source Evidence\n"
-    assert ADR_FIXTURE.count(evidence) == 1
     decoy = (
         f"\n<!--{evidence}-->\n\n"
         '## Other {#primary-source-evidence data-toc-label="Primary-Source Evidence"}\n'
     )
-    with pytest.raises(AssertionError, match=re.escape(not_plain)):
-        check(ADR_FIXTURE.replace(evidence, decoy))
-    swapped = ADR_FIXTURE.replace(options, "\n## TEMP\n").replace(outcome, options)
-    with pytest.raises(AssertionError, match=re.escape(not_rendered)):
-        check(swapped.replace("\n## TEMP\n", outcome))
+    with pytest.raises(AssertionError, match=re.escape(headings)):
+        check(replaced((evidence, decoy)))
+    options, outcome = "\n## Considered Options\n", "\n## Decision Outcome\n"
+    with pytest.raises(AssertionError, match=re.escape(contents)):
+        check(replaced((options, "\n## TEMP\n"), (outcome, options), ("\n## TEMP\n", outcome)))
+    with pytest.raises(AssertionError, match=re.escape("Unclosed <h2>")):
+        check(f'{ADR_FIXTURE}\n<h2 id="extra">Extra')
+
+
+@pytest.mark.parametrize(
+    ("html", "error"),
+    [
+        ('<h2 id="a" id="b">', "Unexpected <h2> attributes"),
+        ('<h2 id="a">A<h2 id="b">', "Unexpected <h2> inside <h2>"),
+        ('<h2 id="a">A<br>', "Unexpected <br> inside <h2>"),
+        ('<h2 id="a">A<br/>', "Self-closing <br/> inside <h2>"),
+        ('<h2 id="a">A</b>', "Unexpected </b> inside <h2>"),
+        ('<h2 id="a">A</h2>', "Bad <h2> permalink: ''"),
+        ('<h2 id="a">A<a href="#a">', "Unexpected <a> inside <h2>"),
+        (_generated_h2("a", "A").replace("#a", "#b"), "Unexpected <a> inside <h2>"),
+        (_generated_h2("a", "A").replace(" title", ' href="#b" title'), "Unexpected <a> inside"),
+        (_generated_h2("a", "A").replace(" title", " hidden title"), "Unexpected <a> inside <h2>"),
+        (_generated_h2("a", "A").replace("&para;", "A"), "Bad <h2> permalink: 'A'"),
+        (_generated_h2("a", "A").replace("&para;", "<b>"), "Unexpected <b> inside <h2>"),
+        (
+            _generated_h2("a", "A").replace(
+                "</h2>", '<a class="headerlink" href="#a" title="Permanent link">'
+            ),
+            "Second permalink inside <h2>",
+        ),
+    ],
+)
+def test_h2_parser_rejects_decorated_headings(html: str, error: str) -> None:
+    with pytest.raises(AssertionError, match=re.escape(error)):
+        _H2TextParser().feed(html)
 
 
 def _catalog_fixture() -> str:
@@ -1676,9 +1876,18 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "bare trailing dot": f"{heading}\n\nSee https://example.org:8443.\n",
         "valid port": f"{heading}\n\nhttps://example.org:8443/docs\n",
         "earlier h3 same title": f"# ADR\n\n### Primary-Source Evidence\n\n{heading}\n\n{link}\n",
+        "link with a port": f"{heading}\n\n[Source](https://example.org:8443/docs)\n",
+        "highest port": f"{heading}\n\nhttps://example.org:65535/x\n",
+        "parenthesized trailing dot": f"{heading}\n\n(https://example.org:8443.)\n",
+        "uppercase scheme and host": f"{heading}\n\n[Source](HTTPS://EXAMPLE.org/docs)\n",
+        "hidden image before": f'{heading}\n\n<img hidden src="x.png"> [mise]({link})\n',
+        "hidden element closed before": f"{heading}\n\n<span hidden>x</span> [mise]({link})\n",
+        "visible part of the link text": f"{heading}\n\n[<span hidden>x</span>mise]({link})\n",
+        "citation before a rendered heading": f"{heading}\n\n{link}\n\n###Notes\n",
     }
     for ending in (")", ".", ",", ";", "]", ").", "],"):
         accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
+    footnoted = heading.replace("# ADR", "# ADR\n\nThe context.[^1]", 1)
     rejected = {
         "missing section": f"# ADR\n\n## Consequences\n\n{link}\n",
         "bare scheme": f"{heading}\n\nhttps://\n",
@@ -1713,6 +1922,37 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
             "# ADR\n\nThe context.[^1]\n\n[^1]: [Other](https://example.org/)\n\n"
             "## Primary-Source Evidence\n\nNone.\n"
         ),
+        "context footnote after empty evidence": f"{footnoted}\n\nNone.\n\n[^1]: [Other]({link})\n",
+        "context footnote with prose after empty evidence": (
+            f"{footnoted}\n\nNone.\n\n[^1]: See [Other]({link}) here.\n"
+        ),
+        "only in an evidence footnote": f"{heading}\n\nNone.[^1]\n\n[^1]: See [Other]({link}).\n",
+        "under an underlined heading": f"{heading}\n\nAppendix\n========\n\n[Source]({link})\n",
+        "under a heading without a space": f"{heading}\n\n###Notes\n\n[Source]({link})\n",
+        "only in inline code": f"{heading}\n\n`https://example.org/docs`\n",
+        "only in indented code": f"{heading}\n\n    https://example.org/docs\n",
+        "only in a fence in a list": f"{heading}\n\n- x\n\n    ```\n    {link}\n    ```\n",
+        "only in a raw code block": f'{heading}\n\n<pre><a href="{link}">mise</a></pre>\n',
+        "only in a template": f'{heading}\n\n<template><a href="{link}">x</a></template>\n',
+        "heading permalink": f"{heading}\n\n[mise]({link}){{.headerlink}}\n",
+        "only in an image": f"{heading}\n\n![mise]({link}/x.png)\n",
+        "link without text": f"{heading}\n\n[]({link})\n",
+        "link with only invisible text": f"{heading}\n\n[\u200b&nbsp;]({link})\n",
+        "link with only hidden text": f"{heading}\n\n[<span hidden>mise</span>]({link})\n",
+        "hidden link": f"{heading}\n\n[mise]({link}){{hidden}}\n",
+        "link in a hidden element": f"{heading}\n\n<span hidden>[mise]({link})</span>\n",
+        "link in a hidden block": f"{heading}\n\n<div hidden markdown>\n\n[x]({link})\n\n</div>\n",
+        "link after a self-closed hidden element": f"{heading}\n\n<span hidden/>[x]({link})\n",
+        "link after an unclosed hidden element": f"{heading}\n\n<b hidden>x\n\n[x]({link})\n",
+        "second of two destinations": f'{heading}\n\n<a href="/x" href="{link}">mise</a>\n',
+        "space before a trailing dot": f"{heading}\n\n[Source]( https://example.org:8443.)\n",
+        "trailing comma in a destination": f"{heading}\n\n[Source](https://example.org:8443,)\n",
+        "line break in a destination": f"{heading}\n\n[Source](https://example.\norg/doc)\n",
+        "escaped line break": f"{heading}\n\n[Source](https://example.org/&#10;doc)\n",
+        "escaped tab in the host": f"{heading}\n\n[Source](https://example.&#9;org/doc)\n",
+        "userinfo": f"{heading}\n\n[Source](https://user@example.org/doc)\n",
+        "http scheme": f"{heading}\n\n[Source](http://example.org/doc)\n",
+        "relative destination": f"{heading}\n\n[Source](example.org:8443/x)\n",
     }
     for authority in (
         "127.0.0.1",
