@@ -10,7 +10,7 @@ EXPECTED = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
 
 @task
 def banked_gateway_hydrogen_smoke() -> Task:
-    """Pass only if the model returns the expected line exactly, with nothing around it."""
+    """Pass only if the text of the answer is exactly the expected line."""
     return Task(
         dataset=MemoryDataset(
             [
@@ -21,6 +21,7 @@ def banked_gateway_hydrogen_smoke() -> Task:
                 )
             ]
         ),
-        solver=generate(),
+        # By default, the solver calls the model again after every answer that contains a tool call.
+        solver=generate(tool_calls="none"),
         scorer=pattern(r"\A(claude-opus-5-6 gpt-6\.3-astra gemini-4-neon)\Z", ignore_case=False),
     )
