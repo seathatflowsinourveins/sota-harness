@@ -935,8 +935,13 @@ def _run_just_with_stubs(
         if stubs or not host_path:
             assert os.pathsep not in str(effective_dir), "PATH would split the stub folder"
         for name, body in stubs.items():
-            (effective_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-            (effective_dir / name).chmod(0o755)
+            stub_path = effective_dir / name
+            stub_path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            stub_path.chmod(0o755)
+            # PATH lookup skips a stub it cannot execute, and the host's command would run instead.
+            assert os.access(stub_path, os.X_OK), (
+                f"Stub is not executable (check noexec mount): {stub_path}"
+            )
         path = os.environ["PATH"] if host_path else str(effective_dir)
         if stubs and host_path:
             path = f"{effective_dir}{os.pathsep}{path}"
@@ -2193,6 +2198,20 @@ def test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(tmp_path: Path
         _run_just_with_stubs("install-hooks", colon_dir, {"prek": "true"}, {}, host_path=False)
 
 
+def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[object] = []
+    # On a noexec mount, chmod succeeds but X_OK is still denied.
+    monkeypatch.setattr(os, "access", lambda _path, mode: mode != os.X_OK)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **_kwargs: runs.append(args))
+    with pytest.raises(AssertionError, match="Stub is not executable"):
+        _run_just_with_stubs("install-hooks", tmp_path, {"prek": "true"}, {})
+    with pytest.raises(AssertionError, match="Stub is not executable"):
+        test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path)
+    assert runs == []
+
+
 @pytest.mark.parametrize("kind", ["link", "dangling", "dir", "config", "hardlink", "home", "slash"])
 def test_sync_preflight(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "profiles"
@@ -2886,8 +2905,12 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
             stubs = Path(stack.enter_context(temp))
         assert os.pathsep not in str(stubs), "PATH would split the stub folder"
         for name, body in {"fnox": fnox, "uv": uv}.items():
-            (stubs / name).write_text(prelude + body, encoding="utf-8")
-            (stubs / name).chmod(0o755)
+            stub_path = stubs / name
+            stub_path.write_text(prelude + body, encoding="utf-8")
+            stub_path.chmod(0o755)
+            assert os.access(stub_path, os.X_OK), (
+                f"Stub is not executable (check noexec mount): {stub_path}"
+            )
 
         # Nothing here comes from the real environment, so a failure cannot print any of it.
         res = subprocess.run(
