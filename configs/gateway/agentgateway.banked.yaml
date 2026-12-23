@@ -63,6 +63,8 @@ llm:
         # The gateway takes only the bearer key off a request. A key in one of these headers would go on to the
         # provider, so such a request is refused, whatever the value.
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
+        # The reply to a background request comes before the work is done, so it has no usage to count.
+        - require: 'default(llmRequest.background, false) == false'
     # Kept in memory only: a restart fills both limits up again. Tokens are counted after the reply, so the
     # request that crosses the limit still finishes, and so do others already running (ADR-0005).
     localRateLimit:

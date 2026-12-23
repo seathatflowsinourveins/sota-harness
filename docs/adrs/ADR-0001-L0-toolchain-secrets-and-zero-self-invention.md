@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-21
+date: 2026-12-23
 layer: L0
 ---
 
@@ -21,13 +21,13 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 Adopt a strictly declarative `L0` foundation powered solely by verified upstream tools. Every tool is OSI-licensed except `just`, which has the recorded license exception below:
 
 - **`mise` (`2026.12.9` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
-  - `mise lock --check` is an offline check that `mise.lock` is complete and consistent with `mise.toml`. It downloads nothing and does not verify any artifact digest.
+  - `mise lock --check` is an offline check that `mise.lock` has an entry for every tool request in `mise.toml` on both platforms. It downloads nothing, does not verify any artifact digest, and accepts a locked version that differs from the pin (ADR-0007).
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`).
   - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It does not filter exact pins. With `python.compile` unset, as here, it also does not consider the age of a `python-build-standalone` build.
 - **Python cooldown exemption:** For the floating request `python = "3.13"`, `mise`'s Python backend resolves the latest upstream build tag regardless of `minimum_release_age` (with `python.compile` unset, as here). `mise lock` therefore selected `python-build-standalone` build `20261215` (published `2026-12-15T21:46:23Z`) over the already-cooled build `20261211`.
   - Both builds deliver Python `3.13.18`, the [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) of 2026-10-25. Build `20261215` adds packaging fixes, not a new Python 3.13 CVE patch.
   - It is an explicit Lockfiles-7d exemption. The 7d cooldown clears `2026-12-22T21:46:23Z`, recorded conservatively as `2026-12-22T21:47:00Z`.
-- **`uv` (`0.13.15`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`).
+- **`uv` (`0.13.15`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`). `python-preference = "system"` makes a new `.venv` prefer a Python on `PATH`, such as the one `mise` activates, over an older build that `uv` manages itself.
 - **`fnox` (`1.53.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. Note `age` `1.4.0` defaults `age-keygen` to post-quantum `age1pq1...` keys; round-trip encryption/decryption with `fnox` `1.53.0` (`age` crate `0.13`) was empirically verified in a temporary directory on `2026-12-22`.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
@@ -37,7 +37,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Consequences
 
-- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`).
+- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`). A host that already has an older build of the same Python version needs the one-time rebuild in `README.md`, because `mise` and `uv` compare only the version. On x86_64 Linux, the locked `lychee` build needs glibc 2.39 or newer, for example Ubuntu 24.04 or Debian 13.
 - GitHub Pro on personal account `seathatflowsinourveins` (public repos) provides unlimited free CI minutes and full rulesets at `$0.00/mo`.
 
 ## Primary-Source Evidence

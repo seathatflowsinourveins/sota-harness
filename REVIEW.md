@@ -7,9 +7,11 @@ Every pull request merging into `main` must pass:
    - `author_family != reviewer_family` (e.g., Anthropic authored -> OpenAI `gpt-6.3-astra` or Google `gemini-4-neon` reviewed; Google authored -> OpenAI `gpt-6.3-astra` or Anthropic `claude-opus-5-6` reviewed).
    - `same_family_waiver_permitted = false`.
    - `cold_start_required = true`: the reviewer works in a fresh cold-start session.
+   - If more than one model family wrote the PR, the reviewer's family must differ from every one of them.
    - Exact final head SHA reviewed read-only.
+   - The verdict is posted as a PR comment before merge and starts with `Reviewer: <family> <model slug> <effort> | Author: <every author family and model slug> | Head: <full SHA> | P0=<n> P1=<n>`. A review without this line does not count.
    - Exit criterion: `P0 = 0 AND P1 = 0`.
-3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping.
+3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping. A fix round is one push that answers a failed review or CI run, so the first review is not a fix round. A PR that replaces a closed PR says `Replaces #<N>` and inherits its open `P0` and `P1` findings and its count of fix rounds. The count restarts only if the new PR removes the design those findings are about; the first reviewer checks this. If the inherited count is used up, the work stops until the owner decides.
 4. **Adversarial Focus Checklist:**
    - Install, integrate, and reference verified OSI SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`, `air_gapped_personal`). The only license exceptions are the two named below.
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
@@ -24,7 +26,7 @@ Every pull request merging into `main` must pass:
 - **Lockstep:** a pin, port, model slug, or effort level that changed in some but not all of the configs, `UPSTREAM_MANIFEST.toml`, the ADRs, `tests/test_harness_contracts.py`, and `.github/workflows/ci.yml`.
 - **Credentials:** a key that is not a `$ENV_VAR` reference, or consumer OAuth on the `:20128` gateway.
 - **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port; the sole loopback exception, recorded in [ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md), is the Mac Orca desktop runtime pinned via `--bind` to the host's private Tailscale `utun` interface (CGNAT `100.64.0.0/10`, port `6768`) solely for paired Mac↔WSL remote orchestration, never `0.0.0.0` or a LAN address.
-- **Gates:** a check that was weakened, skipped, or can no longer fail.
+- **Gates:** a check that was weakened, skipped, or can no longer fail. Tests cover only parts of the gate definitions (`ci.yml`, `justfile`, scanner rules, ignore files, tool settings) and no ignore comments, so compare the old and the new version of each one.
 - **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
 - **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), an SPDX license, proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
 - **`L11` boundary:** wording that weakens the `noesis#622` freeze signal, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.
@@ -43,7 +45,7 @@ The automated checks are there to catch mistakes. Judging intent is the job of t
   - a gate that misses an honest mistake of the kind it says it catches, such as a typo or a stale value
   - a bypass that a reader can't see in the diff, such as a look-alike letter, or that works without any change to this repository, such as untrusted input
   - a false claim that someone could act on; a smaller inaccuracy is a `P2`
-- **`P2`:** everything that fits neither. This includes a bypass of a check that needs an edit crafted for it, if a reader can see that edit in the diff. Examples are an escaped TOML key, an import hidden behind an unusual source encoding, and a `docs_dir` that points to another folder on purpose.
+- **`P2`:** everything that fits neither. This includes a bypass of a check that needs an edit crafted for it, if a reader can see that edit in the diff. Examples are an escaped TOML key, an import hidden behind an unusual source encoding, and a `docs_dir` changed to get past the navigation test.
 
 If the PR under review contains a crafted edit that gets past a check, that edit is a `P1` or a `P0`, whatever the check says.
 

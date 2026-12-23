@@ -2,20 +2,34 @@ id: ban-legacy-imports
 language: python
 severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
+utils:
+  banned-module:
+    kind: dotted_name
+    any:
+      # Any part of the name, as in `mlflow.langchain`. Spaces or a line break before a dot don't matter.
+      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
+      - regex: '[^\x00-\x7F]'
 rule:
   any:
-    - { kind: import_statement, regex: '\b(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
-    - { kind: import_from_statement, regex: '^from\s+(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
+    - { kind: import_statement, has: { matches: banned-module, stopBy: end } }
+    - { kind: import_from_statement, has: { field: module_name, matches: banned-module } }
 ---
 id: ban-wildcard-bind
 language: yaml
 severity: error
-message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
+message: "Wildcard bind (0.0.0.0 or ::) rejected; bind strictly to 127.0.0.1."
+utils:
+  # 0.0.0.0, [::], and :: as an address of its own, with or without a port (:::20128), but not std::string.
+  wildcard-address: { regex: '(^|[^0-9.])0+\.0+\.0+\.0+\.?([^0-9.]|$)|\[::0?\]|(^|[\s=\x22\x27,])::0?(:[0-9]+)?($|[\s\x22\x27,/])' }
 rule:
+  matches: wildcard-address
   any:
-    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
-    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
-    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    - kind: plain_scalar
+    - kind: double_quote_scalar
+    - kind: single_quote_scalar
+    - kind: block_scalar
 ignores:
   - .github/**
   - rules/**
+  - tests/ast-grep/**

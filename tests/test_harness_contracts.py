@@ -123,6 +123,12 @@ EXPECTED_MCP_CONFIG = {
         "type": "stdio",
         "command": "codebase-memory-mcp",
         "args": [],
+        # Both are needed: with CBM_CACHE_DIR alone, the server refuses to start while the daemon
+        # of another lane runs. Without them, it opens the store that all lanes share.
+        "env": {
+            "CBM_CACHE_DIR": "${HOME}/.cache/cbm-sota-harness",
+            "CBM_RUNTIME_DIR": "${HOME}/.cache/cbm-sota-harness",
+        },
     },
     "xerj": {
         "type": "stdio",
@@ -230,6 +236,7 @@ EXPECTED_BANKED_LLM = {
                     "require": '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]'
                     ".exists(name, name in request.headers)"
                 },
+                {"require": "default(llmRequest.background, false) == false"},
             ]
         },
         "localRateLimit": [
@@ -1595,6 +1602,8 @@ def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
         "-o",
         "BatchMode=yes",
         "-o",
+        "ConnectTimeout=8",
+        "-o",
         "StrictHostKeyChecking=yes",
         "-o",
         "GatewayPorts=no",
@@ -2304,7 +2313,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
         *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
         *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
-        *("--model-base-url", base_url, "--log-dir", f"{tmp}/inspect-logs"),
+        *("--model-base-url", base_url, "--max-retries", "1", "-M", "max_retries=0"),
+        *("--attempt-timeout", "300", "--timeout", "300", "--log-dir", f"{tmp}/inspect-logs"),
     ]
     assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
 
