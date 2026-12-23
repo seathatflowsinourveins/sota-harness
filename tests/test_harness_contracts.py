@@ -206,6 +206,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
     "services": {
         "mlflow": {
             "restart": "unless-stopped",
+            "logging": {"driver": "local"},
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
             "image": (
@@ -223,7 +224,10 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "--artifacts-destination=/mlflow/artifacts",
                 "--allowed-hosts=127.0.0.1:5001,localhost:5001,mlflow:5000",
             ],
-            "environment": {"MLFLOW_DISABLE_TELEMETRY": "true"},
+            "environment": {
+                "MLFLOW_DISABLE_TELEMETRY": "true",
+                "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
+            },
             "ports": [{"host_ip": "127.0.0.1", "published": "5001", "target": 5000}],
             "volumes": ["mlflow:/mlflow"],
             "healthcheck": {
@@ -240,6 +244,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
         },
         "otel-collector": {
             "restart": "unless-stopped",
+            "logging": {"driver": "local"},
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
             "image": (
@@ -257,6 +262,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
         },
         "grafana": {
             "restart": "unless-stopped",
+            "logging": {"driver": "local"},
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
             "image": (

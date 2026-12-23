@@ -468,11 +468,14 @@ jobs:
           curl -fsS http://127.0.0.1:3000/api/health | jq -e --argjson p "$PINS" '.database == "ok" and .version == $p.grafana'
           curl -sS --json '{"user":"admin","password":"admin"}' http://127.0.0.1:3000/login | jq -e '.messageId == "auth.client.notConfigured"'
 
+      - name: Show the logs of the observability stack
+        if: always()
+        run: docker compose -f configs/observability/compose.yaml logs --tail 40
+
+      # A step of its own, so the stack is also stopped when the logs can't be read.
       - name: Stop the observability stack
         if: always()
-        run: |
-          docker compose -f configs/observability/compose.yaml logs --tail 40
-          docker compose -f configs/observability/compose.yaml down --volumes
+        run: docker compose -f configs/observability/compose.yaml down --volumes
 
       - name: Lockfile vulnerability scan (osv-scanner) & CycloneDX SBOM (syft)
         shell: bash

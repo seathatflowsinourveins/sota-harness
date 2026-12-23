@@ -9,7 +9,6 @@ OS-level network sandbox.
 import subprocess
 import sys
 import textwrap
-from itertools import dropwhile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,15 +22,14 @@ def _run_isolated(code: str, *args: str) -> None:
 
 
 def _reviewed_config(rel: str, reviewed: str) -> str:
-    """Return the path of a config, after comparing its text below the header comment with a copy.
+    """Return the path of a config, after comparing the whole file with a reviewed copy.
 
-    The SDKs, their schemas, and YAML loaders accept some wrong values and duplicate keys, so no
-    loader is involved, and this runs before an SDK reads the file. ASCII rules out look-alike
-    letters and invisible Unicode characters.
+    The SDKs, their schemas, and YAML loaders accept some wrong values and duplicate keys, and DBOS
+    replaces `${NAME}` even in a comment. So this compares text, before an SDK reads the file.
+    ASCII rules out look-alike letters and invisible Unicode characters.
     """
-    lines = (CONFIGS / rel).read_text(encoding="ascii").splitlines()
-    text = list(dropwhile(lambda line: line.startswith("#"), lines))
-    assert text == textwrap.dedent(reviewed).strip().splitlines(), rel
+    text = (CONFIGS / rel).read_text(encoding="ascii")
+    assert text == textwrap.dedent(reviewed).lstrip("\n"), rel
     return str(CONFIGS / rel)
 
 
@@ -58,6 +56,8 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
 
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
     reviewed = """
+        # Pydantic AI agent spec (ADR-0004). The key is read from the environment, and the spec
+        # format refuses a literal one.
         name: claim-checker
         model:
           name: openai-chat:gemini/gemini-4-hydrogen
@@ -221,6 +221,8 @@ def test_l5_mcp_types_json_round_trip() -> None:
 
 def test_l8_inspect_run_config_limits_retries() -> None:
     reviewed = """
+        # Run configuration for `inspect eval --run-config` (ADR-0008). The task and the log folder
+        # come from the command line.
         model:
           model: openai-api/omniroute-master/gemini/gemini-4-hydrogen
           base_url: http://127.0.0.1:20128/v1

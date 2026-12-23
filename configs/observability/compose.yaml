@@ -1,4 +1,5 @@
 # L9 telemetry stack (ADR-0009). Start: docker compose -f configs/observability/compose.yaml up --detach --wait
+# Stop, and keep the data: docker compose -f configs/observability/compose.yaml down
 # Every port is published on 127.0.0.1 only. Inside the project network, MLflow and the collector listen on their
 # container's hostname. Grafana accepts no hostname there, so it keeps its default: every address of its container.
 name: sota-observability
@@ -6,6 +7,7 @@ name: sota-observability
 services:
   mlflow:
     restart: unless-stopped
+    logging: { driver: local }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     image: ghcr.io/mlflow/mlflow:v3.18.1@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607
@@ -22,6 +24,8 @@ services:
       - --allowed-hosts=127.0.0.1:5001,localhost:5001,mlflow:5000
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"
+      # Background jobs would add nine processes, and nothing here uses them.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
     ports:
       - { host_ip: 127.0.0.1, published: "5001", target: 5000 }
     volumes: ["mlflow:/mlflow"]
@@ -33,6 +37,7 @@ services:
 
   otel-collector:
     restart: unless-stopped
+    logging: { driver: local }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     image: otel/opentelemetry-collector:0.167.0@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
@@ -47,6 +52,7 @@ services:
 
   grafana:
     restart: unless-stopped
+    logging: { driver: local }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
