@@ -540,14 +540,18 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "rules/zero_legacy_and_self_invention.yml",
     "tests/test_harness_contracts.py",
 }
+# ` 2>` after a command name is a shell redirect, and a bare Claude version that runs on, as in
+# `claude 2.1.0`, belongs to the CLI. A model family after the version always names a model.
 LEGACY_PROSE_RE = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:"
     r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
     r"|(?:claude[-_ ]?)?haiku[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
-    r"|claude[-_ ]?(?:1|2(?:[._-][01])?|3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
-    r"(?:[-_ ]?(?:opus|sonnet|haiku|instant))?"
+    r"|claude[-_ ]?instant"
+    r"|claude(?! [0-9]>)[-_ ]?"
+    r"(?:1(?:[._-][0-9])?|2(?:[._-][01])?|3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"(?:[-_ ]?(?:opus|sonnet|haiku|instant)|(?!\.[0-9]))"
     r"|fable[-_ ]?5[._-]2"
-    r"|gemini[-_ ]?(?:1(?:[._-][05])?|2(?:[._-][05])?|3(?:[._-][0-9]+)?|4[-_ ]?argon)"
+    r"|gemini(?! [0-9]>)[-_ ]?(?:1(?:[._-][05])?|2(?:[._-][05])?|3(?:[._-][0-9]+)?|4[-_ ]?argon)"
     r"|gpt[-_ ]?(?:3(?:[._-]5)?|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
     r"(?:[-_ ]?(?:turbo|mini|nano|preview|32k|pro|codex))?"
     r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
@@ -1367,19 +1371,49 @@ def _check_adr_catalog(catalog: str) -> None:
     assert rows == expected, "CATALOG.md / ADR drift"
 
 
+class _H2TextParser(HTMLParser):
+    """Collect the text of each <h2> that Zensical renders from Markdown, without its permalink."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.titles: list[str] = []
+        self.in_h2 = False
+        self.in_permalink = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "h2":
+            assert not self.in_h2, "Nested <h2>"
+            # Zensical adds only an `id`. Raw HTML lacks it, and `hidden` or a class can hide text.
+            assert [name for name, _ in attrs] == ["id"], f"Unexpected <h2> attributes: {attrs}"
+            self.in_h2 = True
+            self.titles.append("")
+        elif self.in_h2 and tag == "a" and ("class", "headerlink") in attrs:
+            self.in_permalink = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "h2":
+            self.in_h2 = False
+        if tag in ("a", "h2"):
+            self.in_permalink = False
+
+    def handle_data(self, data: str) -> None:
+        if self.in_permalink:
+            assert data == "\N{PILCROW SIGN}", f"Unexpected permalink text: {data!r}"
+        elif self.in_h2:
+            self.titles[-1] += data
+
+
 def _rendered_adr_h2_titles(text: str, rel_md: str, rel_html: str) -> list[str]:
-    """Return the level-2 headings, in order, that Zensical renders from an ADR."""
-
-    def collect(nodes: list[dict[str, Any]]) -> list[str]:
-        titles: list[str] = []
-        for node in nodes:
-            if node.get("level") == 2:
-                titles.append(node["title"])
-            titles.extend(collect(node["children"]))
-        return titles
-
+    """Return the text of the level-2 headings, in order, that Zensical renders from an ADR."""
+    # Zensical removes the frontmatter before it calls `render`, which would show it as text. The
+    # `toc` that `render` also returns is no substitute, because `data-toc-label` overrides it.
+    _, body = _parse_frontmatter(text, rel_md)
     parse_config(str(REPO_ROOT / "zensical.toml"))
-    return collect(render(text, rel_md, rel_html)["toc"])
+    parser = _H2TextParser()
+    parser.feed(render(body, rel_md, rel_html)["content"])
+    parser.close()
+    assert not parser.in_h2, f"Unclosed <h2> in {rel_md}"
+    return [title.strip() for title in parser.titles]
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1398,15 +1432,49 @@ def test_bounded_ten_madr_adrs() -> None:
     _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
 
 
+ADR_FIXTURE = """\
+---
+status: accepted
+date: 2026-12-23
+layer: L0
+---
+
+# ADR-0001: Fixture
+
+## Context and Problem Statement
+
+The context.
+
+## Considered Options
+
+The options.
+
+## Decision Outcome
+
+The outcome.
+
+## Consequences
+
+The consequences.
+
+## Primary-Source Evidence
+
+The evidence.
+"""
+
+
 def test_rendered_madr_sections_reject_text_that_only_looks_like_a_heading() -> None:
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md"))
-    text = adr.read_text(encoding="utf-8")
+    text = ADR_FIXTURE
     expected = list(REQUIRED_MADR_SECTION_TITLES)
 
     def titles(source: str) -> list[str]:
-        return _rendered_adr_h2_titles(source, f"adrs/{adr.name}", f"adrs/{adr.stem}.html")
+        return _rendered_adr_h2_titles(source, "adrs/fixture.md", "adrs/fixture.html")
 
     assert titles(text) == expected
+    # Unless the frontmatter is removed first, the last line of this one renders as a heading.
+    spaced_frontmatter = text.replace("\nlayer: L0\n", "\n\nlayer: L0\n")
+    assert spaced_frontmatter != text
+    assert titles(spaced_frontmatter) == expected
     heading = "\n\n## Consequences\n"
     options, outcome = "\n## Considered Options\n", "\n## Decision Outcome\n"
     for needle in (heading, options, outcome):
@@ -1426,6 +1494,20 @@ def test_rendered_madr_sections_reject_text_that_only_looks_like_a_heading() -> 
     reordered_titles = titles(reordered.replace("\n## TEMP\n", outcome))
     assert reordered_titles != expected
     assert sorted(reordered_titles) == sorted(expected)
+    # The label changes only the table of contents, so readers still see "Different".
+    relabeled = text.replace(heading, '\n\n## Different {data-toc-label="Consequences"}\n')
+    assert titles(relabeled) == [
+        "Different" if title == "Consequences" else title for title in expected
+    ]
+    marked_up = text.replace(heading, "\n\n## **Conse**quences &amp; `more`<br>\n")
+    assert "Consequences & more" in titles(marked_up)
+    for broken, error in (
+        ("## Consequences {hidden}", "Unexpected <h2> attributes"),
+        ("<h2>Consequences</h2>", "Unexpected <h2> attributes"),
+        ('## Consequences <a class="headerlink">of Nothing</a>', "Unexpected permalink text"),
+    ):
+        with pytest.raises(AssertionError, match=error):
+            titles(text.replace(heading, f"\n\n{broken}\n"))
 
 
 def _catalog_fixture() -> str:
@@ -3192,6 +3274,10 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "claude-3-5-sonnet-20241022",
         "gpt-4-turbo",
         "claude-4-opus",
+        "claude-instant-1",
+        "claude-1.3",
+        "claude-2.0",
+        "claude-2.1",
         "gemini-1.5-pro",
         "gemini-2.0-flash",
     ):
@@ -3200,6 +3286,14 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
     active = CHAT_FRONTIER_MODELS | EXECUTOR_MODELS | EMBEDDING_MODELS
     for allowed in sorted(active | {"claude-haiku-5-5", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}):
         assert not LEGACY_PROSE_RE.search(allowed), f"Active name matched: {allowed}"
+    for command in (
+        "Claude Code 2.1.357",
+        "claude 2.1.357",
+        "command -v claude 2>/dev/null",
+        "command -v gemini 2>/dev/null",
+    ):
+        assert not LEGACY_PROSE_RE.search(command), f"CLI text matched: {command}"
+        assert not LEGACY_PROSE_RE.search(f"Run `{command}` here."), f"Matched in prose: {command}"
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
