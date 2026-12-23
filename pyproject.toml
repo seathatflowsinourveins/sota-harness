@@ -10,7 +10,7 @@ dependencies = []
 [dependency-groups]
 dev = [
     "hypothesis>=6.174.1",
-    "jsonschema>=4.23.0",
+    "packaging>=26.4",
     "pydantic>=2.14.4",
     "pytest>=9.2.0",
     "pytest-xdist>=3.9.0",
@@ -28,9 +28,11 @@ agents = [
     "pydantic-ai-slim[openai]>=2.81.0",
 ]
 evals = [
+    "alembic>=1.20.1",
     "inspect-ai>=0.3.297",
-    "mlflow>=3.18.1",
+    "mlflow-skinny>=3.18.1",
     "openai>=3.69.1,<4",
+    "sqlalchemy>=2.1.10",
 ]
 
 [tool.uv]
