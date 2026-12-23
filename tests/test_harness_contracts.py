@@ -540,17 +540,22 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "rules/zero_legacy_and_self_invention.yml",
     "tests/test_harness_contracts.py",
 }
+# A digit that ends the match must be on the model's line, because "Opus\n3. Next" is a list marker.
+# After a space it must not precede "<" or ">" either, because "sonnet 3>/dev/null" is a redirect.
 LEGACY_PROSE_RE = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:"
-    r"(?:claude[-_\s]*)?(?:opus|sonnet)[-_\s]*"
-    r"(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
-    r"|(?:claude[-_\s]*)?haiku[-_\s]*(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"(?:claude[-_\s]*)?(?:opus|sonnet)[-_\s]*5[._-][0-5]"
+    r"|(?:claude[-_\s]*)?(?:opus|sonnet|haiku)"
+    r"(?:[-_\s]*(?:3[._-][057]|4[._-][0-9]+)"
+    r"|[-_ \t\u00a0]*(?:(?<!\s)[34]|[34](?![<>])))"
     r"|claude[-_\s]*(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)[-_\s]+(?:opus|sonnet|haiku)"
     r"|claude[-_\s]*instant"
     r"|fable[-_\s]*5[._-]2"
     r"|gemini[-_\s]*(?:1[._-]5|2[._-][05]"
     r"|3(?:[._-][0-9]+|[-_\s]+(?:pro|flash|ultra|lite|preview|exp))|4[-_\s]*argon)"
-    r"|gpt[-_\s]*(?:3[._-]5|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
+    r"|gpt(?:[-_\s]*(?:3[._-]5|4(?:[._-][0-9]+|o)|5[._-][0-9]+|6[._-][0-2]"
+    r"|[45][-_\s]*(?:turbo|mini|nano|preview|32k|pro|codex))"
+    r"|[-_ \t\u00a0]*(?:(?<!\s)[45]|[45](?![<>])))"
     r"(?:[-_\s]*(?:turbo|mini|nano|preview|32k|pro|codex))?"
     r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
     r"|noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack"
@@ -3132,6 +3137,20 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "Claude\n3.5\tSonnet",
         "GPT-4\n32k",
         "claude-4\nopus",
+        "opus 4",
+        "opus4",
+        "claude-opus-3",
+        "claude3-opus",
+        "gpt4",
+        "gpt-4turbo",
+        "gemini1.5-pro",
+        "gemini-4argon",
+        "Use Claude Opus 3.",
+        "Use Claude Opus\n3.5",
+        "Use Claude\n3 Opus",
+        "Use GPT\n4 Turbo",
+        # A digit joined to the name belongs to the model, so the redirect here is a plain ">".
+        "claude --model claude-opus-4>out.txt",
     )
     allowed = (
         "claude-opus-5-6",
@@ -3151,6 +3170,20 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "command -v claude 2>/dev/null",
         "gemini 2>/dev/null",
         "gemini 3>/dev/null",
+        "2. Review with Claude Opus\n3. Record the verdict",
+        "2. Review with Claude Opus\r\n3. Record the verdict",
+        "Use Opus\n3. Next",
+        "Use Opus\n  3. Next",
+        "Use Sonnet\n4. Next",
+        "Use Haiku\n3. Next",
+        "See GPT\n4. Next",
+        "See GPT\n5. Next",
+        "claude --model sonnet 3>/dev/null",
+        "claude --model opus 4>/dev/null",
+        "claude --model opus 3>&1",
+        "claude --model haiku 3>/dev/null",
+        "claude --model sonnet 3<input.txt",
+        "codex --model gpt 4>/dev/null",
     )
     assert [text for text in retired if not LEGACY_PROSE_RE.search(text)] == []
     assert [text for text in allowed if LEGACY_PROSE_RE.search(text)] == []
