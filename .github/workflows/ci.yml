@@ -122,7 +122,7 @@ jobs:
             if [[ "$rel" == tests/* ]]; then continue; fi
             is_script=false
             lower="$(printf '%s' "$rel" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-            if [[ "$mode" == "100755" || "$lower" =~ \.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$ ]]; then
+            if [[ "$mode" == "100755" || "$lower" =~ \.(py|sh|bash|zsh|js|mjs|cjs|ts|mts|cts|rb|pl)$ ]]; then
               is_script=true
             else
               # awk reads the whole blob, so git never gets SIGPIPE. Exit 0 means a shebang and 1 means none.

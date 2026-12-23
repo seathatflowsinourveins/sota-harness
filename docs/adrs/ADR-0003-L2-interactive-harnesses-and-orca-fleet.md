@@ -59,13 +59,13 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+First checked 2026-12-22 UTC. A row that was added or checked again later gives its own date. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [stablyai/orca](https://github.com/stablyai/orca/releases/tag/v1.4.319) | MIT | `1.4.319` | Observed Mac version (released 2026-12-22T11:31:19Z). |
 | [Orca remote servers](https://github.com/stablyai/orca/blob/v1.4.319/docs/site/content/docs/remote-servers.mdx) | MIT | `1.4.319` | Documents Tailscale pairing, `--bind <literal-ip>`, and `--refuse-public`. The source shows that a [pinned bind is never widened](https://github.com/stablyai/orca/blob/v1.4.319/src/main/runtime/rpc/server/runtime-rpc-network-exposure.ts) and what an unpinned start uses, both [by default](https://github.com/stablyai/orca/blob/v1.4.319/src/main/startup/serve-launch/serve-pinned-bind-host.ts) and [after a device has connected](https://github.com/stablyai/orca/blob/v1.4.319/src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts). On 2026-12-22 the Mac runtime was running with these flags, and its only listener on `6768` was the Tailscale address. |
-| [anthropics/claude-code](https://github.com/anthropics/claude-code/releases/tag/v2.1.357) | Not OSI: [Anthropic Commercial Terms](https://www.anthropic.com/legal/commercial-terms), per its `LICENSE.md` | `2.1.357` | Released 2026-12-23T03:05:04Z. First-party vendor CLI. |
+| [anthropics/claude-code](https://github.com/anthropics/claude-code/releases/tag/v2.1.357) | Not OSI: [Anthropic Commercial Terms](https://www.anthropic.com/legal/commercial-terms), per its `LICENSE.md` | `2.1.357` | Checked 2026-12-23. Released 2026-12-23T03:05:04Z. First-party vendor CLI. |
 | [openai/codex](https://github.com/openai/codex/releases/tag/rust-v0.179.0) | Apache-2.0 | `0.179.0` | Released 2026-12-17T22:51:58Z. |
 | [google-antigravity/antigravity-cli](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.1) | None declared on GitHub | `1.6.1` | Observed Mac version (released 2026-12-18). Upstream latest as of 2026-12-22: [`1.6.2`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.2) (`2026-12-22T07:01:46Z`). |
 | [Claude Code advisor deprecation](https://code.claude.com/docs/en/advisor) | Vendor docs | — | Deprecated; turns off `2027-01-05 UTC` for Claude subscriptions and Console accounts (`2027-01-20 UTC` Enterprise AWS Marketplace / cloud). `advisorModel` removed from both templates. |

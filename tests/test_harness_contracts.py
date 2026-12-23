@@ -81,6 +81,8 @@ BANNED_SCRIPT_EXTENSIONS = {
     ".mjs",
     ".cjs",
     ".ts",
+    ".mts",
+    ".cts",
     ".rb",
     ".pl",
 }
@@ -765,6 +767,26 @@ def _construct_canonical_int(loader: _GatewaySafeLoader, node: yaml.nodes.Node) 
 _GatewaySafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_canonical_int)
 
 
+class _AdrFrontmatterSafeLoader(_StrictSafeLoader):
+    """_StrictSafeLoader that also rejects timestamps not written as one plain YYYY-MM-DD date."""
+
+
+def _construct_canonical_date(
+    loader: _AdrFrontmatterSafeLoader, node: yaml.nodes.Node
+) -> datetime.date:
+    if (
+        isinstance(node, yaml.nodes.ScalarNode)
+        and node.style is None
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", node.value)
+    ):
+        return datetime.date.fromisoformat(node.value)
+    raise ValueError(f"Expected one YYYY-MM-DD date, got {node.value!r}")
+
+
+# Registered here only, so _StrictSafeLoader keeps the default timestamps for every other YAML file.
+_AdrFrontmatterSafeLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_canonical_date)
+
+
 def _loads_json_strict(text: str, label: str) -> object:
     def _no_dup_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
         obj: dict[str, object] = {}
@@ -777,14 +799,18 @@ def _loads_json_strict(text: str, label: str) -> object:
     return json.loads(text, object_pairs_hook=_no_dup_pairs)
 
 
-def _loads_yaml_strict(text: str, label: str) -> object:
+def _loads_yaml_strict(
+    text: str, label: str, loader: type[yaml.SafeLoader] = _StrictSafeLoader
+) -> object:
     try:
-        return yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506
+        return yaml.load(text, Loader=loader)  # noqa: S506
     except ValueError as exc:
         raise ValueError(f"{exc} in {label}") from exc
 
 
-def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str]:
+def _parse_frontmatter(
+    text: str, label: str, loader: type[yaml.SafeLoader] = _StrictSafeLoader
+) -> tuple[dict[str, object], str]:
     """Return the metadata and the body of a Markdown file."""
     assert text.startswith("---\n"), f"Missing YAML frontmatter in {label}"
     match = FRONTMATTER_RE.match(text)
@@ -794,14 +820,14 @@ def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str]:
     assert re.search(r"^---", raw_yaml, re.MULTILINE) is None, (
         f"Empty or misclosed YAML frontmatter in {label}"
     )
-    meta = _loads_yaml_strict(raw_yaml, label)
+    meta = _loads_yaml_strict(raw_yaml, label, loader=loader)
     assert isinstance(meta, dict), f"Frontmatter must be a mapping in {label}"
     return meta, body
 
 
 def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
     """Return the layer, status, and ISO date of an ADR with valid frontmatter."""
-    metadata, _ = _parse_frontmatter(text, label)
+    metadata, _ = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
     assert set(metadata) == {"status", "date", "layer"}, (
         f"Unexpected frontmatter keys in {label}: {sorted(map(str, metadata))}"
     )
@@ -810,8 +836,8 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
     assert isinstance(layer, str) and layer.strip() == layer and bool(layer), (
         f"Invalid layer in {label}: {layer!r}"
     )
-    # Without a tag, PyYAML makes a `date` only of an unquoted YYYY-MM-DD. YAML joins an indented
-    # next line to it, and `isinstance` would let the resulting `datetime` through.
+    # The loader refuses every timestamp except a plain YYYY-MM-DD. Any other spelling, such as a
+    # quoted date without a tag, arrives here as another type. `isinstance` would accept `datetime`.
     assert type(date) is datetime.date, (
         f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {date!r}"
     )
@@ -1057,7 +1083,13 @@ def test_script_detector_flags_every_banned_kind(
     for key in [k for k in os.environ if k.startswith("GIT_")]:
         monkeypatch.delenv(key, raising=False)
     (repo / "tests").mkdir()
-    scripts = {"blob-shebang": "#!/bin/sh\n", "executable": "x\n", "UPPER.PY": "x\n"}
+    scripts = {
+        "blob-shebang": "#!/bin/sh\n",
+        "executable": "x\n",
+        "UPPER.PY": "x\n",
+        "mod.mts": "x\n",
+        "mod.cts": "x\n",
+    }
     clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
     for rel, text in (scripts | clean).items():
         (repo / rel).write_text(text, encoding="utf-8")
@@ -1121,7 +1153,7 @@ def test_script_detector_refuses_a_redirected_git(
 
 
 def test_governance_docs_enforce_evidence_and_script_ban() -> None:
-    extensions = ".py, .sh, .bash, .zsh, .js, .mjs, .cjs, .ts, .rb, .pl"
+    extensions = ".py, .sh, .bash, .zsh, .js, .mjs, .cjs, .ts, .mts, .cts, .rb, .pl"
     assert set(extensions.split(", ")) == BANNED_SCRIPT_EXTENSIONS
     script_ban = (extensions, "#!", "100755", "wrappers", "outside tests/")
     evidence = ("primary source", "createdAt/published_at", "SPDX license", "falsification table")
@@ -1428,6 +1460,8 @@ VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---
         ("date: 2026-12-23", "date: 20261223", "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-1-5", "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-12-23\n  00:00:00", "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: !!timestamp 2026-1-5", "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", 'date: !!timestamp "2026-12-23"', "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-02-30", "day .* in ADR-test.md"),
         ("date: 2026-12-23", "date: 2026-12-23\ndate: 2026-12-23", "Duplicate YAML mapping key"),
         ("status: accepted\ndate: 2026-12-23\nlayer: L0\n", "", "Empty or misclosed"),
@@ -3901,7 +3935,7 @@ def test_prek_config_declares_all_non_test_script_hooks() -> None:
             "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
         ),
         "language": "fail",
-        "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$",
+        "files": r"(?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|mts|cts|rb|pl)$",
         "types": [],
         "exclude": "^tests/",
     }
@@ -3937,6 +3971,8 @@ def test_prek_enforces_all_non_test_script_hooks_live(tmp_path: Path) -> None:
     (repo / "tests").mkdir(parents=True)
     shutil.copy2(REPO_ROOT / ".pre-commit-config.yaml", repo / ".pre-commit-config.yaml")
     (repo / "UPPER.PY").write_text("x\n", encoding="utf-8")
+    (repo / "mod.mts").write_text("x\n", encoding="utf-8")
+    (repo / "mod.cts").write_text("x\n", encoding="utf-8")
     (repo / "exec-bin").write_text("x\n", encoding="utf-8")
     (repo / "exec-bin").chmod(0o755)
     (repo / "shebang-noexec").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
@@ -3960,6 +3996,7 @@ def test_prek_enforces_all_non_test_script_hooks_live(tmp_path: Path) -> None:
     )
     out = res.stdout + res.stderr
     assert res.returncode == 1 and "UPPER.PY" in out and "sym.py" in out, out
+    assert "mod.mts" in out and "mod.cts" in out, out
     assert "clean.txt" not in out and "tests/allowed" not in out and "tests/t.sh" not in out
     for hook_id, expected_file in (
         ("ban-non-test-executables", "exec-bin"),
