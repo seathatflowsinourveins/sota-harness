@@ -22,6 +22,12 @@ repos:
         entry: ast-grep scan --config sgconfig.yml
         language: system
         pass_filenames: false
+      # prek passes the tracked files by name. So this also reads hidden folders and files that an ignore pattern hides.
+      - id: ast-grep-tracked
+        name: ast-grep structural guard on tracked files
+        entry: ast-grep scan --config sgconfig.yml
+        language: system
+        types_or: [yaml, python, pyi]
       - id: ast-grep-test
         name: ast-grep rule tests
         entry: ast-grep test --config sgconfig.yml --skip-snapshot-tests

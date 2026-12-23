@@ -20,12 +20,25 @@ rule:
 id: ban-wildcard-bind
 language: yaml
 severity: error
-message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
+message: "Wildcard bind (0.0.0.0 or ::) rejected; bind strictly to 127.0.0.1."
+utils:
+  wildcard-address:
+    any:
+      # 0.0.0.0, also inside a longer text such as 0.0.0.0.nip.io, but not in an address such as 10.0.0.0.
+      - regex: '(^|[^0-9]|%[0-9A-Fa-f]{2})0+\.0+\.0+\.0'
+      # Only these forms of the IPv6 wildcard: [::] anywhere, a whole value ::, and a value that starts with :::PORT.
+      - regex: '\[::0?\]'
+      - regex: '^["'']?(::0?["'']?$|:::[0-9$])'
+      # The last two also after an equals sign, or after an option and a space.
+      - regex: '(=|(^|["''=\s])--?[A-Za-z][0-9A-Za-z._-]* )[\\"'']*(::0?(["''\s;&)\\]|$)|:::[0-9$])'
 rule:
+  matches: wildcard-address
   any:
-    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
-    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
-    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    - kind: plain_scalar
+    - kind: double_quote_scalar
+    - kind: single_quote_scalar
+    - kind: block_scalar
 ignores:
   - .github/**
   - rules/**
+  - tests/ast-grep/**

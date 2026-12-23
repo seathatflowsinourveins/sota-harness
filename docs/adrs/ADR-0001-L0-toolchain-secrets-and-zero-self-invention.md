@@ -37,7 +37,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Consequences
 
-- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`). A host that already has an older build of the same Python version needs the one-time rebuild in `README.md`, because `mise` and `uv` compare only the version.
+- Fresh macOS Apple Silicon and Linux hosts reproduce the exact toolchain in two commands (`mise install && uv sync --locked --all-groups`). A host that already has an older build of the same Python version needs the one-time rebuild in `README.md`, because `mise` and `uv` compare only the version. On x86_64 Linux, the locked `lychee` build needs glibc 2.39 or newer, for example Ubuntu 24.04 or Debian 13.
 - GitHub Pro on personal account `seathatflowsinourveins` (public repos) provides unlimited free CI minutes and full rulesets at `$0.00/mo`.
 
 ## Primary-Source Evidence

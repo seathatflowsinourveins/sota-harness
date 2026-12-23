@@ -49,7 +49,7 @@ jobs:
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: "2026.12.9"
-          install_args: "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
+          install_args: "python just lychee ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -80,6 +80,7 @@ jobs:
         run: |
           ast-grep --version
           ast-grep scan --config sgconfig.yml
+          prek run --config .pre-commit-config.yaml --all-files ast-grep-tracked
           ast-grep test --config sgconfig.yml --skip-snapshot-tests
           actionlint -version
           actionlint
@@ -90,6 +91,11 @@ jobs:
       - name: Strict Zensical docs build
         run: |
           uv run --no-sync zensical build --clean --strict
+          # Outside the checkout and under the published path, as in the justfile.
+          LYCHEE="$(mise which lychee)"
+          mkdir "$RUNNER_TEMP/docs"
+          mv site "$RUNNER_TEMP/docs/sota-harness"
+          (cd "$RUNNER_TEMP/docs" && LYCHEE_USE_HTML5EVER=0 "$LYCHEE" --root-dir "$PWD" --no-ignore --offline --include-fragments --index-files index.html --no-progress --exclude-path 'sota-harness/404\.html$' sota-harness)
 
       - name: Run parallel contract test suite (pytest-xdist)
         run: uv run --no-sync pytest -n auto --dist worksteal -q
@@ -506,11 +512,11 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       # mise runs first, so uv uses the Python build pinned in mise.lock and not one from the runner image.
-      - name: Set up locked Python and pinned OPA, just, yq, fnox, prek, and gitleaks via mise (macos-arm64)
+      - name: Set up locked Python and pinned OPA, just, lychee, yq, fnox, prek, and gitleaks via mise (macos-arm64)
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: "2026.12.9"
-          install_args: "python opa just yq fnox prek gitleaks"
+          install_args: "python opa just lychee yq fnox prek gitleaks"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -530,4 +536,9 @@ jobs:
           uv run --no-sync ruff check tests
           uv run --no-sync ty check tests
           uv run --no-sync zensical build --clean --strict
+          # Outside the checkout and under the published path, as in the justfile.
+          LYCHEE="$(mise which lychee)"
+          mkdir "$RUNNER_TEMP/docs"
+          mv site "$RUNNER_TEMP/docs/sota-harness"
+          (cd "$RUNNER_TEMP/docs" && LYCHEE_USE_HTML5EVER=0 "$LYCHEE" --root-dir "$PWD" --no-ignore --offline --include-fragments --index-files index.html --no-progress --exclude-path 'sota-harness/404\.html$' sota-harness)
           uv run --no-sync pytest -n auto --dist worksteal -q

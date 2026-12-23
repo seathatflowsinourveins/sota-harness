@@ -1,4 +1,4 @@
-# Keep all rule tests in this file: if an ignore pattern hides it, ast-grep finds no tests and fails.
+# One file for both rules: if an ignore pattern hides it, ast-grep finds no tests and fails.
 id: ban-legacy-imports
 valid:
   - import pytest
@@ -43,3 +43,85 @@ invalid:
   - import streamlit
   - import dash
   - import ccxt
+---
+id: ban-wildcard-bind
+valid:
+  - 'bind: "127.0.0.1"'
+  - 'bind: "::1"'
+  - 'bind: ::1'
+  - 'bind: "[::1]:20128"'
+  - 'bind: "[::0:1]:20128"'
+  - 'bind: "0:0:0:0:0:0:0:1"'
+  - 'bind: "::ffff:127.0.0.1"'
+  - 'cmd: "serve --host ::1 --port 1"'
+  - 'cmd: "serve --listen=::1"'
+  - 'cmd: "geth --http.addr ::1"'
+  - 'env: "ARGS=--host ::1"'
+  - 'url: "http://[::1]:20128"'
+  - 'version: "10.0.0.0"'
+  - 'range: "10.0.0.0/8"'
+  - 'range: "100.0.0.0/8"'
+  - 'range: "2001:db8::/32"'
+  - 'range: "${IPV6_SUBNET:-fd00::/64}"'
+  - 'range: "${IPV6_PREFIX}::/64"'
+  - 'range: "fd00::-fdff::"'
+  - 'route: "::/0"'
+  - 'cmd: "ip -6 route add ::/0 via fe80::1"'
+  - 'bind: "fe80::"'
+  - 'bind: "[::0:2]:80"'
+  - 'arn: "arn:aws:s3:::bucket"'
+  - 'arn: "arn:aws:apigateway:${AWS::Region}::/restapis/x"'
+  - 'time: "10::20"'
+  - 'note: "std::string"'
+  - 'note: "Programming Language :: Python :: 3"'
+  - 'code: "s[::-1]"'
+  - 'cmd: "echo ::error::x"'
+  - 'mac: "00:00:00:00:00:00"'
+  - |
+    note: |
+      std::string
+invalid:
+  - 'bind: 0.0.0.0'
+  - 'bind: 00.0.0.0'
+  - "bind: '0.0.0.0'"
+  - 'bind: "0.0.0.0:20128"'
+  - 'bind: "0.0.0.0.8080"'
+  - 'bind: "0.0.0.0.nip.io"'
+  - 'url: "http://app.0.0.0.0.nip.io"'
+  - 'url: "http://127.0.0.1/run?args=--host%200.0.0.0"'
+  - 'bind: "::"'
+  - "bind: '::'"
+  - 'bind: ::0'
+  - 'bind: "[::]:20128"'
+  - 'bind: "[::0]:20128"'
+  - "bind: '[::]:20128'"
+  - 'arg: --listen=[::]:20128'
+  - 'url: "http://[::]:20128"'
+  - 'bind: :::20128'
+  - 'bind: ":::20128"'
+  - 'port: ":::0"'
+  - 'port: ":::8080:80"'
+  - 'port: ":::$PORT:80"'
+  - 'port: :::53:53/udp'
+  - 'env: "HOST=::"'
+  - 'env: LISTEN_ADDR=:::8080'
+  - 'cmd: "serve --host :: --port 1"'
+  - 'cmd: "serve -b ::0"'
+  - 'cmd: "geth --http.addr ::"'
+  - 'cmd: "serve --listen_addr :::9090"'
+  - 'env: "ARGS=--host :: --port 1"'
+  - 'cmd: "sh -c \"serve --host ::\""'
+  - "cmd: \"serve --host='::'\""
+  - 'cmd: "serve --listen :::$PORT"'
+  - 'cmd: serve --listen=:::20128'
+  - 'cmd: "serve --bind ::; echo done"'
+  - 'cmd: "(serve --bind ::)"'
+  - |
+    cmd: |
+      serve --host 0.0.0.0
+  - |
+    cmd: >
+      serve --host ::
+  - |
+    cmd: |
+      serve --listen [::]:20128

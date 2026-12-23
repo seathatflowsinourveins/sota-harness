@@ -10,6 +10,7 @@ lint:
     uv run --no-sync ruff check tests
     uv run --no-sync ty check tests
     ast-grep scan --config sgconfig.yml
+    prek run --config .pre-commit-config.yaml --all-files ast-grep-tracked
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 
@@ -23,9 +24,12 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
+# lychee runs outside the checkout, on the site under its published path. So a link can't resolve to a file that isn't
+# published, such as ../README.md, and no lychee setting in the checkout can hide a link. It takes its input as a
+# pattern, so the input is a fixed name and not the temporary path. With LYCHEE_USE_HTML5EVER=1 it would read no page.
 docs:
     uv run --no-sync zensical build --clean --strict
-    rm -rf site
+    l="$(mise which lychee)"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/sota-harness"; cd "$t"; LYCHEE_USE_HTML5EVER=0 "$l" --root-dir "$t" --no-ignore --offline --include-fragments --index-files index.html --no-progress --exclude-path 'sota-harness/404\.html$' sota-harness
 
 test:
     uv run --no-sync pytest -n auto --dist worksteal -q
