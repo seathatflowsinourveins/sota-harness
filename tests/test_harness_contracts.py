@@ -14,7 +14,6 @@ import subprocess
 import sys
 import textwrap
 import tomllib
-from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -187,6 +186,20 @@ EXPECTED_EFFORT_TASKS = {
     "medium": "straightforward edits and PRs",
     "high": "complex engineering and standard blind reviews",
     "xhigh": "deep architecture, security, concurrency, and high-stakes blind reviews",
+}
+GRAFANA_EXEMPTION = {
+    "version": "13.4.1",
+    "published_utc": "2026-12-22T14:37:00Z",
+    "cooldown_complete_utc": "2026-12-29T14:37:00Z",
+    "cves_fixed": [
+        "CVE-2026-110329",
+        "CVE-2026-111006",
+        "CVE-2026-119063",
+        "CVE-2026-130388",
+        "CVE-2026-130389",
+        "CVE-2026-130404",
+        "CVE-2026-142621",
+    ],
 }
 EXPECTED_COMPOSE: dict[str, Any] = {
     "name": "sota-observability",
@@ -1721,12 +1734,8 @@ def test_observability_stack_is_exactly_the_reviewed_one() -> None:
     pins = l9["pins"]
     # Once the cooldown is over, remove the exemption and this check together.
     exemption = l9["grafana_security_patch_exemption"]
-    assert exemption["version"] == pins["grafana"], (
-        "The Grafana exemption names another version; update its dates and CVEs by hand too"
-    )
-    published = datetime.fromisoformat(exemption["published_utc"])
-    assert datetime.fromisoformat(exemption["cooldown_complete_utc"]) - published == timedelta(7)
-    assert exemption["cves_fixed"]
+    assert exemption == GRAFANA_EXEMPTION, "The Grafana exemption differs from the reviewed one"
+    assert exemption["version"] == pins["grafana"], "The Grafana exemption names another version"
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0009-*.md")).read_text(encoding="utf-8")
     for repo, version in (
         ("mlflow/mlflow", pins["mlflow"]),
@@ -1734,7 +1743,9 @@ def test_observability_stack_is_exactly_the_reviewed_one() -> None:
         ("grafana/grafana", pins["grafana"]),
     ):
         rows = re.findall(rf"/{repo}/releases/tag/v([^)]+)\) \| [^|]+ \| `([^`]+)` \|", adr)
-        assert rows == [(version, version)], f"The ADR-0009 release row of {repo} differs"
+        assert rows == [(version, version)], f"ADR-0009 has another release row for {repo}"
+    released = f"Released {exemption['published_utc'][:10]}. The release notes list the 7 CVEs."
+    assert adr.count(released) == 1 and len(exemption["cves_fixed"]) == 7
     images = {
         "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
         "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",

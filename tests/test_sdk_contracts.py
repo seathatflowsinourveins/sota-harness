@@ -5,11 +5,14 @@ types, `InMemorySpanExporter`) in an isolated `python -I -B` child process with 
 environment. This isolates interpreter state and settings; it is not an OS-level network sandbox.
 """
 
+import json
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 from urllib.parse import quote
+
+import yaml
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -18,6 +21,17 @@ def _run_isolated(code: str, *args: str) -> None:
     command = [sys.executable, "-I", "-B", "-c", textwrap.dedent(code), *args]
     res = subprocess.run(command, env={}, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"exit {res.returncode}\n{res.stdout}\n{res.stderr}"
+
+
+def _reviewed_config(rel: str, expected: object) -> str:
+    """Return the path of a config, after comparing the whole file with the reviewed values.
+
+    The SDKs and their schemas accept some wrong values, so this runs before an SDK reads the file.
+    It compares JSON text, because Python takes 0.0 and False for 0.
+    """
+    actual = yaml.safe_load((CONFIGS / rel).read_text(encoding="utf-8"))
+    assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), rel
+    return str(CONFIGS / rel)
 
 
 def test_l3_pydantic_ai_typed_output_round_trip() -> None:
@@ -42,32 +56,36 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
 
 
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
+    provider = {
+        "name": "banked-gateway",
+        "base_url": "http://127.0.0.1:20128/v1",
+        "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
+    }
+    expected = {
+        "name": "claim-checker",
+        "model": {
+            "name": "openai-chat:gemini/gemini-4-hydrogen",
+            "provider": {"OpenAICompatible": provider},
+        },
+        "instructions": (
+            "You get a claim and the text of its cited source. Say whether the text supports the "
+            "claim. Quote the sentence that decides it, or leave the quote empty if there is none. "
+            "Use only the given text."
+        ),
+        "output_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["supported", "quote"],
+            "properties": {"supported": {"type": "boolean"}, "quote": {"type": "string"}},
+        },
+        "model_settings": {"timeout": 300, "max_retries": 0},
+        "retries": 1,
+    }
     code = """
-        import json, os, pathlib, sys
-        import yaml
+        import os, sys
         from pydantic_ai import Agent
         from pydantic_ai.exceptions import UserError
         from pydantic_ai.models.test import TestModel
-
-        # Agent.from_file ignores an unknown key, so a misspelled limit would have no effect.
-        # The comparison uses JSON text, because Python takes 0 for False and 1 for True.
-        spec = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-        assert spec.pop("instructions").strip()
-        del spec["model"]
-        assert json.dumps(spec, sort_keys=True) == json.dumps(
-            {
-                "name": "claim-checker",
-                "output_schema": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["supported", "quote"],
-                    "properties": {"supported": {"type": "boolean"}, "quote": {"type": "string"}},
-                },
-                "model_settings": {"timeout": 300, "max_retries": 0},
-                "retries": 1,
-            },
-            sort_keys=True,
-        )
 
         os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
         try:
@@ -83,26 +101,27 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
         with agent.override(model=TestModel()):
             assert set(agent.run_sync("Check.").output) == {"supported", "quote"}
     """
-    _run_isolated(code, str(CONFIGS / "agents" / "claim-checker.yaml"))
+    _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", expected))
 
 
 def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
+    expected = {
+        "name": "sota-harness",
+        "language": "python",
+        "system_database_url": "sqlite:///dbos.sqlite",
+    }
     code = """
-        import json, os, pathlib, sys
-        import dbos, jsonschema, yaml
+        import os, pathlib, shutil, sys
         from click.testing import CliRunner
         from dbos.cli.cli import app
 
-        text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-        schema = pathlib.Path(dbos.__file__).with_name("dbos-config.schema.json")
-        jsonschema.validate(yaml.safe_load(text), json.loads(schema.read_text(encoding="utf-8")))
         os.chdir(sys.argv[2])
-        pathlib.Path("dbos-config.yaml").write_text(text, encoding="utf-8")
+        shutil.copyfile(sys.argv[1], "dbos-config.yaml")
         result = CliRunner().invoke(app, ["migrate"])
         assert result.exit_code == 0, result.output
         assert pathlib.Path("dbos.sqlite").is_file()
     """
-    _run_isolated(code, str(CONFIGS / "workflows" / "dbos-config.yaml"), str(tmp_path))
+    _run_isolated(code, _reviewed_config("workflows/dbos-config.yaml", expected), str(tmp_path))
 
 
 def test_l4_dbos_sqlite_workflow_is_durable(tmp_path: Path) -> None:
@@ -199,6 +218,14 @@ def test_l5_mcp_types_json_round_trip() -> None:
 
 
 def test_l8_inspect_run_config_limits_retries() -> None:
+    expected = {
+        "model": {
+            "model": "openai-api/omniroute-master/gemini/gemini-4-hydrogen",
+            "base_url": "http://127.0.0.1:20128/v1",
+            "args": {"max_retries": 0},
+        },
+        "generate_config": {"max_retries": 1, "attempt_timeout": 300, "timeout": 300},
+    }
     code = """
         import sys
         from inspect_ai._cli.eval import parse_run_config
@@ -213,7 +240,7 @@ def test_l8_inspect_run_config_limits_retries() -> None:
             "attempt_timeout": 300,
         }
     """
-    _run_isolated(code, str(CONFIGS / "evals" / "inspect-banked.yaml"))
+    _run_isolated(code, _reviewed_config("evals/inspect-banked.yaml", expected))
 
 
 def test_l9_opentelemetry_scoped_in_memory_export() -> None:

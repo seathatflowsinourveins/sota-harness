@@ -19,7 +19,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 ## Decision Outcome
 
 - **Adopted (`agents` group):**
-  - `pydantic/pydantic-ai` (`pydantic-ai-slim>=2.81.0`, `MIT`) for typed structured multi-model agent calls.
+  - `pydantic/pydantic-ai` (`pydantic-ai-slim[openai]>=2.81.0`, `MIT`) for typed structured multi-model agent calls.
   - `dbos-inc/dbos-transact-py` (`dbos>=3.8.0`, `MIT`) for lightweight durable step execution.
 - **Declarative configs:**
   - `configs/agents/claim-checker.yaml` is a Pydantic AI [agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/): model, instructions, and output schema without code. `Agent.from_file` loads it. Its base URL is the banked gateway (ADR-0005), and the format accepts a key only as the name of an environment variable. The HTTP client still follows `HTTP_PROXY`, `ALL_PROXY`, and the macOS system proxy, so start it with both `NO_PROXY=127.0.0.1` and `no_proxy=127.0.0.1`, or the key goes to the proxy. The lowercase name overrides the uppercase one. The output schema only instructs the model: Pydantic AI does not check the answer against it by default.
