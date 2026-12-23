@@ -17,7 +17,7 @@ Every pull request merging into `main` must pass:
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
    - Zero legacy model slugs, retired bot names, or non-OSI dependencies introduced, apart from the two bounded personal-workspace `license_exceptions` recorded in `UPSTREAM_MANIFEST.toml` (`just` `CC0-1.0`, `xerj` prebuilt binary).
    - Zero secret, token, email, or host-specific home-path literals.
-   - Zero wildcard (`0.0.0.0`) binds or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
+   - Zero wildcard (`0.0.0.0`) binds (for a container, see **Binds** below) or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
    - Exact `10` bounded MADR 4.0 ADRs (`ADR-0001`..`ADR-0010`) with strict `zensical build --clean --strict`.
    - Merge mode: `--squash --delete-branch` (never `--admin`, never `--no-verify`).
 
@@ -25,7 +25,7 @@ Every pull request merging into `main` must pass:
 
 - **Lockstep:** a pin, port, model slug, or effort level that changed in some but not all of the configs, `UPSTREAM_MANIFEST.toml`, the ADRs, `tests/test_harness_contracts.py`, and `.github/workflows/ci.yml`.
 - **Credentials:** a key that is not a `$ENV_VAR` reference, or consumer OAuth on the `:20128` gateway.
-- **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port; the sole loopback exception, recorded in [ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md), is the Mac Orca desktop runtime pinned via `--bind` to the host's private Tailscale `utun` interface (CGNAT `100.64.0.0/10`, port `6768`) solely for paired Mac↔WSL remote orchestration, never `0.0.0.0` or a LAN address.
+- **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port; the sole loopback exception, recorded in [ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md), is the Mac Orca desktop runtime pinned via `--bind` to the host's private Tailscale `utun` interface (CGNAT `100.64.0.0/10`, port `6768`) solely for paired Mac↔WSL remote orchestration, never `0.0.0.0` or a LAN address. A container may also listen on an address inside its own bridge network, but only if an ADR records that listener, every published port names `127.0.0.1` or `::1` as its host address, and no other machine can reach the container directly. Host, `macvlan`, `ipvlan`, and routed networks are therefore never allowed. The forbidden ports stay forbidden inside a container too.
 - **Gates:** a check that was weakened, skipped, or can no longer fail. Tests cover only parts of the gate definitions (`ci.yml`, `justfile`, scanner rules, ignore files, tool settings) and no ignore comments, so compare the old and the new version of each one.
 - **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
 - **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), an SPDX license, proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
