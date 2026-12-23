@@ -541,7 +541,8 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "tests/test_harness_contracts.py",
 }
 # ` 2>` after a command name is a shell redirect, and a bare Claude version that runs on, as in
-# `claude 2.1.0`, belongs to the CLI. A model family after the version always names a model.
+# `claude 2.1.0`, belongs to the CLI. So does a wildcard patch of CLI 2, as in `claude 2.1.x`, but
+# `claude 2.x` can name models, and `**` closes bold text. A family after the version names a model.
 LEGACY_PROSE_RE = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:"
     r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
@@ -549,7 +550,8 @@ LEGACY_PROSE_RE = re.compile(
     r"|claude[-_ ]?instant"
     r"|claude(?! [0-9]>)[-_ ]?"
     r"(?:1(?:[._-][0-9])?|2(?:[._-][01])?|3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
-    r"(?:[-_ ]?(?:opus|sonnet|haiku|instant)|(?!\.[0-9]))"
+    r"(?:[-_ ]?(?:opus|sonnet|haiku|instant)"
+    r"|(?!\.(?:[0-9]|(?<=2\.[01]\.)(?:x(?![a-z0-9])|\*(?!\*)))))"
     r"|fable[-_ ]?5[._-]2"
     r"|gemini(?! [0-9]>)[-_ ]?(?:1(?:[._-][05])?|2(?:[._-][05])?|3(?:[._-][0-9]+)?|4[-_ ]?argon)"
     r"|gpt[-_ ]?(?:3(?:[._-]5)?|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
@@ -589,14 +591,18 @@ REFERENCE_DEFINITION_RE = re.compile(
     rf"(?:(?:{WRAPPED_LINE}|[ \t]+){LINK_TITLE})?[ \t]*$",
     re.MULTILINE,
 )
-# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. It
-# must then end at a path, query, fragment, whitespace, EOF, or closing delimiter with no userinfo.
-EVIDENCE_CITATION_RE = re.compile(
-    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::[0-9]{1,5})?"
-    r"(?=[/?#]|[.,;:!]*(?:\s|\Z|[)\]>\"'`|*](?![^\s/?#]*@)))",
-    re.ASCII,
+# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. That
+# leaves no room for userinfo, an IP address, a trailing dot, or a port with a leading zero.
+EVIDENCE_AUTHORITY_RE = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::(?P<port>[1-9][0-9]{0,4}))?"
 )
+# Zensical puts these around visible text, without attributes except for a table cell's alignment.
+VISIBLE_TEXT_TAGS = {"p", "blockquote", "ul", "ol", "li", "strong", "em", "code"}
+VISIBLE_TEXT_TAGS |= {"table", "thead", "tbody", "tr", "th", "td"}
+CELL_ALIGNMENT_RE = re.compile(r"text-align: (?:left|center|right);")
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
+VOID_TAGS |= {"track", "wbr"}
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
@@ -730,24 +736,90 @@ def _extract_evidence_section(text: str) -> str:
     return REFERENCE_DEFINITION_RE.sub(" ", section)
 
 
+def _render_page(markdown: str, rel_md: str, rel_html: str) -> str:
+    """Return the HTML that Zensical renders from Markdown without frontmatter."""
+    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
+    # Each pytest-xdist worker is a separate process, and nothing else here uses that global.
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    return render(markdown, rel_md, rel_html)["content"]
+
+
+class _OpenTagParser(HTMLParser):
+    """Track the open elements, and never close one that a browser would keep open."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.open_tags: list[tuple[str, list[tuple[str, str | None]]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in VOID_TAGS:
+            self.open_tags.append((tag, attrs))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The default would also call `handle_endtag`, but a browser ignores the slash in `<a/>`.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.open_tags and self.open_tags[-1][0] == tag:
+            self.open_tags.pop()
+
+
+class _VisibleLinkParser(_OpenTagParser):
+    """Collect the complete `href` of each link that shows text to readers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: list[str] = []
+
+    @staticmethod
+    def _is_visible(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+        """Accept only what Markdown renders, because `hidden`, a style or `<details>` can hide."""
+        if tag == "a":
+            return [name for name, _ in attrs] in (["href"], ["href", "title"])
+        if tag in ("th", "td") and [name for name, _ in attrs] == ["style"]:
+            return CELL_ALIGNMENT_RE.fullmatch(attrs[0][1] or "") is not None
+        return tag in VISIBLE_TEXT_TAGS and not attrs
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Browsers repair nested links in ways that change which text belongs to which link.
+        assert tag != "a" or all(name != "a" for name, _ in self.open_tags), f"Nested <a>: {attrs}"
+        super().handle_starttag(tag, attrs)
+
+    def handle_data(self, data: str) -> None:
+        links = [dict(attrs).get("href") for tag, attrs in self.open_tags if tag == "a"]
+        if (
+            links
+            and any(character.isalnum() for character in data)
+            and all(self._is_visible(tag, attrs) for tag, attrs in self.open_tags)
+        ):
+            self.hrefs.append(links[0] or "")
+
+
+def _is_valid_citation_url(url: str) -> bool:
+    """Return whether the complete URL is https with a DNS name and no invalid port."""
+    # `urlsplit` silently drops tabs and line breaks, so refuse whitespace before it can.
+    if " " in url or not url.isprintable():
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    authority = EVIDENCE_AUTHORITY_RE.fullmatch(parsed.netloc)
+    return (
+        parsed.scheme == "https"
+        and authority is not None
+        and int(authority["port"] or 443) <= 65535
+    )
+
+
 def _has_valid_evidence_citation(text: str) -> bool:
-    """Return whether the evidence section shows an https citation with no invalid port."""
-    for match in EVIDENCE_CITATION_RE.finditer(_extract_evidence_section(text)):
-        parsed = urlsplit(match.group(0))
-        if parsed.scheme != "https" or not parsed.hostname:
-            continue
-        if ":" in parsed.netloc:
-            port_str = parsed.netloc.rsplit(":", 1)[1]
-            if port_str.startswith("0"):
-                continue
-            try:
-                port = parsed.port
-            except ValueError:
-                continue
-            if port is None or not 1 <= port <= 65535:
-                continue
-        return True
-    return False
+    """Return whether the rendered evidence section shows a link to a valid https URL."""
+    parser = _VisibleLinkParser()
+    section = _extract_evidence_section(text)
+    parser.feed(_render_page(section, "adrs/evidence.md", "adrs/evidence.html"))
+    # With `convert_charrefs`, the parser holds back trailing text until it is closed.
+    parser.close()
+    return any(_is_valid_citation_url(href) for href in parser.hrefs)
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -1327,12 +1399,8 @@ class _TableParser(HTMLParser):
 
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
-    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and `_rendered_adr_h2_titles`, the only other
-    # user of that global, does the same.
-    parse_config(str(REPO_ROOT / "zensical.toml"))
     parser = _TableParser()
-    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
+    parser.feed(_render_page(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html"))
     # With `convert_charrefs`, the parser holds back trailing text until it is closed.
     parser.close()
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
@@ -1371,34 +1439,58 @@ def _check_adr_catalog(catalog: str) -> None:
     assert rows == expected, "CATALOG.md / ADR drift"
 
 
-class _H2TextParser(HTMLParser):
-    """Collect the text of each <h2> that Zensical renders from Markdown, without its permalink."""
+class _H2TextParser(_OpenTagParser):
+    """Collect the text of each <h2>, and refuse all markup that Zensical adds to no plain one."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.titles: list[str] = []
         self.in_h2 = False
         self.in_permalink = False
+        self.permalink_attrs: dict[str, str | None] = {}
+        self.permalink_text: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "h2":
-            assert not self.in_h2, "Nested <h2>"
-            # Zensical adds only an `id`. Raw HTML lacks it, and `hidden` or a class can hide text.
+        if self.in_h2:
+            # The length check refuses duplicate attributes, which `dict` would merge.
+            assert (
+                tag == "a"
+                and self.permalink_text is None
+                and dict(attrs) == self.permalink_attrs
+                and len(attrs) == len(self.permalink_attrs)
+            ), f"Unexpected <{tag}> inside <h2>: {attrs}"
+            self.in_permalink = True
+            self.permalink_text = ""
+        elif tag == "h2":
+            # Zensical adds only an `id`. `hidden` or a class can hide text, on a parent too.
             assert [name for name, _ in attrs] == ["id"], f"Unexpected <h2> attributes: {attrs}"
+            assert not self.open_tags, f"Unexpected <h2> inside {self.open_tags}"
             self.in_h2 = True
             self.titles.append("")
-        elif self.in_h2 and tag == "a" and ("class", "headerlink") in attrs:
-            self.in_permalink = True
+            href = f"#{attrs[0][1]}"
+            self.permalink_attrs = {"class": "headerlink", "href": href, "title": "Permanent link"}
+            self.permalink_text = None
+        super().handle_starttag(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert not self.in_h2, f"Unexpected <{tag}> inside <h2>: {attrs}"
+        super().handle_startendtag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "h2":
-            self.in_h2 = False
-        if tag in ("a", "h2"):
+        if self.in_h2:
+            expected = "a" if self.in_permalink else "h2"
+            assert tag == expected, f"Unexpected </{tag}> inside <h2>"
+            # Zensical adds the permalink to every Markdown heading, but not to raw HTML.
+            assert self.permalink_text == "\N{PILCROW SIGN}", (
+                f"Unexpected permalink text: {self.permalink_text!r}"
+            )
+            self.in_h2 = self.in_permalink
             self.in_permalink = False
+        super().handle_endtag(tag)
 
     def handle_data(self, data: str) -> None:
         if self.in_permalink:
-            assert data == "\N{PILCROW SIGN}", f"Unexpected permalink text: {data!r}"
+            self.permalink_text = f"{self.permalink_text}{data}"
         elif self.in_h2:
             self.titles[-1] += data
 
@@ -1408,9 +1500,8 @@ def _rendered_adr_h2_titles(text: str, rel_md: str, rel_html: str) -> list[str]:
     # Zensical removes the frontmatter before it calls `render`, which would show it as text. The
     # `toc` that `render` also returns is no substitute, because `data-toc-label` overrides it.
     _, body = _parse_frontmatter(text, rel_md)
-    parse_config(str(REPO_ROOT / "zensical.toml"))
     parser = _H2TextParser()
-    parser.feed(render(body, rel_md, rel_html)["content"])
+    parser.feed(_render_page(body, rel_md, rel_html))
     parser.close()
     assert not parser.in_h2, f"Unclosed <h2> in {rel_md}"
     return [title.strip() for title in parser.titles]
@@ -1499,14 +1590,35 @@ def test_rendered_madr_sections_reject_text_that_only_looks_like_a_heading() -> 
     assert titles(relabeled) == [
         "Different" if title == "Consequences" else title for title in expected
     ]
-    marked_up = text.replace(heading, "\n\n## **Conse**quences &amp; `more`<br>\n")
-    assert "Consequences & more" in titles(marked_up)
+    escaped = text.replace(heading, "\n\n## Consequences &amp; more\n")
+    assert "Consequences & more" in titles(escaped)
+    pilcrow = "\N{PILCROW SIGN}"
+    # The text of a forged permalink becomes part of the heading's `id`, apart from the pilcrow.
+    forged = '## Consequences<a class="headerlink" href="{}" title="Permanent link">{}</a>'
     for broken, error in (
         ("## Consequences {hidden}", "Unexpected <h2> attributes"),
         ("<h2>Consequences</h2>", "Unexpected <h2> attributes"),
-        ('## Consequences <a class="headerlink">of Nothing</a>', "Unexpected permalink text"),
+        ('<h2 id="consequences">Consequences</h2>', "Unexpected permalink text: None"),
+        ("<div hidden markdown>\n\n## Consequences\n\n</div>", "Unexpected <h2> inside"),
+        ("## <span hidden>Consequences</span>", "Unexpected <span> inside <h2>"),
+        ("## Consequences<span hidden>x</span>", "Unexpected <span> inside <h2>"),
+        ('## <span style="display:none">x</span>Consequences', "Unexpected <span> inside <h2>"),
+        ("## **Conse**quences", "Unexpected <strong> inside <h2>"),
+        ("## Consequences<br>", "Unexpected <br> inside <h2>"),
+        ("## Consequences<br/>", "Unexpected <br> inside <h2>"),
+        ("## Consequences</span>", "Unexpected </span> inside <h2>"),
+        ("## Consequences</h2>", "Unexpected permalink text: None"),
+        ('## <a href="#x">Consequences</a>', "Unexpected <a> inside <h2>"),
+        ('## Consequences <a class="headerlink">of Nothing</a>', "Unexpected <a> inside <h2>"),
+        # Zensical adds its own permalink after a forged one, and a heading has only one.
+        (forged.format("#consequences", pilcrow), "Unexpected <a> inside <h2>"),
+        (forged.format("#consequencesx", "x"), "Unexpected permalink text: 'x'"),
+        (forged.format("#c", "x"), "Unexpected <a> inside <h2>"),
+        (forged.format("https://evil", pilcrow), "Unexpected <a> inside <h2>"),
+        (forged.format('#consequences" href="#x', pilcrow), "Unexpected <a> inside <h2>"),
+        (forged.format("#consequencesx", "<em>x</em>"), "Unexpected <em> inside <h2>"),
     ):
-        with pytest.raises(AssertionError, match=error):
+        with pytest.raises(AssertionError, match=re.escape(error)):
             titles(text.replace(heading, f"\n\n{broken}\n"))
 
 
@@ -1688,6 +1800,16 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "italic bare link": f"{heading}\n\n*https://example.org*\n",
         "bold bare link": f"{heading}\n\n**https://example.org**\n",
         "prose after a label": f"{heading}\n\n[Source]: see [mise](https://example.org/docs)\n",
+        "sentence after a port": f"{heading}\n\nSee https://example.org:8443.\n",
+        "parentheses after a port": f"{heading}\n\n(see https://example.org:8443.)\n",
+        "link with a port": f"{heading}\n\n[Source](https://example.org:8443)\n",
+        "link with a port and path": f"{heading}\n\n[Source](https://example.org:8443/docs)\n",
+        "link with a dot as its path": f"{heading}\n\n[Source](https://example.org:8443/.)\n",
+        "link with a title": f'{heading}\n\n[Source](https://example.org:8443/x "title")\n',
+        "sentence after a link": f"{heading}\n\nSee [Source](https://example.org:8443/).\n",
+        "uppercase scheme": f"{heading}\n\n[Source](HTTPS://example.org/x)\n",
+        "code as link text": f"{heading}\n\n[`mise`]({link})\n",
+        "aligned table cell": f"{heading}\n\n| a |\n| :-: |\n| [x]({link}) |\n",
     }
     for ending in (")", ".", ",", ";", "]", ").", "],"):
         accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
@@ -1718,6 +1840,34 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "wrapped trailing space": f"{heading}\n\n[unused]:\n  https://example.org/docs   \n",
         "definition with a title": f'{heading}\n\n[unused]: {link} "Docs"  \n',
         "definition with a wrapped title": f'{heading}\n\n[unused]: /docs\n  "See {link}"\n',
+        "link with a dot after its port": f"{heading}\n\n[Source](https://example.org:8443.)\n",
+        "titled link with that dot": f'{heading}\n\n[Source](https://example.org:8443. "t")\n',
+        "autolink with that dot": f"{heading}\n\n<https://example.org:8443.>\n",
+        "link with a port and letters": f"{heading}\n\n[Source](https://example.org:8443bad/x)\n",
+        "link with an empty port": f"{heading}\n\n[Source](https://example.org:/x)\n",
+        "link with a dot after its host": f"{heading}\n\n[Source](https://example.org./x)\n",
+        "link with a wrapped host": f"{heading}\n\n[Source](https://exam\nple.org/x)\n",
+        "link with an unclosed bracket": f"{heading}\n\n[Source](https://[::1/x)\n",
+        "link with escaped userinfo": f"{heading}\n\n[Source](https://example.org&#64;evil.org/x)\n",
+        "http link": f"{heading}\n\n[Source](http://example.org/x)\n",
+        "only in a code span": f"{heading}\n\n`{link}`\n",
+        "only in indented code": f"{heading}\n\n    {link}\n",
+        "only in the text of another link": f"{heading}\n\n[see {link} here](/docs)\n",
+        "only as an image": f"{heading}\n\n![Source]({link})\n",
+        "link without text": f"{heading}\n\n[]({link})\n",
+        "link with a blank text": f"{heading}\n\n[&#8203; ]({link})\n",
+        "link with a hidden text": f"{heading}\n\n[<span hidden>x</span>]({link})\n",
+        "hidden link": f"{heading}\n\n[Source]({link}){{hidden}}\n",
+        "hidden raw link": f'{heading}\n\n<a hidden href="{link}">Source</a>\n',
+        "link hidden by a style": f'{heading}\n\n[Source]({link}){{style="opacity: 0"}}\n',
+        "link in a hidden span": f"{heading}\n\n<span hidden>{link}</span>\n",
+        "link in a self-closing span": f"{heading}\n\n<span hidden/>{link}\n",
+        "link after a stray end tag": f"{heading}\n\n<span hidden></b>{link}</span>\n",
+        "link in a hidden paragraph": f"{heading}\n\n{link}\n{{hidden}}\n",
+        "link in a hidden block": f"{heading}\n\n<div hidden markdown>\n\n{link}\n\n</div>\n",
+        "link in collapsed details": f"{heading}\n\n??? note\n    {link}\n",
+        "link in a template": f"{heading}\n\n<template>{link}</template>\n",
+        "raw link with two destinations": f'{heading}\n\n<a href="/x" href="{link}">Source</a>\n',
     }
     for authority in (
         "127.0.0.1",
@@ -1740,10 +1890,15 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
     ):
         rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
         rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
+        rejected[f"authority {authority} in a link"] = (
+            f"{heading}\n\n[x](<https://{authority}/x>)\n"
+        )
     for label, text in accepted.items():
         assert _has_valid_evidence_citation(text), label
     for label, text in rejected.items():
         assert not _has_valid_evidence_citation(text), label
+    with pytest.raises(AssertionError, match="Nested <a>"):
+        _has_valid_evidence_citation(f'{heading}\n\n<a href="{link}"><a href="/x">x</a>y</a>\n')
 
 
 def test_configs_parse_and_stay_loopback_only() -> None:
@@ -3278,6 +3433,10 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "claude-1.3",
         "claude-2.0",
         "claude-2.1",
+        "Claude 2.x",
+        "Claude 3.5.x",
+        "**Claude 2.1.**",
+        "claude_3_5_20241022",
         "gemini-1.5-pro",
         "gemini-2.0-flash",
     ):
@@ -3289,6 +3448,11 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
     for command in (
         "Claude Code 2.1.357",
         "claude 2.1.357",
+        "claude 2.1.x (Claude Code)",
+        "claude 2.1.X",
+        "claude 2.1.*",
+        "claude-2.1.357",
+        "claude-2.1.x",
         "command -v claude 2>/dev/null",
         "command -v gemini 2>/dev/null",
     ):
