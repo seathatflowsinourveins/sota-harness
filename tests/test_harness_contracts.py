@@ -23,7 +23,7 @@ from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import pytest
 import tomli
@@ -540,51 +540,43 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "rules/zero_legacy_and_self_invention.yml",
     "tests/test_harness_contracts.py",
 }
+# Each Claude entry needs a family, such as `sonnet` or `instant`. A bare `claude 2.1` is left out
+# on purpose, because the Claude Code CLI has versions such as `claude 2.1.357`.
 LEGACY_PROSE_RE = re.compile(
-    r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
-    r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
-    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
-    r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
+    r"(?i)(?:^|[^a-z0-9])(?:"
+    r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
+    r"|(?:claude[-_ ]?)?haiku[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"|claude[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)[-_ ](?:opus|sonnet|haiku)"
+    r"|claude[-_ ]?instant"
+    r"|fable[-_ ]?5[._-]2"
+    r"|gemini[-_ ]?(?:1[._-]5|2[._-][05]|3[._-][0-9]+|4[-_ ]?argon)"
+    r"|gpt[-_ ]?(?:3[._-]5|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
+    r"(?:[-_ ]?(?:turbo|mini|nano|preview|32k|pro|codex))?"
+    r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
+    r"|noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack"
+    r"|agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem"
+    r")(?=$|[^a-z0-9])"
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
-REQUIRED_MADR_SECTIONS = (
-    "## Context and Problem Statement",
-    "## Considered Options",
-    "## Decision Outcome",
-    "## Consequences",
-    "## Primary-Source Evidence",
+REQUIRED_MADR_SECTION_TITLES = (
+    "Context and Problem Statement",
+    "Considered Options",
+    "Decision Outcome",
+    "Consequences",
+    "Primary-Source Evidence",
 )
-EVIDENCE_HEADING_RE = re.compile(r"^## Primary-Source Evidence[ \t]*$", re.MULTILINE)
-ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s", re.MULTILINE)
-# Fences and comments share one alternation so whichever opens first wins; unclosed ones run to EOF.
-HIDDEN_MARKDOWN_RE = re.compile(
-    r"^ {0,3}(?P<ticks>`{3,})[^`\n]*(?:\n.*?(?:^ {0,3}(?P=ticks)`*[ \t]*$|\Z)|\Z)"
-    r"|^ {0,3}(?P<tildes>~{3,})[^\n]*(?:\n.*?(?:^ {0,3}(?P=tildes)~*[ \t]*$|\Z)|\Z)"
-    r"|<!--.*?(?:-->|\Z)",
-    re.DOTALL | re.MULTILINE,
+# A DNS name whose last label starts with a letter, so no IP address and no trailing dot.
+CITATION_HOST_RE = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]", re.ASCII
 )
-# Readers never see a link reference definition, so all are dropped and citations must be inline.
-# One may sit in a list item or quote, and may wrap its destination or title onto the next line.
-# Text after the destination that is not a single title makes the line visible prose instead.
-LINK_TITLE = r"(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))"
-WRAPPED_LINE = r"[ \t]*\n[ \t]*(?:>[ \t]*)*"
-REFERENCE_DEFINITION_RE = re.compile(
-    r"^[ \t]*(?:(?:[-*+>]|[0-9]{1,9}[.)])[ \t]*)*\[[^\]]+\]:"
-    rf"(?:{WRAPPED_LINE}|[ \t]*)(?:<[^<>\n]*>|[^\s<]\S*)"
-    rf"(?:(?:{WRAPPED_LINE}|[ \t]+){LINK_TITLE})?[ \t]*$",
-    re.MULTILINE,
-)
-# The whole authority must be a DNS name (alphabetic-initial TLD) plus an optional ASCII port. It
-# must then end at a path, query, fragment, whitespace, EOF, or closing delimiter with no userinfo.
-EVIDENCE_CITATION_RE = re.compile(
-    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
-    r"[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9](?::[0-9]{1,5})?"
-    r"(?=[/?#]|[.,;:!]*(?:\s|\Z|[)\]>\"'`|*](?![^\s/?#]*@)))",
-    re.ASCII,
-)
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+# Text in these is not shown, or is a code sample. Everything else counts unless it has `hidden`.
+NON_PROSE_TAGS = {"template", "script", "style", "noscript", "pre", "code"}
+# These have no end tag, so they must never go on the stack of open elements.
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param"}
+VOID_TAGS |= {"source", "track", "wbr"}
 IPV6_HP_RE = re.compile(r"^\[([^\]]+)\]:(\d+)$")
 IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
@@ -706,16 +698,89 @@ def _split_host_port(addr: str) -> tuple[str, int]:
     return match.group(1), int(match.group(2))
 
 
-def _extract_evidence_section(text: str) -> str:
-    """Return the visible evidence section, or an empty string when it is missing."""
-    visible = HIDDEN_MARKDOWN_RE.sub(" ", text)
-    heading = EVIDENCE_HEADING_RE.search(visible)
-    if heading is None:
-        return ""
-    body = visible[heading.end() :]
-    following = ATX_HEADING_RE.search(body)
-    section = body[: following.start()] if following else body
-    return REFERENCE_DEFINITION_RE.sub(" ", section)
+def _render_page(markdown: str, rel_md: str, rel_html: str) -> dict[str, Any]:
+    """Return the page, such as its `content` and `toc`, that Zensical renders from Markdown."""
+    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
+    # Each pytest-xdist worker is a separate process, and nothing else here uses that global.
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    return render(markdown, rel_md, rel_html)
+
+
+class _EvidenceLinkParser(HTMLParser):
+    """Collect the `href` of each link that shows text in the rendered evidence section."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.in_evidence_heading = False
+        self.active = False
+        self.hidden_stack: list[str] = []
+        self.href: str | None = None
+        self.link_text = ""
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag in HEADING_TAGS:
+            self.active = False
+            self.in_evidence_heading = (
+                tag == "h2" and attributes.get("id") == "primary-source-evidence"
+            )
+        if self.hidden_stack or "hidden" in attributes or tag in NON_PROSE_TAGS:
+            if tag not in VOID_TAGS:
+                self.hidden_stack.append(tag)
+        elif tag == "a" and self.active:
+            is_permalink = "headerlink" in (attributes.get("class") or "").split()
+            self.href = None if is_permalink else attributes.get("href")
+            self.link_text = ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.hidden_stack:
+            # A mismatched end tag closes nothing, so the text after it stays hidden.
+            if self.hidden_stack[-1] == tag:
+                self.hidden_stack.pop()
+        elif tag == "a":
+            if self.href is not None and self.link_text.strip():
+                self.hrefs.append(self.href)
+            self.href = None
+        elif tag == "h2" and self.in_evidence_heading:
+            self.in_evidence_heading = False
+            self.active = True
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden_stack:
+            self.link_text += data
+
+
+def _is_valid_citation_url(href: str) -> bool:
+    """Return whether the complete URL is https with a DNS name, no userinfo, and a valid port."""
+    try:
+        parsed = urlsplit(href)
+        # Reading `port` raises ValueError when it is not a number or is above 65535.
+        port = parsed.port
+    except ValueError:
+        return False
+    if ":" in parsed.netloc:
+        # `port` is already an integer, so only the source text shows a leading zero.
+        port_text = parsed.netloc.rsplit(":", 1)[1]
+        if port is None or re.fullmatch(r"[1-9][0-9]{0,4}", port_text, re.ASCII) is None:
+            return False
+    return (
+        # `urlsplit` drops leading spaces and accepts `https:` without slashes.
+        href[:8].lower() == "https://"
+        and parsed.username is None
+        and parsed.password is None
+        and CITATION_HOST_RE.fullmatch(parsed.hostname or "") is not None
+    )
+
+
+def _has_valid_evidence_citation(text: str) -> bool:
+    """Return whether the evidence section, as Zensical renders it, links to a valid https URL."""
+    body = _parse_frontmatter(text, "adr.md")[1] if text.startswith("---\n") else text
+    parser = _EvidenceLinkParser()
+    parser.feed(_render_page(body, "adrs/evidence.md", "adrs/evidence.html")["content"])
+    # With `convert_charrefs`, the parser holds back trailing text until it is closed.
+    parser.close()
+    return any(_is_valid_citation_url(href) for href in parser.hrefs)
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -1295,11 +1360,8 @@ class _TableParser(HTMLParser):
 
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
-    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and no other test uses that global.
-    parse_config(str(REPO_ROOT / "zensical.toml"))
     parser = _TableParser()
-    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
+    parser.feed(_render_page(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
     # With `convert_charrefs`, the parser holds back trailing text until it is closed.
     parser.close()
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
@@ -1338,18 +1400,113 @@ def _check_adr_catalog(catalog: str) -> None:
     assert rows == expected, "CATALOG.md / ADR drift"
 
 
+def _rendered_adr_h2_titles(text: str, rel_md: str, rel_html: str) -> list[str]:
+    """Return the level-2 titles, in order, in the table of contents that Zensical renders."""
+
+    def titles(nodes: list[dict[str, Any]]) -> list[str]:
+        found: list[str] = []
+        for node in nodes:
+            if node.get("level") == 2:
+                found.append(node["title"])
+            found += titles(node["children"])
+        return found
+
+    # Zensical removes the frontmatter before it calls `render`, which would show it as text.
+    _, body = _parse_frontmatter(text, rel_md)
+    return titles(_render_page(body, rel_md, rel_html)["toc"])
+
+
+def _assert_valid_madr_sections(text: str, rel_md: str, rel_html: str) -> None:
+    """Fail unless the ADR has exactly the MADR 4.0 sections, as plain headings and in order."""
+    _, body = _parse_frontmatter(text, rel_md)
+    # Neither check is enough alone. This one also finds a heading inside a code block or a comment,
+    # and `data-toc-label` can give a heading another title in the table of contents.
+    for title in REQUIRED_MADR_SECTION_TITLES:
+        assert re.search(rf"^## {re.escape(title)}[ \t]*$", body, re.MULTILINE) is not None, (
+            f"Missing plain MADR 4.0 heading '## {title}' in {rel_md}"
+        )
+    titles = _rendered_adr_h2_titles(text, rel_md, rel_html)
+    assert titles == list(REQUIRED_MADR_SECTION_TITLES), (
+        f"Unexpected rendered MADR 4.0 sections in {rel_md}: {titles}"
+    )
+
+
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
-        for section in REQUIRED_MADR_SECTIONS:
-            assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
+        _assert_valid_madr_sections(text, f"adrs/{adr.name}", f"adrs/{adr.stem}.html")
+        assert _has_valid_evidence_citation(text), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
     _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
+
+
+ADR_FIXTURE = """\
+---
+status: accepted
+date: 2026-12-23
+layer: L0
+---
+
+# ADR-0001: Fixture
+
+## Context and Problem Statement
+
+The context.
+
+## Considered Options
+
+The options.
+
+## Decision Outcome
+
+The outcome.
+
+## Consequences
+
+The consequences.
+
+## Primary-Source Evidence
+
+The evidence.
+"""
+
+
+def test_madr_sections_reject_hidden_renamed_and_reordered_headings() -> None:
+    def check(text: str) -> None:
+        _assert_valid_madr_sections(text, "adrs/fixture.md", "adrs/fixture.html")
+
+    check(ADR_FIXTURE)
+    # If the frontmatter were rendered, its last line would become another level-2 heading here.
+    spaced_frontmatter = ADR_FIXTURE.replace("\nlayer: L0\n", "\n\nlayer: L0\n")
+    assert spaced_frontmatter != ADR_FIXTURE
+    check(spaced_frontmatter)
+
+    heading = "\n\n## Consequences\n"
+    options, outcome = "\n## Considered Options\n", "\n## Decision Outcome\n"
+    for needle in (heading, options, outcome):
+        assert ADR_FIXTURE.count(needle) == 1, needle
+    not_plain, not_rendered = "Missing plain MADR 4.0 heading", "Unexpected rendered MADR 4.0"
+    for replacement, error in (
+        (" ## Consequences\n", not_plain),
+        ("\n\n", not_plain),
+        ('\n\n## Different {data-toc-label="Consequences"}\n', not_plain),
+        ('\n\n## Consequences {data-toc-label="Consequences"}\n', not_plain),
+        ("\n\n## <span hidden>Consequences</span>\n", not_plain),
+        ('\n\n<h2 id="consequences">Consequences</h2>\n', not_plain),
+        ("\n\n```\n## Consequences\n```\n", not_rendered),
+        ("\n\n<!--\n## Consequences\n-->\n", not_rendered),
+        (f"{heading}{heading}", not_rendered),
+        (f"\n\n## Extra\n{heading}", not_rendered),
+    ):
+        with pytest.raises(AssertionError, match=re.escape(error)):
+            check(ADR_FIXTURE.replace(heading, replacement))
+    swapped = ADR_FIXTURE.replace(options, "\n## TEMP\n").replace(outcome, options)
+    with pytest.raises(AssertionError, match=re.escape(not_rendered)):
+        check(swapped.replace("\n## TEMP\n", outcome))
 
 
 def _catalog_fixture() -> str:
@@ -1527,6 +1684,23 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "italic bare link": f"{heading}\n\n*https://example.org*\n",
         "bold bare link": f"{heading}\n\n**https://example.org**\n",
         "prose after a label": f"{heading}\n\n[Source]: see [mise](https://example.org/docs)\n",
+        # Zensical publishes these three as ordinary text, so readers do see the link.
+        "after an unclosed comment": f"{heading}\n\n<!-- {link}\n",
+        "after an unclosed fence": f"{heading}\n\n```\n{link}\n",
+        "after an indented heading": f"{heading}\n   ## Other\n{link}\n",
+        "definition list": f"{heading}\n\nSource\n: [Upstream](https://example.org)\n",
+        "block quote": f"{heading}\n\n> [Source](https://example.org)\n",
+        "list item": f"{heading}\n\n- [Source](https://example.org)\n",
+        "sentence after a port": f"{heading}\n\nSee https://example.org:8443.\n",
+        "parentheses after a port": f"{heading}\n\n(see https://example.org:8443.)\n",
+        "link with a port and path": f"{heading}\n\n[Source](https://example.org:8443/docs)\n",
+        "link with a dot as its path": f"{heading}\n\n[Source](https://example.org:8443/.)\n",
+        "bare link with a port and path": f"{heading}\n\nhttps://example.org:8443/docs\n",
+        "highest port": f"{heading}\n\nhttps://example.org:65535/x\n",
+        "uppercase scheme": f"{heading}\n\n[Source](HTTPS://example.org)\n",
+        "after a hidden element": f"{heading}\n\n<span hidden>x<br>y</span> {link}\n",
+        "valid link after an invalid one": f"{heading}\n\nhttps://example.org:0/x {link}\n",
+        "after frontmatter": f"---\nlayer: L0\n---\n\n{heading}\n\n{link}\n",
     }
     for ending in (")", ".", ",", ";", "]", ").", "],"):
         accepted[f"host followed by {ending!r}"] = f"{heading}\n\nhttps://example.org{ending}\n"
@@ -1535,16 +1709,13 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "bare scheme": f"{heading}\n\nhttps://\n",
         "hostname without a dot": f"{heading}\n\nhttps://localhost/x\n",
         "only in a comment": f"{heading}\n\n<!--\n{link}\n-->\n",
-        "only in an unclosed comment": f"{heading}\n\n<!-- {link}\n",
         "only in a backtick fence": f"{heading}\n\n```text\n{link}\n```\n",
         "only in a tilde fence": f"{heading}\n\n~~~\n{link}\n~~~\n",
-        "only in an unclosed fence": f"{heading}\n\n```\n{link}\n",
         "section only in a fence": f"# ADR\n\n```\n## Primary-Source Evidence\n{link}\n```\n",
         "under an adjacent h1": f"{heading}\n# Other\n{link}\n",
         "under an adjacent h2": f"{heading}\n## Other\n{link}\n",
         "under an adjacent h3": f"{heading}\n### Other\n{link}\n",
         "inside an adjacent heading": f"{heading}\n### {link}\n",
-        "under an indented heading": f"{heading}\n   ## Other\n{link}\n",
         "backtick fence with a mixed closer": f"{heading}\n\n```\n```~\n{link}\n```\n",
         "tilde fence with a mixed closer": f"{heading}\n\n~~~\n~~~`\n{link}\n~~~\n",
         "only in a definition": f"{heading}\n\n[unused]: https://example.org/docs\n",
@@ -1557,6 +1728,18 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "wrapped trailing space": f"{heading}\n\n[unused]:\n  https://example.org/docs   \n",
         "definition with a title": f'{heading}\n\n[unused]: {link} "Docs"  \n',
         "definition with a wrapped title": f'{heading}\n\n[unused]: /docs\n  "See {link}"\n',
+        "under a Setext h1": f"{heading}\n\nAppendix\n========\n\n[Source](https://example.org)\n",
+        "under a heading without a space": f"{heading}\n\n###Notes\n\n[Source]({link})\n",
+        "link with a dot after its port": f"{heading}\n\n[Source](https://example.org:8443.)\n",
+        "autolink with a dot after its port": f"{heading}\n\n<https://example.org:8443.>\n",
+        "empty link text": f"{heading}\n\n[](https://example.org)\n",
+        "inside a hidden element": f"{heading}\n\n<span hidden>[Source]({link})</span>\n",
+        "after a void tag in a hidden element": (
+            f"{heading}\n\n<span hidden>x<br>[Source]({link})</span>\n"
+        ),
+        "hidden link": f'{heading}\n\n<a hidden href="{link}">Source</a>\n',
+        "http link": f"{heading}\n\n[Source](http://example.org)\n",
+        "scheme without slashes": f"{heading}\n\n[Source](https:example.org)\n",
     }
     for authority in (
         "127.0.0.1",
@@ -1572,13 +1755,18 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "example.org)@localhost",
         "example.org:\uff11\uff12\uff13",
         "example.org:123456",
+        "example.org:0",
+        "example.org:0443",
+        "example.org:65536",
+        "example.org:8443bad",
+        "user@example.org",
     ):
         rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
         rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
     for label, text in accepted.items():
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
+        assert _has_valid_evidence_citation(text), label
     for label, text in rejected.items():
-        assert not EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
+        assert not _has_valid_evidence_citation(text), label
 
 
 def test_configs_parse_and_stay_loopback_only() -> None:
@@ -3055,13 +3243,14 @@ def test_banned_packages_not_importable_in_venv() -> None:
     assert importable == [], f"Banned packages importable in the environment: {importable}"
 
 
-@pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
+    fnox = shutil.which("fnox")
+    assert fnox is not None, "fnox CLI is required"
     config = tmp_path / "fnox.toml"
     shutil.copyfile(REPO_ROOT / "configs" / "fnox" / "fnox.template.toml", config)
     # FNOX_CONFIG_DIR keeps the user's real fnox config out of this check.
     res = subprocess.run(
-        ["fnox", "-c", str(config), "-P", "banked_api", "check"],
+        [fnox, "-c", str(config), "-P", "banked_api", "check"],
         cwd=REPO_ROOT,
         env={**os.environ, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
         text=True,
@@ -3099,6 +3288,44 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
         for match in LEGACY_PROSE_RE.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def test_legacy_prose_pattern_matches_model_families_only() -> None:
+    for legacy in (
+        "GPT-4-32k",
+        "Claude 3.5 Sonnet",
+        "*Use Claude 3.5 Sonnet.*",
+        "claude-3-5-sonnet-20241022",
+        "gpt-4-turbo",
+        "claude-4-opus",
+        "claude-instant-1",
+        "gemini-1.5-pro",
+        "gemini-2.0-flash",
+    ):
+        assert LEGACY_PROSE_RE.search(legacy), legacy
+    active = ANTHROPIC_MODELS | OPENAI_MODELS | GOOGLE_MODELS | EXECUTOR_MODELS | EMBEDDING_MODELS
+    assert active >= {
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "gpt-6.3-astra",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-helium",
+        "embeddinggemma-2:740m",
+    }
+    for current in (
+        *sorted(active),
+        "claude-haiku-5-5",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "Claude Code 2.1.357",
+        "claude 2.1.357",
+        "claude 2.1.x (Claude Code)",
+        "claude 2.1.*",
+        "command -v claude 2>/dev/null",
+        "gemini 2>/dev/null",
+    ):
+        assert LEGACY_PROSE_RE.search(current) is None, current
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
