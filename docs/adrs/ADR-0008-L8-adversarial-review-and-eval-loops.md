@@ -12,7 +12,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Considered Options
 
-- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run under two minutes (measured run below).
+- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run to about two minutes (measured run below).
 - **Serial `pytest` and same-family/self-review** — Rejected due to shared blind spots and because a serial run uses only one CPU core.
 - **Custom LLM-as-judge Python harnesses** — Rejected in favor of upstream `inspect-ai` and declarative `promptfoo`.
 
@@ -56,11 +56,11 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 ## Consequences
 
 - `REVIEW.md` requires independent defect discovery before every merge. GitHub does not enforce it, and a missing verdict comment shows only afterwards: PR #19 was merged without one.
-- macOS + Linux feedback arrives in under two minutes (measured run below).
+- macOS + Linux feedback arrives in about two minutes (measured run below).
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-22 and 2026-12-23 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist/releases/tag/v3.9.0) | MIT | `3.9.0` | Released 2026-12-11. Locked in `uv.lock`. |
 | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis/releases/tag/v6.174.1) | MPL-2.0 | `6.174.1` | Released 2026-12-15 (all PyPI wheels and sdist `<= 2026-12-15T08:09:28.56Z`). Locked in `uv.lock`; identifier taken from PyPI. |
 | [protect-main ruleset](https://github.com/seathatflowsinourveins/sota-harness/rules/30185270) | Repository setting | `30185270` | Read through the authenticated GitHub API: active on `main` with no bypass actors. Requires a PR, squash merge, both CI jobs and resolved threads. It requires `0` approvals, so the opposite-family review is enforced by `REVIEW.md`, not by GitHub. |
-| [CI run 51146464669](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/51146464669) | Repository evidence | `ea20a1090da2` | Linux job 71s, macOS job 79s, whole run 1m 30s. |
+| [CI run 51272901572](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/51272901572) | Repository evidence | `040155257668` | Run of PR #54 on 2026-12-23. Linux job 104s, of which the container stack takes 33s; macOS job 70s; whole run 2m 4s. |
 | [REVIEW.md customization](https://code.claude.com/docs/en/code-review-customize) | Vendor docs | — | Shows review rules as "Always check" and "Do not report" lists. Local `/code-review` follows the root file. |
 | [stablyai/orca](https://github.com/stablyai/orca) | MIT | — | `orca automations trigger-options` lists all five events. Four automations for this repository were enabled on the Mac on 2026-12-22. |
 | [PR #6 checks](https://github.com/seathatflowsinourveins/sota-harness/pull/6) | Repository evidence | — | Both required CI jobs and both Socket Security checks passed. The ruleset requires only the two CI jobs. |

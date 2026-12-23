@@ -171,6 +171,10 @@ BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 GATEWAY_TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
+AGENT_SPEC = "configs/agents/claim-checker.yaml"
+DBOS_CONFIG = "configs/workflows/dbos-config.yaml"
+COMPOSE = "configs/observability/compose.yaml"
+COLLECTOR = "configs/observability/otel-collector.yaml"
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
@@ -181,6 +185,132 @@ EXPECTED_EFFORT_TASKS = {
     "medium": "straightforward edits and PRs",
     "high": "complex engineering and standard blind reviews",
     "xhigh": "deep architecture, security, concurrency, and high-stakes blind reviews",
+}
+GRAFANA_EXEMPTION = {
+    "version": "13.4.1",
+    "published_utc": "2026-12-22T14:37:00Z",
+    "cooldown_complete_utc": "2026-12-29T14:37:00Z",
+    "cves_fixed": [
+        "CVE-2026-110329",
+        "CVE-2026-111006",
+        "CVE-2026-119063",
+        "CVE-2026-130388",
+        "CVE-2026-130389",
+        "CVE-2026-130404",
+        "CVE-2026-142621",
+    ],
+}
+EXPECTED_COMPOSE: dict[str, Any] = {
+    "name": "sota-observability",
+    "services": {
+        "mlflow": {
+            "restart": "unless-stopped",
+            "logging": {"driver": "local"},
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "ghcr.io/mlflow/mlflow:v3.18.1"
+                "@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607"
+            ),
+            "hostname": "mlflow",
+            "command": [
+                "mlflow",
+                "server",
+                "--host=mlflow",
+                "--port=5000",
+                "--workers=1",
+                "--backend-store-uri=sqlite:////mlflow/mlflow.db",
+                "--artifacts-destination=/mlflow/artifacts",
+                "--allowed-hosts=127.0.0.1:5001,localhost:5001,mlflow:5000",
+            ],
+            "environment": {
+                "MLFLOW_DISABLE_TELEMETRY": "true",
+                "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
+            },
+            "ports": [{"host_ip": "127.0.0.1", "published": "5001", "target": 5000}],
+            "volumes": ["mlflow:/mlflow"],
+            "healthcheck": {
+                "test": [
+                    "CMD",
+                    "python",
+                    "-c",
+                    "import urllib.request as r; r.urlopen('http://mlflow:5000/health', timeout=3)",
+                ],
+                "interval": "5s",
+                "timeout": "5s",
+                "retries": 24,
+            },
+        },
+        "otel-collector": {
+            "restart": "unless-stopped",
+            "logging": {"driver": "local"},
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "otel/opentelemetry-collector:0.167.0"
+                "@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83"
+            ),
+            "hostname": "otel-collector",
+            "read_only": True,
+            "ports": [
+                {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
+                {"host_ip": "127.0.0.1", "published": "4318", "target": 4318},
+            ],
+            "volumes": ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"],
+            "depends_on": {"mlflow": {"condition": "service_healthy"}},
+        },
+        "grafana": {
+            "restart": "unless-stopped",
+            "logging": {"driver": "local"},
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "grafana/grafana:13.4.1"
+                "@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7"
+            ),
+            "hostname": "grafana",
+            "environment": {
+                "GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION": "true",
+                "GF_AUTH_DISABLE_LOGIN_FORM": "true",
+                "GF_AUTH_BASIC_ENABLED": "false",
+                "GF_AUTH_ANONYMOUS_ENABLED": "true",
+                "GF_AUTH_ANONYMOUS_ORG_ROLE": "Viewer",
+                "GF_ANALYTICS_REPORTING_ENABLED": "false",
+                "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
+                "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false",
+                "GF_PLUGINS_PREINSTALL_DISABLED": "true",
+            },
+            "ports": [{"host_ip": "127.0.0.1", "published": "3000", "target": 3000}],
+            "volumes": ["grafana:/var/lib/grafana"],
+            "healthcheck": {
+                "test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://grafana:3000/api/health"],
+                "interval": "5s",
+                "timeout": "5s",
+                "retries": 24,
+            },
+        },
+    },
+    "volumes": {"mlflow": None, "grafana": None},
+}
+EXPECTED_COLLECTOR: dict[str, Any] = {
+    "receivers": {
+        "otlp": {
+            "protocols": {
+                "grpc": {"endpoint": "otel-collector:4317"},
+                "http": {"endpoint": "otel-collector:4318"},
+            }
+        }
+    },
+    "exporters": {
+        "otlp_http/mlflow": {
+            "endpoint": "http://mlflow:5000",
+            "headers": {"x-mlflow-experiment-id": "0"},
+        }
+    },
+    "service": {
+        "telemetry": {"metrics": {"level": "none"}},
+        "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
+    },
 }
 EXPECTED_BASE_GATEWAY = {
     "config": {
@@ -687,6 +817,27 @@ def _banked_eval_pairs() -> list[tuple[str, str]]:
         assert match is not None, f"Unexpected banked eval provider: {entry['id']!r}"
         pairs.append((match.group(1), match.group(2)))
     return pairs
+
+
+def _agent_spec_pair() -> tuple[str, str]:
+    """The <provider>/<model> pair of the agent spec, sent to the banked gateway."""
+    agent = _load_yaml_mapping(AGENT_SPEC)["model"]
+    assert agent["provider"] == {
+        "OpenAICompatible": {
+            "name": "banked-gateway",
+            "base_url": "http://127.0.0.1:20128/v1",
+            "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
+        }
+    }
+    prefix, _, pair = agent["name"].partition(":")
+    assert prefix == "openai-chat", f"Unexpected model: {agent['name']!r}"
+    provider, _, model = pair.partition("/")
+    return provider, model
+
+
+def _compose_hosts_and_ports() -> list[tuple[str, int]]:
+    services = _load_yaml_mapping(COMPOSE)["services"].values()
+    return [(p["host_ip"], int(p["published"])) for s in services for p in s["ports"]]
 
 
 def _run_just_with_stubs(
@@ -1526,6 +1677,9 @@ def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
+        ("configs/agents/", {AGENT_SPEC}),
+        ("configs/workflows/", {DBOS_CONFIG}),
+        ("configs/observability/", {COMPOSE, COLLECTOR}),
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
         assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
@@ -1572,12 +1726,41 @@ def test_banked_gateway_and_eval_contract() -> None:
     evaluated = _banked_eval_pairs()
     assert evaluated, f"{BANKED_EVAL} must name at least one provider"
     assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
+    assert _agent_spec_pair() in approved, "The agent spec names a <provider>/<model> with no route"
     for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
         if set(provider) != {"id", "config"} or provider["config"] != {
             "apiBaseUrl": "http://127.0.0.1:20128/v1",
             "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
         }:
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
+
+
+def test_observability_stack_has_the_reviewed_values() -> None:
+    def load(rel: str) -> Any:
+        return _loads_gateway_yaml_strict((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+
+    # Docker and Grafana accept some mistakes without an error: a short "3000:3000" listens on every
+    # interface, and a misspelled Grafana variable brings back the admin/admin account.
+    compose = load(COMPOSE)
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    l9 = manifest["layers"]["L9"]
+    pins = l9["pins"]
+    # Once the cooldown is over, remove the exemption and this check together.
+    exemption = l9["grafana_security_patch_exemption"]
+    assert exemption == GRAFANA_EXEMPTION, "The Grafana exemption differs from the reviewed one"
+    assert exemption["version"] == pins["grafana"], "The Grafana exemption names another version"
+    images = {
+        "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
+        "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",
+        "grafana": f"grafana/grafana:{pins['grafana']}",
+    }
+    for name, image in images.items():
+        actual = compose["services"][name]["image"]
+        assert actual.startswith(f"{image}@sha256:"), f"{name} differs from the manifest pin"
+    if not _exact_type_equal(compose, EXPECTED_COMPOSE):
+        pytest.fail(f"Unexpected structure in {COMPOSE}", pytrace=False)
+    if not _exact_type_equal(load(COLLECTOR), EXPECTED_COLLECTOR):
+        pytest.fail(f"Unexpected structure in {COLLECTOR}", pytrace=False)
 
 
 def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
@@ -2588,6 +2771,9 @@ def test_opa_live_policy_allows_repo() -> None:
         gw_hosts, gw_ports = _gateway_hosts_and_ports(rel)
         hosts |= gw_hosts
         ports |= gw_ports
+    for host, port in _compose_hosts_and_ports():
+        hosts.add(host)
+        ports.add(port)
     profile_models = [
         tomllib.loads(
             (REPO_ROOT / "configs" / "codex" / f"{name}.config.toml").read_text(encoding="utf-8")
@@ -2640,6 +2826,7 @@ def test_opa_live_policy_allows_repo() -> None:
             *profile_models,
             *(model for _, model in _banked_gateway_pairs()),
             *(model for _, model in _banked_eval_pairs()),
+            _agent_spec_pair()[1],
             fleet["lead"]["model"],
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],

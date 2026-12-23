@@ -5,6 +5,10 @@
 __pycache__/
 *.py[cod]
 site/
+/configs/workflows/dbos.sqlite
+/configs/workflows/dbos.sqlite-journal
+/configs/workflows/dbos.sqlite-shm
+/configs/workflows/dbos.sqlite-wal
 .claude/settings.local.json
 .claude/worktrees/
 .env*

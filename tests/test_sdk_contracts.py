@@ -1,21 +1,38 @@
-"""Smoke tests for the locked L3-L9 SDKs (see ADR-0004, ADR-0005, and ADR-0009).
+"""Smoke tests for the locked L3-L9 SDKs and their configs (see ADR-0004, ADR-0005, and ADR-0009).
 
 Each test runs a local or in-memory SDK mode (`TestModel`, temporary SQLite, pure Pydantic MCP
 types, `InMemorySpanExporter`) in an isolated `python -I -B` child process with an empty
-environment. This isolates interpreter state and settings; it is not an OS-level network sandbox.
+environment. The documented DBOS commands run in a shell instead. This isolates interpreter state
+and settings; it is not an OS-level network sandbox.
 """
 
+import shutil
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 from urllib.parse import quote
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = REPO_ROOT / "configs"
+
 
 def _run_isolated(code: str, *args: str) -> None:
     command = [sys.executable, "-I", "-B", "-c", textwrap.dedent(code), *args]
     res = subprocess.run(command, env={}, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"exit {res.returncode}\n{res.stdout}\n{res.stderr}"
+
+
+def _reviewed_config(rel: str, reviewed: str) -> str:
+    """Return the path of a config, after comparing the whole file with a reviewed copy.
+
+    The SDKs, their schemas, and YAML loaders accept some wrong values and duplicate keys, and DBOS
+    replaces `${NAME}` even in a comment. So this compares text, before an SDK reads the file.
+    ASCII rules out look-alike letters and invisible Unicode characters.
+    """
+    text = (CONFIGS / rel).read_text(encoding="ascii")
+    assert text == textwrap.dedent(reviewed).lstrip("\n"), rel
+    return str(CONFIGS / rel)
 
 
 def test_l3_pydantic_ai_typed_output_round_trip() -> None:
@@ -37,6 +54,85 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
         [tool] = model.last_model_request_parameters.output_tools
         assert set(tool.parameters_json_schema["required"]) == {"package", "released", "blockers"}
     """)
+
+
+def test_l3_agent_spec_uses_the_banked_gateway() -> None:
+    reviewed = """
+        # Pydantic AI agent spec (ADR-0004). The key is read from the environment: `api_key` accepts
+        # no literal value.
+        name: claim-checker
+        model:
+          name: openai-chat:gemini/gemini-4-hydrogen
+          provider:
+            OpenAICompatible:
+              name: banked-gateway
+              base_url: http://127.0.0.1:20128/v1
+              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+        instructions: >-
+          You get a claim and the text of its cited source. Say whether the text supports the claim.
+          Quote the sentence that decides it, or leave the quote empty if there is none. Use only
+          the given text.
+        output_schema:
+          type: object
+          additionalProperties: false
+          required: [supported, quote]
+          properties:
+            supported: { type: boolean }
+            quote: { type: string }
+        model_settings:
+          timeout: 300
+          # By default, the client repeats a request up to twice after errors such as 429 or 500.
+          max_retries: 0
+        retries: 1
+    """
+    code = """
+        import os, sys
+        from pydantic_ai import Agent
+        from pydantic_ai.exceptions import UserError
+        from pydantic_ai.models.test import TestModel
+
+        os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+        try:
+            Agent.from_file(sys.argv[1])
+        except UserError as exc:
+            assert "OMNIROUTE_MASTER_API_KEY" in str(exc)
+        else:
+            raise AssertionError("The spec must read the key from the environment")
+        os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
+        agent = Agent.from_file(sys.argv[1])
+        route = (agent.model.model_name, str(agent.model.base_url))
+        assert route == ("gemini/gemini-4-hydrogen", "http://127.0.0.1:20128/v1/")
+        with agent.override(model=TestModel()):
+            assert set(agent.run_sync("Check.").output) == {"supported", "quote"}
+    """
+    _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", reviewed))
+
+
+def test_l4_documented_dbos_commands_use_only_the_config(tmp_path: Path) -> None:
+    reviewed = """
+        name: sota-harness
+        language: python
+        system_database_url: sqlite:///dbos.sqlite
+    """
+    work = tmp_path / "work"
+    work.mkdir()
+    shutil.copyfile(
+        _reviewed_config("workflows/dbos-config.yaml", reviewed), work / "dbos-config.yaml"
+    )
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0004-*.md")).read_text(encoding="utf-8")
+    # With these inherited settings, a plain `dbos migrate` would use the other database.
+    env = {
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "DBOS__CLOUD": "true",
+        "DBOS_SYSTEM_DATABASE_URL": f"sqlite:///{tmp_path}/other.sqlite",
+    }
+    for command in ('env -i PATH="$PATH" dbos migrate', 'env -i PATH="$PATH" dbos workflow list'):
+        assert adr.count(f"`{command}`") == 1, f"ADR-0004 must document {command!r}"
+        res = subprocess.run(
+            ["/bin/bash", "-c", command], cwd=work, env=env, capture_output=True, text=True
+        )
+        assert res.returncode == 0, f"{command}\n{res.stdout}\n{res.stderr}"
+    assert [p.name for p in tmp_path.rglob("*.sqlite")] == ["dbos.sqlite"]
 
 
 def test_l4_dbos_sqlite_workflow_is_durable(tmp_path: Path) -> None:
