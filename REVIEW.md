@@ -20,7 +20,7 @@ Every pull request merging into `main` must pass:
    - Zero secret, token, email, or host-specific home-path literals.
    - Zero wildcard (`0.0.0.0`) binds (for a container, see **Binds** below) or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
    - Exact `10` bounded MADR 4.0 ADRs (`ADR-0001`..`ADR-0010`) with strict `zensical build --clean --strict`.
-   - Merge mode: `--squash --delete-branch` (never `--admin`, never `--no-verify`).
+   - Merge mode: `--squash --delete-branch` (never `--admin`, never `--no-verify`, never force-push).
 
 ## Always Check
 

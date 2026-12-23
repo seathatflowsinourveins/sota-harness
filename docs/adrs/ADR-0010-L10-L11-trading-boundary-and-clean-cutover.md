@@ -35,7 +35,7 @@ Live trading execution services run on WSL2 and are protected under an active sw
           nodes { author { login } body createdAt includesCreatedEdit isMinimized lastEditedAt url }
           pageInfo { endCursor hasNextPage } } } } }' --jq '.data.repository.pullRequest.comments.nodes[]
       | select(.author.login == "seathatflowsinourveins" and .createdAt[:10] >= "2026-12-28"
-        and .lastEditedAt == null and .includesCreatedEdit == false and .isMinimized == false
+        and (has("lastEditedAt") and .lastEditedAt == null) and .includesCreatedEdit == false and .isMinimized == false
         and [.body | splits("\r?\n")][0] == "FREEZE LIFTED: seathatflowsinourveins/noesis#622") | "\(.createdAt) \(.url)"'
     ```
 

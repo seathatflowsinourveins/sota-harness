@@ -149,7 +149,7 @@ jobs:
             exit 1
           fi
           # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
-          if grep -n '\$' configs/gateway/*.yaml | grep -vE '^[^:]+:[0-9]+: +(- key|apiKey): "\$[A-Z][A-Z0-9_]*"$'; then
+          if ! LC_ALL=C awk '{ sub(/\r$/, "") } index($0, "$") && $0 !~ /^ +(- key|apiKey): "\$[A-Z][A-Z0-9_]*"$/ { print FILENAME ":" FNR ":" $0 > "/dev/stderr"; bad=1 } END { exit(bad ? 1 : 0) }' configs/gateway/*.yaml; then
             echo "Only key lines may contain \$ in configs/gateway" >&2
             exit 1
           fi
@@ -173,6 +173,9 @@ jobs:
           # fnox would put the key into a process argument.
           EVAL_BANKED="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share"
           just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
+          # eval-promptfoo calls no model, so it must give promptfoo no key at all.
+          EVAL_PROMPTFOO="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share"
+          just --dump --dump-format json | jq -e --arg want "$EVAL_PROMPTFOO" '.recipes["eval-promptfoo"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
           git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/otel-collector.yaml","configs/workflows/dbos-config.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
@@ -201,7 +204,9 @@ jobs:
           git ls-files -z > "$AGENT_LIST_FILE"
           AGENT_FILES='[]'
           while IFS= read -r -d '' f; do
-            if [[ ( "$f" == .claude/agents/* || "$f" == */.claude/agents/* ) && "$f" == *.md ]]; then
+            # Lowercased because a case-insensitive filesystem loads `.claude/Agents/` as agents too.
+            lower="$(printf '%s' "$f" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+            if [[ ( "$lower" == .claude/agents/* || "$lower" == */.claude/agents/* ) && "$lower" == *.md ]]; then
               AGENT_FILES="$(jq -c --arg f "$f" '. + [$f]' <<<"$AGENT_FILES")"
             fi
           done < "$AGENT_LIST_FILE"
@@ -345,7 +350,7 @@ jobs:
           WORKTREE_RULE="only if it is clean and all its commits are merged or pushed. Count only commits reachable from a merged PR's final head or a branch or PR head still on the remote. Keep worktrees with uncommitted or unpushed work (including ignored results, excluding caches, virtual environments and build output) and flag them for owner review before removal."
           grep -Fq "Execute each task in its own isolated ephemeral worktree. Remove it on merge or close (\`destroy_on_merge_or_close\`) $WORKTREE_RULE" configs/fleet/SOUL_BASE.md
           grep -Fq "Destroy the worktree on merge or close $WORKTREE_RULE" docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md
-          grep -Fxq '# Remove only clean worktrees with all commits merged or pushed. Keep and flag others for owner review.' configs/fleet/ORCA_FLEET_MANIFEST.toml
+          LC_ALL=C awk '{ sub(/\r$/, "") } $0 == "# Remove only clean worktrees with all commits merged or pushed. Keep and flag others for owner review." { found=1 } END { exit(found ? 0 : 1) }' configs/fleet/ORCA_FLEET_MANIFEST.toml
           jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" '
             def is_int($v): type == "number" and (tojson | test("^-?[0-9]+$")) and . == $v;
             def is_bool($v): type == "boolean" and . == $v;
