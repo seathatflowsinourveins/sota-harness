@@ -1,5 +1,6 @@
 schema_version = "1.0.0"
-verified_at = "2026-12-22"
+verified_at = "2026-12-22" # The first full check. Each ADR gives the dates of its own evidence.
+evidence_updated_at = "2026-12-23" # The latest check of any added or changed evidence.
 owner = "seathatflowsinourveins"
 billing_tier = "github_pro_personal_public_free"
 adr_count = 10
@@ -17,6 +18,7 @@ openai_fast_mode = false
 google_primary = "gemini-4-neon"
 google_long_horizon = "gemini-4-carbon"
 google_fast = "gemini-4-hydrogen"
+google_executor = "gemini-helium" # Focused executor tasks only; never architecture, complex engineering, or blind reviews (ADR-0002).
 local_embedding_only = "embeddinggemma-2:740m"
 local_embedding_digests = { 740m-q8_0 = "f4981a15b99858ad1f2e0729416e526be7b4f428291b40082b9e4f7b27b5f62f", 740m-mxfp8 = "a4efd357164f4bb30a45b0f0e7bc45e8dfa5be181de738c3227426624b3f8189" } # Registry manifest SHA-256 of the two builds that plain 740m installed here (Linux, macOS). Another machine may get another build.
 local_embedding_endpoint = "http://127.0.0.1:11434"
@@ -39,7 +41,7 @@ rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 [layers.L1]
 name = "Frontier Models & Local Embeddings"
 adr = "ADR-0002"
-winners = ["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.3-astra", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "ollama:embeddinggemma-2:740m"]
+winners = ["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.3-astra", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "ollama:embeddinggemma-2:740m"]
 rejected = ["local-chat-models", "consumer-oauth-proxy"]
 
 [layers.L2]
@@ -114,8 +116,10 @@ rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashb
 name = "Visualization & Isolated Live-Trading Boundary"
 adr = "ADR-0010"
 trading_repo = "seathatflowsinourveins/noesis"
-freeze_until_utc = "2026-12-22T21:00:00Z" # Earliest eligible time only; the freeze ends with freeze_lift_signal, not the clock alone.
+freeze_until_utc = "2026-12-22T21:00:00Z" # The original earliest time. freeze_lift_not_before now applies.
+freeze_lift_not_before = "2026-12-28" # The owner's later hold (sota-harness#45), a date without a time. The freeze ends with freeze_lift_signal, not the clock alone.
 freeze_lift_signal = "comment on seathatflowsinourveins/noesis#622"
+freeze_lift_first_line = "FREEZE LIFTED: seathatflowsinourveins/noesis#622" # Not enough alone: ADR-0010 also sets who may post it and when.
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
