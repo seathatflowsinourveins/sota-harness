@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import functools
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+import unicodedata
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1103,17 +1105,41 @@ def test_bounded_ten_madr_adrs() -> None:
     catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
-        text = adr.read_text(encoding="utf-8")
+        text = adr.read_text(encoding="utf-8", newline="")
         assert text.startswith("---\n"), f"Missing YAML frontmatter in {adr.name}"
         assert "\nstatus: accepted\n" in text, f"Missing accepted status in {adr.name}"
         front_matter = FRONTMATTER_RE.match(text)
         assert front_matter is not None, f"Unclosed YAML frontmatter in {adr.name}"
-        dates = re.findall(r"^date: (.*)$", front_matter[1], re.MULTILINE)
-        # `fromisoformat` alone also takes other forms, such as `20261223`.
-        assert len(dates) == 1 and re.fullmatch(ISO_DATE, dates[0]), (
-            f"Expected one YYYY-MM-DD date in the frontmatter of {adr.name}, got {dates}"
+        # An empty first block would make the regex run on to a later `---` line.
+        assert re.search(r"^---", front_matter[1], re.MULTILINE) is None, (
+            f"Empty or misclosed YAML frontmatter in {adr.name}"
         )
-        literals = re.findall(rf"(?<![0-9]){ISO_DATE}(?![0-9])", text)
+        metadata = _loads_yaml_strict(front_matter[1], adr.name)
+        assert isinstance(metadata, dict), f"Frontmatter is not a mapping in {adr.name}"
+        dates = re.findall(r"^date: (.*)$", front_matter[1], re.MULTILINE)
+        # `fromisoformat` alone also takes other forms, such as `20261223`. YAML joins an indented
+        # next line to the date, and `isinstance` would let the resulting `datetime` through.
+        assert (
+            len(dates) == 1
+            and re.fullmatch(ISO_DATE, dates[0])
+            and type(metadata.get("date")) is datetime.date
+            and metadata["date"] == datetime.date.fromisoformat(dates[0])
+        ), f"Expected one YYYY-MM-DD date in the frontmatter of {adr.name}, got {dates}"
+        # The dates as a reader sees them, such as `2026\-12\-32` or `2026-12-3&#50;`.
+        scan = html.unescape(text).replace(r"\-", "-").replace("\u2013", "-").replace("\u2014", "-")
+        # Controls, marks, odd spaces, dashes and digits, then signs and blanks no category covers.
+        unsafe = [
+            f"U+{ord(ch):04X}"
+            for ch in sorted(set(text + scan) - set("\n\t -\u2013\u2014"))
+            if unicodedata.category(ch)[0] in "CMZ"
+            or unicodedata.category(ch) == "Pd"
+            or ch in "\u2043\u2212\u115f\u1160\u2800\u3164\uffa0"
+            or (not ch.isascii() and re.search("[0-9-]", unicodedata.normalize("NFKC", ch)))
+        ]
+        assert unsafe == [], f"Invisible or look-alike characters in {adr.name}: {unsafe}"
+        # A letter in a digit's place, such as Cyrillic U+0417 for 3, makes the date impossible.
+        date_like = ISO_DATE.replace("0-9", r"0-9OoIl\x80-\U0010ffff")
+        literals = re.findall(rf"(?<![0-9]){date_like}(?![0-9])", f"{text}\n{scan}")
         impossible = [literal for literal in literals if not _is_calendar_date(literal)]
         assert impossible == [], f"Impossible dates in {adr.name}: {impossible}"
         assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
