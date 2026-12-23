@@ -31,6 +31,22 @@ Every pull request merging into `main` must pass:
 
 Report each finding with a severity (`P0`, `P1`, `P2`), a `file:line`, and a failure someone else can reproduce. In `/code-review`, `P0` and `P1` are Important and `P2` is a Nit.
 
+## Severity
+
+The automated checks are there to catch mistakes. Judging intent is the job of this review. Give each finding the highest severity that fits, and choose the higher one when in doubt.
+
+- **`P0`:** a leaked secret, a breach, data loss, or a way to reach live trading or a broker port.
+- **`P1`:** any of these:
+  - a change that breaks a rule of the Adversarial Focus Checklist or of Always Check, for example a non-test script, a non-OSI dependency, or a pin that changed in only some of the places
+  - a bug, a vulnerability, or a broken config, or something that worked on `main` and no longer does
+  - a gate that catches less than it does on `main`
+  - a gate that misses an honest mistake of the kind it says it catches, such as a typo or a stale value
+  - a bypass that a reader can't see in the diff, such as a look-alike letter, or that works without any change to this repository, such as untrusted input
+  - a false claim that someone could act on; a smaller inaccuracy is a `P2`
+- **`P2`:** everything that fits neither. This includes a bypass of a check that needs an edit crafted for it, if a reader can see that edit in the diff. Examples are an escaped TOML key, an import hidden behind an unusual source encoding, and a `docs_dir` that points to another folder on purpose.
+
+If the PR under review contains a crafted edit that gets past a check, that edit is a `P1` or a `P0`, whatever the check says.
+
 ## Skip / Low-Value Noise
 
 This list never overrides the gates or the Always Check rules above, and never hides a `P0` or `P1`.
