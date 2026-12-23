@@ -542,14 +542,16 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
 }
 LEGACY_PROSE_RE = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:"
-    r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
-    r"|(?:claude[-_ ]?)?haiku[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
-    r"|claude[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)[-_ ](?:opus|sonnet|haiku)"
-    r"|claude[-_ ]?instant"
-    r"|fable[-_ ]?5[._-]2"
-    r"|gemini[-_ ]?(?:1[._-]5|2[._-][05]|3[._-][0-9]+|4[-_ ]?argon)"
-    r"|gpt[-_ ]?(?:3[._-]5|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
-    r"(?:[-_ ]?(?:turbo|mini|nano|preview|32k|pro|codex))?"
+    r"(?:claude[-_\s]*)?(?:opus|sonnet)[-_\s]*"
+    r"(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
+    r"|(?:claude[-_\s]*)?haiku[-_\s]*(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"|claude[-_\s]*(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)[-_\s]+(?:opus|sonnet|haiku)"
+    r"|claude[-_\s]*instant"
+    r"|fable[-_\s]*5[._-]2"
+    r"|gemini[-_\s]*(?:1[._-]5|2[._-][05]"
+    r"|3(?:[._-][0-9]+|[-_\s]+(?:pro|flash|ultra|lite|preview|exp))|4[-_\s]*argon)"
+    r"|gpt[-_\s]*(?:3[._-]5|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
+    r"(?:[-_\s]*(?:turbo|mini|nano|preview|32k|pro|codex))?"
     r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
     r"|noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack"
     r"|agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem"
@@ -3121,6 +3123,15 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "claude-instant-1",
         "gemini-1.5-pro",
         "gemini-2.0-flash",
+        "gemini-3-pro-preview",
+        "gemini-3-flash",
+        "gemini-3.1-pro-preview",
+        "*Use Claude 3.5\nSonnet.*",
+        "Use Claude 3.5  Sonnet",
+        "Use Claude 3.5\u00a0Sonnet",
+        "Claude\n3.5\tSonnet",
+        "GPT-4\n32k",
+        "claude-4\nopus",
     )
     allowed = (
         "claude-opus-5-6",
@@ -3139,9 +3150,12 @@ def test_legacy_prose_regex_matches_retired_models_only() -> None:
         "claude 2.1.*",
         "command -v claude 2>/dev/null",
         "gemini 2>/dev/null",
+        "gemini 3>/dev/null",
     )
     assert [text for text in retired if not LEGACY_PROSE_RE.search(text)] == []
     assert [text for text in allowed if LEGACY_PROSE_RE.search(text)] == []
+    # "GPT-4" matches on its own, so only the full match proves that the wrapped suffix is read.
+    assert [found.group(0) for found in LEGACY_PROSE_RE.finditer("GPT-4\n32k")] == ["GPT-4\n32k"]
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
