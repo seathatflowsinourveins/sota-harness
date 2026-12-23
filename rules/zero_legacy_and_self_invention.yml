@@ -12,16 +12,19 @@ utils:
       - regex: '[^\x00-\x7F]'
 rule:
   any:
-    - { kind: import_statement, has: { matches: banned-module, stopBy: end } }
-    - { kind: import_from_statement, has: { field: module_name, matches: banned-module } }
+    - kind: import_statement
+    - kind: import_from_statement
+  # An alias after `as` is no dotted_name, so it may have any name.
+  has: { matches: banned-module, stopBy: end }
 ---
 id: ban-wildcard-bind
 language: yaml
 severity: error
 message: "Wildcard bind (0.0.0.0 or ::) rejected; bind strictly to 127.0.0.1."
 utils:
-  # 0.0.0.0, [::], and :: as an address of its own, with or without a port (:::20128), but not std::string.
-  wildcard-address: { regex: '(^|[^0-9.])0+\.0+\.0+\.0+\.?([^0-9.]|$)|\[::0?\]|(^|[\s=\x22\x27,])::0?(:[0-9]+)?($|[\s\x22\x27,/])' }
+  # 0.0.0.0, and :: or ::0 that is no part of a longer address or word such as ::1, fe80::1, or std::string.
+  # Both also with a port, as in :::20128, [::]:20128, and the Compose form :::8080:80.
+  wildcard-address: { regex: '(^|[^0-9.])0+\.0+\.0+\.0+\.?([^0-9.]|$)|(^|[^0-9A-Za-z:])::0?(:[0-9$]|[^0-9A-Za-z:.]|$)' }
 rule:
   matches: wildcard-address
   any:

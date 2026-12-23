@@ -9,7 +9,7 @@ lint:
     uv run --no-sync ruff format --check tests
     uv run --no-sync ruff check tests
     uv run --no-sync ty check tests
-    ast-grep scan --config sgconfig.yml --no-ignore hidden
+    ast-grep scan --config sgconfig.yml --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 
@@ -26,7 +26,7 @@ security:
 # lychee reads the site outside the checkout, so ../README.md can't resolve to a file that isn't published.
 docs:
     uv run --no-sync zensical build --clean --strict
-    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/site"; lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$t/site"
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/site"; lychee --no-ignore --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$t/site"
 
 test:
     uv run --no-sync pytest -n auto --dist worksteal -q

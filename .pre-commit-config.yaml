@@ -19,7 +19,12 @@ repos:
         pass_filenames: false
       - id: ast-grep
         name: ast-grep structural guard
-        entry: ast-grep scan --config sgconfig.yml --no-ignore hidden
+        entry: ast-grep scan --config sgconfig.yml --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent
+        language: system
+        pass_filenames: false
+      - id: ast-grep-test
+        name: ast-grep rule tests
+        entry: ast-grep test --config sgconfig.yml --skip-snapshot-tests
         language: system
         pass_filenames: false
       - id: opa-test

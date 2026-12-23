@@ -24,7 +24,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
 
 ## Consequences
 
-- Zero custom frontend maintenance; `just docs` and CI fail on dead relative links and nav entries that `lychee` finds in the built pages. It doesn't check links with a full URL, including those of this site, links marked `nofollow`, or `404.html`. On macOS it doesn't notice wrong letter case.
+- Zero custom frontend maintenance; `just docs` and CI fail on dead relative links and nav entries that `lychee` finds in the built pages. Among other things, it doesn't check links with a full URL, including those of this site, links marked `nofollow`, relative links with an `@` in the path, URLs inside CSS, or `404.html`. It doesn't notice a slash after a file name, or, on macOS, wrong letter case. It looks up `file://` addresses on the machine that runs it, even in code samples. A `lychee.toml` or `.lycheeignore` in the repository root, even an untracked one, can exclude links.
 
 ## Primary-Source Evidence
 

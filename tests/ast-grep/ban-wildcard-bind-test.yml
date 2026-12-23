@@ -9,6 +9,10 @@ valid:
   - 'bind: ::1'
   - 'range: "2001:db8::/32"'
   - 'time: "10::20"'
+  - 'bind: "fe80::"'
+  - 'arn: "arn:aws:s3:::bucket"'
+  - 'bind: "::ffff:127.0.0.1"'
+  - 'cmd: "echo ::error::x"'
   - |
     note: |
       std::string
@@ -22,10 +26,17 @@ invalid:
   - 'bind: "::"'
   - 'bind: :::20128'
   - 'bind: ":::20128"'
+  - 'port: ":::8080:80"'
+  - 'port: :::53:53/udp'
+  - 'cmd: "serve --listen :::$PORT"'
+  - 'cmd: "serve --listen :::${PORT:-8080}"'
   - 'bind: ::0'
   - 'bind: "[::0]:20128"'
   - 'cmd: "serve --host :: --port 1"'
   - 'cmd: serve --listen=:::20128'
+  - 'cmd: "serve --bind ::; echo done"'
+  - 'cmd: "(serve --bind ::)"'
+  - 'cmd: "serve --bind ::&"'
   - 'bind: "[::]:20128"'
   - "bind: '::'"
   - "bind: '[::]:20128'"

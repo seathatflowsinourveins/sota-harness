@@ -79,7 +79,7 @@ jobs:
       - name: Structural AST guard & workflow lint
         run: |
           ast-grep --version
-          ast-grep scan --config sgconfig.yml --no-ignore hidden
+          ast-grep scan --config sgconfig.yml --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent
           ast-grep test --config sgconfig.yml --skip-snapshot-tests
           actionlint -version
           actionlint
@@ -92,7 +92,7 @@ jobs:
           uv run --no-sync zensical build --clean --strict
           # Outside the checkout, so a link such as ../README.md can't resolve to a file that isn't published.
           mv site "$RUNNER_TEMP/site"
-          lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
+          lychee --no-ignore --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
 
       - name: Run parallel contract test suite (pytest-xdist)
         run: uv run --no-sync pytest -n auto --dist worksteal -q
@@ -535,5 +535,5 @@ jobs:
           uv run --no-sync zensical build --clean --strict
           # Outside the checkout, so a link such as ../README.md can't resolve to a file that isn't published.
           mv site "$RUNNER_TEMP/site"
-          lychee --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
+          lychee --no-ignore --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$RUNNER_TEMP/site"
           uv run --no-sync pytest -n auto --dist worksteal -q

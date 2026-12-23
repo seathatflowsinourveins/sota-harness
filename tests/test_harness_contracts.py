@@ -2732,6 +2732,7 @@ def test_prek_config_declares_all_non_test_script_hooks() -> None:
         "ruff-check",
         "ty-check",
         "ast-grep",
+        "ast-grep-test",
         "opa-test",
         "actionlint",
         "zizmor",
