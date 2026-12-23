@@ -534,8 +534,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8"
           cp -R site "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8/sota-harness"
 
-      # Last on purpose: the action does not verify the lychee binary that it downloads, so no gate of this run follows.
-      - name: Check the links in the built docs (lychee, offline)
+      # Last on purpose: the action does not verify the lychee binary that it downloads, so no gate of this job follows.
+      - name: Look for dead links in the built docs (lychee, offline)
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           workingDirectory: ${{ runner.temp }}/pages/1/2/3/4/5/6/7/8
