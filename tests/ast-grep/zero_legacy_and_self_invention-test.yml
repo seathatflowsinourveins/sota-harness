@@ -1,0 +1,135 @@
+# One file for both rules: if an ignore pattern hides it, ast-grep finds no tests and fails.
+id: ban-legacy-imports
+valid:
+  - import pytest
+  - from pydantic_ai import Agent
+  - from dashboards import langgraph_panel
+  - from dashboards import panel as langgraph
+  - import json as autogen_core
+  - import dashboards, my_litellm
+invalid:
+  - import litellm
+  - import os, litellm
+  - import litellm.utils
+  - import mlflow.langchain
+  - from mlflow.langchain import log_model
+  - from mlflow import langchain
+  - from mlflow import langchain as integration
+  - from mlflow import (tracking, litellm)
+  - from mlflow import ｌangchain
+  - import litellm as x
+  - import os, litellm.utils as x
+  - import autogen_agentchat
+  - from autogen_core import Agent
+  - import autogen_ext
+  - from autogen_ext.models import openai
+  - from langchain_core.messages import HumanMessage
+  - from litellm .utils import example
+  - import litellm . utils
+  - import ａutogen_core as backend
+  - from ｌitellm.utils import example
+  - "from litellm\\\n  .utils import example"
+  - import langchain
+  - import langgraph
+  - import crewai
+  - import autogen
+  - import pyautogen
+  - import semantic_kernel
+  - import yfinance
+  - import backtrader
+  - import vectorbt
+  - import talib
+  - import ta_lib
+  - import streamlit
+  - import dash
+  - import ccxt
+---
+id: ban-wildcard-bind
+valid:
+  - 'bind: "127.0.0.1"'
+  - 'bind: "[::1]:20128"'
+  - 'version: "10.0.0.0"'
+  - 'range: "10.0.0.0/8"'
+  - 'code: "s[-1::-1]"'
+  - 'note: "std::string"'
+  - 'url: "http://[::1]:20128"'
+  - 'bind: "::1"'
+  - 'bind: ::1'
+  - 'range: "2001:db8::/32"'
+  - 'time: "10::20"'
+  - 'bind: "fe80::"'
+  - 'arn: "arn:aws:s3:::bucket"'
+  - 'bind: "::ffff:127.0.0.1"'
+  - 'bind: "0::1"'
+  - 'bind: "0:0:0:0:0:0:0:1"'
+  - 'mac: "00:00:00:00:00:00"'
+  - 'time: "00:00:00"'
+  - 'name: "a-b::c"'
+  - 'cmd: "echo ::error::x"'
+  - |
+    note: |
+      std::string
+invalid:
+  - 'bind: 0.0.0.0'
+  - 'bind: 00.0.0.0'
+  - 'bind: 0.0.0.0.'
+  - 'bind: "0.0.0.0.nip.io"'
+  - 'url: "http://app.0.0.0.0.nip.io"'
+  - 'bind: "0.0.0.0.8080"'
+  - 'bind: "0.0.0.0:20128"'
+  - "bind: '0.0.0.0'"
+  - 'bind: "::"'
+  - 'bind: :::20128'
+  - 'bind: ":::20128"'
+  - 'port: ":::8080:80"'
+  - 'port: ":::{{ port }}:80"'
+  - 'port: :::53:53/udp'
+  - 'cmd: "serve --listen :::$PORT"'
+  - 'cmd: "serve --listen :::${PORT:-8080}"'
+  - 'bind: ::0'
+  - 'bind: 0::0'
+  - 'bind: "0::"'
+  - 'bind: "[0::0]:20128"'
+  - 'bind: "::0:0"'
+  - 'bind: "0:0::0"'
+  - 'bind: "0:0:0:0:0:0:0:0"'
+  - 'bind: "[0:0:0:0:0:0:0:0]:20128"'
+  - 'bind: "[::0]:20128"'
+  - 'cmd: "serve --host :: --port 1"'
+  - 'cmd: "python -m http.server -b:: 8100"'
+  - 'cmd: "serve -b::0 8100"'
+  - 'cmd: "serve -l:::8100"'
+  - 'cmd: "iperf3 -sB::"'
+  - 'cmd: "ssh -NL:::80:h:80 x"'
+  - 'cmd: "serve --listen :::\"$PORT\""'
+  - 'cmd: "serve --listen :::%(ENV_PORT)s"'
+  - 'cmd: serve --listen=:::20128'
+  - 'cmd: "serve --bind ::; echo done"'
+  - 'cmd: "(serve --bind ::)"'
+  - 'cmd: "serve --bind ::&"'
+  - 'bind: "[::]:20128"'
+  - "bind: '::'"
+  - "bind: '[::]:20128'"
+  - 'arg: --listen=[::]:20128'
+  - 'url: "http://[::]:20128"'
+  - |
+    cmd: |
+      serve --host 0.0.0.0
+  - |
+    cmd: >
+      serve --host 0.0.0.0
+  - |
+    cmd: |
+      serve --listen [::]:20128
+  - |
+    bind: |-
+      ::
+  - |
+    bind: >-
+      ::
+  - |
+    cmd: |
+      python -m http.server -b:: 8100
+  - |
+    cmd: |
+      serve --listen :::"${PORT:-80}"

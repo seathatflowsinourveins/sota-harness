@@ -23,10 +23,11 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
-# lychee reads the site outside the checkout, so ../README.md can't resolve to a file that isn't published.
+# lychee reads the site outside the checkout and under its published path, so a link can't resolve to a file that
+# isn't published, such as ../README.md or ../site/index.html.
 docs:
     uv run --no-sync zensical build --clean --strict
-    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/site"; lychee --no-ignore --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'site/404\.html$' "$t/site"
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; mv site "$t/sota-harness"; lychee --no-ignore --offline --include-fragments --include-verbatim --index-files index.html --no-progress --exclude-path 'sota-harness/404\.html$' "$t/sota-harness"
 
 test:
     uv run --no-sync pytest -n auto --dist worksteal -q
