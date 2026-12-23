@@ -1,0 +1,3 @@
+# Lockfiles made up more than half of the semantic chunks, and nobody searches them.
+uv.lock
+mise.lock

@@ -2,10 +2,20 @@ id: ban-legacy-imports
 language: python
 severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
+utils:
+  banned-module:
+    kind: dotted_name
+    any:
+      # Any part of the name, as in `mlflow.langchain`. Spaces or a line break before a dot don't matter.
+      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
+      - regex: '[^\x00-\x7F]'
 rule:
   any:
-    - { kind: import_statement, regex: '\b(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
-    - { kind: import_from_statement, regex: '^from\s+(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)\b' }
+    - kind: import_statement
+    - kind: import_from_statement
+  # An alias after `as` is no dotted_name, so it may have any name.
+  has: { matches: banned-module, stopBy: end }
 ---
 id: ban-wildcard-bind
 language: yaml

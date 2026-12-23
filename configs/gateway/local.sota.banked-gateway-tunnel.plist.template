@@ -28,6 +28,7 @@
     <string>-o</string><string>IdentitiesOnly=yes</string>
     <string>-o</string><string>UserKnownHostsFile="REPLACE_WITH_KNOWN_HOSTS"</string>
     <string>-o</string><string>BatchMode=yes</string>
+    <string>-o</string><string>ConnectTimeout=8</string>
     <string>-o</string><string>StrictHostKeyChecking=yes</string>
     <string>-o</string><string>GatewayPorts=no</string>
     <string>-o</string><string>ExitOnForwardFailure=yes</string>

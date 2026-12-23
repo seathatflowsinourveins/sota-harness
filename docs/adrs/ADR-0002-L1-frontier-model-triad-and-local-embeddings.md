@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-22
+date: 2026-12-23
 layer: L1
 ---
 
@@ -36,7 +36,7 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 ## Consequences
 
 - `policy/sota_harness.rego` rejects any superseded model slug from active configuration.
-- Independent cross-family blind reviews remain guaranteed across Anthropic, OpenAI, and Google.
+- Independent cross-family blind reviews across Anthropic, OpenAI, and Google are required by `REVIEW.md` before every merge. GitHub does not enforce them (ADR-0008).
 
 ## Primary-Source Evidence
 
