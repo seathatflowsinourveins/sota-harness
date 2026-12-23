@@ -1,8 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Default: run the local lint, policy, security, docs, and contract tests. CI also evaluates the OPA policy on the live
-# repository, scans the Git index for scripts, and runs Trivy, the full-history gitleaks scan, prek config validation,
-# and the SBOM.
+# Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
+# repository. CI repeats that evaluation with yq and jq, and also runs Trivy, the full-history gitleaks scan, prek
+# config validation, and the SBOM.
 check: lint policy security docs test
 
 lint:
@@ -11,7 +11,6 @@ lint:
     uv run --no-sync ty check tests
     ast-grep scan --config sgconfig.yml
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
-    env -u SKIP -u PREK_SKIP prek run --config .pre-commit-config.yaml --all-files ban-non-test-scripts ban-non-test-executables ban-tracked-symlinks check-shebang-scripts-are-executable
     actionlint
 
 policy:

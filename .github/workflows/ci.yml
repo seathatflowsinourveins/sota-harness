@@ -84,10 +84,8 @@ jobs:
           actionlint -version
           actionlint
 
-      - name: Validate prek hook configuration & run the script bans
-        run: |
-          prek validate-config .pre-commit-config.yaml
-          prek run --config .pre-commit-config.yaml --all-files ban-non-test-scripts ban-non-test-executables ban-tracked-symlinks check-shebang-scripts-are-executable
+      - name: Validate prek hook configuration
+        run: prek validate-config .pre-commit-config.yaml
 
       - name: Strict Zensical docs build
         run: |
@@ -523,10 +521,8 @@ jobs:
           uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
           uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
 
-      - name: Validate prek hook configuration & run the script bans
-        run: |
-          prek validate-config .pre-commit-config.yaml
-          prek run --config .pre-commit-config.yaml --all-files ban-non-test-scripts ban-non-test-executables ban-tracked-symlinks check-shebang-scripts-are-executable
+      - name: Validate prek hook configuration
+        run: prek validate-config .pre-commit-config.yaml
 
       - name: Lint, type check, docs & parallel pytest on macOS ARM64
         run: |

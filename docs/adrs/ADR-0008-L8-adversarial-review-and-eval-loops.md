@@ -43,8 +43,9 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
         --log-dir "${TMPDIR:-/tmp}/inspect-logs"
     )
     ```
-- **Parallel Verification:** `pytest` (`9.2.0`) + **`pytest-xdist` (`3.9.0`, `MIT`)** running `-n auto --dist worksteal -q` on both `ubuntu-latest` and `macos-15`, paired with `Hypothesis` (`6.174.1`, locked in `uv.lock`). A property test in `tests/test_harness_contracts.py` evaluates the live `policy/sota_harness.rego` with `opa eval` on generated input:
+- **Parallel Verification:** `pytest` (`9.2.0`) + **`pytest-xdist` (`3.9.0`, `MIT`)** running `-n auto --dist worksteal -q` on both `ubuntu-latest` and `macos-15`, paired with `Hypothesis` (`6.174.1`, locked in `uv.lock`). Two property tests in `tests/test_harness_contracts.py` evaluate the live `policy/sota_harness.rego` with `opa eval` on generated input:
   - **Banned packages:** requirement lines with mixed case, `-`/`_`/`.` separators, extras, version specifiers, markers, and URLs. OPA must deny exactly those whose PyPA `packaging` canonical name is in `UPSTREAM_MANIFEST.toml` `[banned_packages].names`.
+  - **Binds:** IPv4 and IPv6 `host:port` addresses. OPA must deny exactly the hosts other than `127.0.0.1` and `::1`, and the ports in `[layers.L10_L11].forbidden_ports`.
   - **Settings:** `max_examples=25`, `derandomize=True` (a fixed seed), and `database=None` (no example database for parallel workers to share). They use no network.
 - **Native Review Lifecycle:**
   1. **Before the PR:** Run `just check`, then `/code-review`. It follows the root `REVIEW.md` from the default branch on `origin`, so a PR is not reviewed under its own `REVIEW.md` changes. `claude ultrareview --no-post` (`just review-ultra`) is optional; it runs in Anthropic's cloud, needs a claude.ai sign-in, and may use paid credits. Run parallel work in isolated worktrees with `claude --bg --worktree` and use `claude rm` only after ADR-0003 permits removal.
