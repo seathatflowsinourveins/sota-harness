@@ -20,7 +20,7 @@ Multi-model agentic governance requires current frontier models across three ind
 
 Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTREAM_MANIFEST.toml`):
 
-- **Anthropic:** `claude-opus-5-6` (`anthropic_primary`, autonomous engineering and architecture) and `claude-sonnet-5-6` (`anthropic_companion`) via `Claude Code 2.1.356`.
+- **Anthropic:** `claude-opus-5-6` (`anthropic_primary`, autonomous engineering and architecture) and `claude-sonnet-5-6` (`anthropic_companion`) via `Claude Code 2.1.357`.
 - **OpenAI:** `gpt-6.3-astra` (`openai_primary`, `model_reasoning_effort="high"` by default, `service_tier="default"`, `fast_mode=false`) via `Codex 0.179.0`.
 - **Google:** `gemini-4-neon` (`google_primary`), `gemini-4-carbon` (`google_long_horizon`), and `gemini-4-hydrogen` (`google_fast`) via `AGY 1.6.1`, plus `gemini-helium` (`google_executor`) for focused executor tasks only.
     - **Focused executor (`google_executor`):** `gemini-helium` carries out well-scoped steps that are already planned, such as searches, file edits, builds, and test runs. Architecture, complex engineering, and blind reviews stay with the flagship models `claude-opus-5-6`, `gpt-6.3-astra`, and `gemini-4-neon`. A Helium verdict does not count as the review that `REVIEW.md` requires.
