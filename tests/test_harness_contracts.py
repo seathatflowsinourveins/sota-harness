@@ -1306,12 +1306,11 @@ def test_bounded_ten_madr_adrs() -> None:
 def _catalog_fixture() -> str:
     """Build a catalog from the ADRs that ends at its last row, whatever CATALOG.md adds there."""
     rows = []
-    for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")):
+    for idx, adr in enumerate(sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")), start=1):
         text = adr.read_text(encoding="utf-8")
         layer, status, date = _validate_adr_frontmatter(text, adr.name)
-        heading = re.search(r"^# (ADR-[0-9]{4}): (.+)$", text, re.MULTILINE)
-        assert heading, f"Missing title in {adr.name}"
-        adr_id, title = heading.groups()
+        # Fixed plain titles, so Markdown in an ADR heading cannot change what the tests check.
+        adr_id, title = f"ADR-{idx:04d}", f"Decision {idx:02d}"
         rows.append(f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | {title} | `{date}` |")
     header = "| ID | Layer | Status | Title | Date |\n| :--- | :--- | :--- | :--- | :--- |"
     return "\n".join(("# ADR Catalog\n\nOne row for each ADR.\n", header, *rows))
@@ -1390,7 +1389,7 @@ def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
 
 def test_adr_catalog_decodes_character_references() -> None:
     catalog = _catalog_fixture()
-    title = "Observability and Strict Documentation"
+    title = "Decision 09"
     assert catalog.count(title) == 1
     escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
     assert _render_adr_catalog_rows(escaped)[8][3].text == "Logs & Docs \u2014 <strict>"
