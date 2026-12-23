@@ -42,6 +42,12 @@ default allow := false
 
 normalize_pkg(name) := regex.replace(regex.replace(lower(trim_space(name)), `[\s\[(<>=!~;@].*$`, ""), `[-_.]+`, "-")
 
+valid_port(port) if {
+	port == floor(port)
+	port >= 1
+	port <= 65535
+}
+
 allow if {
 	is_array(input.non_test_script_files)
 	is_array(input.dependencies)
@@ -167,6 +173,13 @@ deny contains msg if {
 	some port in input.bound_ports
 	not is_number(port)
 	msg := sprintf("bound_ports entries must be numbers, got %v", [port])
+}
+
+deny contains msg if {
+	some port in input.bound_ports
+	is_number(port)
+	not valid_port(port)
+	msg := sprintf("bound_ports entries must be integers from 1 to 65535, got %v", [port])
 }
 
 deny contains msg if {

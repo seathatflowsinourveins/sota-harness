@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import functools
 import hashlib
@@ -17,6 +18,8 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+from collections import defaultdict
+from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -30,6 +33,8 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from zensical.config import parse_config
+from zensical.markdown.render import render
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -418,6 +423,11 @@ EVAL_BANKED_COMMAND = (
     "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- "
     f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
 )
+EVAL_PROMPTFOO_COMMAND = (
+    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" DOTENV_PATH=/dev/null '
+    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
+    f"promptfoo eval --config {OFFLINE_EVAL} --no-write --no-cache --no-share"
+)
 EVAL_BANKED_FIXED_ENV = {
     "BANKED_EVAL_KEY_NAME": "OMNIROUTE_MASTER_API_KEY",
     "DOTENV_PATH": "/dev/null",
@@ -703,8 +713,10 @@ def _extract_evidence_section(text: str) -> str:
 
 
 def _is_claude_agent_path(rel: str) -> bool:
-    parts = PurePosixPath(rel).parts
-    return rel.endswith(".md") and any(
+    # Case-folded because a case-insensitive filesystem loads `.claude/Agents/` as agents too.
+    folded = rel.casefold()
+    parts = PurePosixPath(folded).parts
+    return folded.endswith(".md") and any(
         parts[i : i + 2] == (".claude", "agents") for i in range(len(parts) - 1)
     )
 
@@ -766,6 +778,44 @@ def _loads_yaml_strict(text: str, label: str) -> object:
         return yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506
     except ValueError as exc:
         raise ValueError(f"{exc} in {label}") from exc
+
+
+def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str, str]:
+    """Return the metadata, the raw YAML, and the body of a Markdown file."""
+    assert text.startswith("---\n"), f"Missing YAML frontmatter in {label}"
+    match = FRONTMATTER_RE.match(text)
+    assert match is not None, f"Unclosed YAML frontmatter in {label}"
+    raw_yaml, body = match.groups()
+    # An empty first block would make the regex run on to a later `---` line.
+    assert re.search(r"^---", raw_yaml, re.MULTILINE) is None, (
+        f"Empty or misclosed YAML frontmatter in {label}"
+    )
+    meta = _loads_yaml_strict(raw_yaml, label)
+    assert isinstance(meta, dict), f"Frontmatter must be a mapping in {label}"
+    return meta, raw_yaml, body
+
+
+def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
+    """Return the layer, status, and ISO date of an ADR with valid frontmatter."""
+    metadata, raw_yaml, _ = _parse_frontmatter(text, label)
+    assert set(metadata) == {"status", "date", "layer"}, (
+        f"Unexpected frontmatter keys in {label}: {sorted(map(str, metadata))}"
+    )
+    status, layer, date = metadata["status"], metadata["layer"], metadata["date"]
+    assert status == "accepted", f"Status is not accepted in {label}: {status!r}"
+    assert isinstance(layer, str) and layer.strip() == layer and bool(layer), (
+        f"Invalid layer in {label}: {layer!r}"
+    )
+    dates = re.findall(r"^date: (.*)$", raw_yaml, re.MULTILINE)
+    # `fromisoformat` alone also takes other forms, such as `20261223`. YAML joins an indented
+    # next line to the date, and `isinstance` would let the resulting `datetime` through.
+    assert (
+        len(dates) == 1
+        and re.fullmatch(ISO_DATE, dates[0])
+        and type(date) is datetime.date
+        and date == datetime.date.fromisoformat(dates[0])
+    ), f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {dates}"
+    return layer, "accepted", date.isoformat()
 
 
 def _loads_gateway_yaml_strict(text: str, label: str) -> object:
@@ -968,6 +1018,7 @@ def test_strict_loaders_reject_duplicate_keys() -> None:
 def test_is_claude_agent_path_handles_newlines_and_nesting() -> None:
     assert _is_claude_agent_path(".claude/agents/a\nb.md")
     assert _is_claude_agent_path("pkg/.claude/agents/sub/x.md")
+    assert _is_claude_agent_path(".Claude/Agents/x.MD")
     assert not _is_claude_agent_path(".claude/agents/readme.txt")
     assert not _is_claude_agent_path("docs/agents/foo.md")
 
@@ -1065,6 +1116,26 @@ def test_governance_docs_enforce_evidence_and_script_ban() -> None:
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
 
 
+def test_governance_docs_keep_the_freeze_date_and_review_limits() -> None:
+    for rel, phrases in (
+        (
+            "AGENTS.md",
+            (f"under freeze until `{CANONICAL_FREEZE_LIFT_NOT_BEFORE}` at the earliest",),
+        ),
+        (
+            "REVIEW.md",
+            (
+                "`same_family_waiver_permitted = false`",
+                "`max_fix_rounds = 2`",
+                "(never `--admin`, never `--no-verify`, never force-push)",
+            ),
+        ),
+    ):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for phrase in phrases:
+            assert phrase in text, f"Missing {phrase!r} in {rel}"
+
+
 def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
     fleet = tomllib.loads(
         (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
@@ -1088,39 +1159,204 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         )
 
 
+@dataclasses.dataclass
+class _Cell:
+    tag: str
+    text: str = ""
+    markup: list[str] = dataclasses.field(default_factory=list)
+    href: str | None = None
+    link_text: str = ""
+
+
+class _TableParser(HTMLParser):
+    """Collect the table cells in rendered HTML, and refuse nested or misplaced table parts."""
+
+    PARENTS: dict[str, tuple[str | None, ...]] = {
+        "table": (None,),
+        "thead": ("table",),
+        "tbody": ("table",),
+        "tr": ("thead", "tbody"),
+        "th": ("tr",),
+        "td": ("tr",),
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables = 0
+        self.rows: dict[str, list[list[_Cell]]] = {"thead": [], "tbody": []}
+        self.open_tags: list[str] = []
+        self.cell: _Cell | None = None
+        self.in_link = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.PARENTS:
+            parent = self.open_tags[-1] if self.open_tags else None
+            assert parent in self.PARENTS[tag], f"Unexpected <{tag}> inside <{parent}>"
+            self.open_tags.append(tag)
+            if tag == "table":
+                self.tables += 1
+            elif tag == "tr":
+                self.rows[self.open_tags[-2]].append([])
+            elif tag in ("th", "td"):
+                self.cell = _Cell(tag)
+                self.rows[self.open_tags[-3]][-1].append(self.cell)
+        elif self.cell:
+            self.cell.markup.append(tag)
+            if tag == "a":
+                self.cell.href = dict(attrs).get("href")
+                self.in_link = True
+        else:
+            assert not self.open_tags, f"Unexpected <{tag}> in a table outside its cells"
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.PARENTS:
+            assert self.open_tags and self.open_tags.pop() == tag, f"Unexpected </{tag}>"
+            self.cell = None
+        elif tag == "a":
+            self.in_link = False
+
+    def handle_data(self, data: str) -> None:
+        if self.cell:
+            self.cell.text += data
+            if self.in_link:
+                self.cell.link_text += data
+        else:
+            assert not self.open_tags or not data.strip(), f"Text outside table cells: {data!r}"
+
+
+def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
+    """Return the body rows of the one table that Zensical renders from CATALOG.md."""
+    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
+    # Each pytest-xdist worker is a separate process, and no other test uses that global.
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    parser = _TableParser()
+    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
+    # With `convert_charrefs`, the parser holds back trailing text until it is closed.
+    parser.close()
+    assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
+    assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
+    head, body = parser.rows["thead"], parser.rows["tbody"]
+    assert [[(cell.tag, cell.text) for cell in row] for row in head] == [
+        [("th", name) for name in ("ID", "Layer", "Status", "Title", "Date")]
+    ], f"Unexpected CATALOG.md table header: {head}"
+    assert len(body) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(body)}"
+    for row in body:
+        assert [cell.tag for cell in row] == ["td"] * 5, f"Malformed CATALOG.md row: {row}"
+        adr, layer, status, title, date = row
+        # Equal texts mean that the cell holds nothing outside its single link.
+        assert (
+            adr.markup == ["a"]
+            and adr.text == adr.link_text
+            and re.fullmatch(r"ADR-[0-9]{4}", adr.text)
+            and adr.href
+            and adr.href.startswith(f"{adr.text}-")
+        ), f"CATALOG.md ID / link mismatch: {adr}"
+        # Text alone would hide markup that changes the meaning, such as a struck-through status.
+        assert [layer.markup, status.markup, date.markup] == [["code"], [], ["code"]], (
+            f"Unexpected markup in CATALOG.md row: {row}"
+        )
+        assert title.text.strip(), f"Empty CATALOG.md title: {row}"
+    return body
+
+
+def _check_adr_catalog(catalog: str) -> None:
+    expected = [
+        (adr.name, *_validate_adr_frontmatter(adr.read_text(encoding="utf-8"), adr.name))
+        for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
+    ]
+    rows = [
+        (adr.href, layer.text, status.text, date.text)
+        for adr, layer, status, _, date in _render_adr_catalog_rows(catalog)
+    ]
+    assert rows == expected, "CATALOG.md / ADR drift"
+
+
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
-    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
-        assert text.startswith("---\n"), f"Missing YAML frontmatter in {adr.name}"
-        assert "\nstatus: accepted\n" in text, f"Missing accepted status in {adr.name}"
-        front_matter = FRONTMATTER_RE.match(text)
-        assert front_matter is not None, f"Unclosed YAML frontmatter in {adr.name}"
-        # An empty first block would make the regex run on to a later `---` line.
-        assert re.search(r"^---", front_matter[1], re.MULTILINE) is None, (
-            f"Empty or misclosed YAML frontmatter in {adr.name}"
-        )
-        metadata = _loads_yaml_strict(front_matter[1], adr.name)
-        assert isinstance(metadata, dict), f"Frontmatter is not a mapping in {adr.name}"
-        dates = re.findall(r"^date: (.*)$", front_matter[1], re.MULTILINE)
-        # `fromisoformat` alone also takes other forms, such as `20261223`. YAML joins an indented
-        # next line to the date, and `isinstance` would let the resulting `datetime` through.
-        assert (
-            len(dates) == 1
-            and re.fullmatch(ISO_DATE, dates[0])
-            and type(metadata.get("date")) is datetime.date
-            and metadata["date"] == datetime.date.fromisoformat(dates[0])
-        ), f"Expected one YYYY-MM-DD date in the frontmatter of {adr.name}, got {dates}"
-        assert "\nlayer: " in text, f"Missing layer frontmatter in {adr.name}"
         for section in REQUIRED_MADR_SECTIONS:
             assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
         assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
-        assert adr.name in catalog, f"ADR missing from CATALOG.md: {adr.name}"
+    _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
+
+
+def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
+    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8").rstrip()
+    intro, table = catalog.split("\n\n| ID |")
+    table = f"| ID |{table}"
+    row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
+    duplicate = "  " + row.replace("| accepted |", "| proposed |")
+    assert "| proposed |" in duplicate
+    for broken, error in (
+        (catalog.replace(row, f"\n{row}"), "exactly 10 CATALOG.md rows, got 8"),
+        (catalog.replace(row, f"{row}\n{duplicate}"), "exactly 10 CATALOG.md rows, got 11"),
+        (f"{catalog}\n{duplicate}\n", "exactly 10 CATALOG.md rows, got 11"),
+        (f"{intro}\n{table}", "one CATALOG.md table, got 0"),
+        (f"{intro}\n\u00a0\n{table}", "one CATALOG.md table, got 0"),
+        (f"{catalog}\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 11"),
+        (f"{catalog}\n\u00a0\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 12"),
+        (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
+        (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
+        (catalog.replace("| [ADR-0009]", "| see [ADR-0009]"), "ID / link mismatch"),
+        (catalog.replace("| [ADR-0009]", "| [ADR-0008]"), "ID / link mismatch"),
+        (catalog.replace(row, row.replace("accepted", "~~accepted~~")), "Unexpected markup"),
+        (catalog.replace(row, row.replace("accepted", "proposed")), "ADR drift"),
+        (catalog.replace(row, row.replace("`L9`", "`L8`")), "ADR drift"),
+    ):
+        assert broken != catalog
+        with pytest.raises(AssertionError, match=error):
+            _check_adr_catalog(broken)
+    with pytest.raises(AssertionError, match="Unexpected <table> inside <td>"):
+        _TableParser().feed("<table><tbody><tr><td><table>")
+
+
+def test_adr_catalog_decodes_character_references() -> None:
+    catalog = (REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8")
+    title = "Observability and Strict Documentation"
+    assert catalog.count(title) == 1
+    escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
+    assert _render_adr_catalog_rows(escaped)[8][3].text == "Logs & Docs \u2014 <strict>"
+
+
+VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n\n# ADR\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ("status: accepted\n", "", "Unexpected frontmatter keys"),
+        ("status: accepted", "status: proposed", "Status is not accepted"),
+        ("layer: L0", 'layer: ""', "Invalid layer"),
+        ("layer: L0", "layer:", "Invalid layer"),
+        ("layer: L0", 'layer: " L0"', "Invalid layer"),
+        ("layer: L0", "layer: L0\nowner: x", "Unexpected frontmatter keys"),
+        ("date: 2026-12-23", 'date: "2026-12-23"', "Expected one YYYY-MM-DD date"),
+        ("status: accepted\ndate: 2026-12-23\nlayer: L0\n", "", "Empty or misclosed"),
+        ("---\nstatus", "status", "Missing YAML frontmatter"),
+    ],
+)
+def test_malformed_adr_frontmatter_is_refused(old: str, new: str, error: str) -> None:
+    assert VALID_ADR_FRONTMATTER.count(old) == 1
+    # The body repeats valid lines, so a check that searches the whole file would accept them.
+    body = "\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n"
+    text = VALID_ADR_FRONTMATTER.replace(old, new) + body
+    with pytest.raises(AssertionError, match=error):
+        _validate_adr_frontmatter(text, "ADR-test.md")
+
+
+def test_valid_adr_frontmatter_spellings_are_accepted(tmp_path: Path) -> None:
+    expected = ("L0", "accepted", "2026-12-23")
+    quoted = VALID_ADR_FRONTMATTER.replace("status: accepted", 'status: "accepted"')
+    crlf = tmp_path / "ADR-crlf.md"
+    crlf.write_bytes(VALID_ADR_FRONTMATTER.replace("\n", "\r\n").encode())
+    # `read_text` normalizes the line endings, as it does for the tracked ADRs.
+    for text in (VALID_ADR_FRONTMATTER, quoted, crlf.read_text(encoding="utf-8")):
+        assert _validate_adr_frontmatter(text, "ADR-test.md") == expected
 
 
 def _nav_entries(node: object) -> list[str]:
@@ -1440,17 +1676,13 @@ def test_project_claude_settings_and_agents() -> None:
     )
     for rel in sorted(tracked_agents):
         agent_path = REPO_ROOT / rel
-        text = agent_path.read_text(encoding="utf-8")
-        match = FRONTMATTER_RE.match(text)
-        assert match is not None, f"Invalid YAML frontmatter in {rel}"
-        meta = _loads_yaml_strict(match.group(1), rel)
-        body = match.group(2)
-        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
+        meta, _, body = _parse_frontmatter(agent_path.read_text(encoding="utf-8"), rel)
         assert set(meta.keys()) == EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS[agent_path.stem], (
             f"Unexpected frontmatter keys in {rel}: {sorted(meta.keys())}"
         )
         assert meta.get("name") == agent_path.stem
-        assert isinstance(meta.get("description"), str) and meta["description"].strip()
+        description = meta["description"]
+        assert isinstance(description, str) and description.strip()
         assert meta.get("model") == "claude-opus-5-6"
         assert meta.get("effort") == EXPECTED_CLAUDE_AGENT_EFFORT[agent_path.stem], rel
         expected_tools, expected_disallowed = EXPECTED_CLAUDE_AGENT_TOOLS[agent_path.stem]
@@ -1476,19 +1708,19 @@ def test_project_claude_skills_contract() -> None:
     )
     for rel in sorted(modes):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        match = FRONTMATTER_RE.match(text)
-        assert match is not None, f"Invalid YAML frontmatter in {rel}"
-        meta = _loads_yaml_strict(match.group(1), rel)
-        assert isinstance(meta, dict), f"Frontmatter must be a mapping in {rel}"
+        meta, _, body = _parse_frontmatter(text, rel)
         assert set(meta) == {"name", "description"}, f"Unexpected frontmatter keys in {rel}"
-        assert meta["name"] == Path(rel).parent.name, f"Skill name must match its folder: {rel}"
-        assert isinstance(meta["description"], str) and meta["description"].strip(), rel
+        name, description = meta["name"], meta["description"]
+        assert isinstance(name, str) and name == Path(rel).parent.name, (
+            f"Skill name must match its folder: {rel}"
+        )
+        assert isinstance(description, str) and description.strip(), rel
         for ref in ("just gateway-validate", "just check", "REVIEW.md"):
             # A sentence may end right after the reference, but a longer name must not match.
             ref_re = rf"(?<![A-Za-z0-9_.:~/-]){re.escape(ref)}(?![A-Za-z0-9_:~/-]|\.[A-Za-z0-9_])"
-            assert re.search(ref_re, match.group(2)), f"Missing {ref} reference in {rel}"
+            assert re.search(ref_re, body), f"Missing {ref} reference in {rel}"
         # The decoded values are scanned too, because YAML escapes hide text from a raw scan.
-        for scanned in (text, meta["name"], meta["description"]):
+        for scanned in (text, name, description):
             ports = FORBIDDEN_PORTS & {int(number) for number in re.findall(r"\d+", scanned)}
             assert ports == set(), f"Forbidden ports in {rel}: {sorted(ports)}"
             legacy = [found.group(0) for found in LEGACY_PROSE_RE.finditer(scanned)]
@@ -2393,6 +2625,43 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {"OMNIROUTE_MASTER_API_KEY"}
 
 
+def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None:
+    dump = subprocess.check_output([_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    recipe = json.loads(dump)["recipes"]["eval-promptfoo"]
+    assert recipe["body"] == [[EVAL_PROMPTFOO_COMMAND]]
+    assert recipe["dependencies"] == []
+    marker = "SYNTHETIC_KEY_MARKER"
+    fixed = {k: v for k, v in EVAL_BANKED_FIXED_ENV.items() if k != "BANKED_EVAL_KEY_NAME"}
+    # Only names, the fixed values, and a marker count are recorded, never another value.
+    promptfoo = (
+        f"printf '%s\\n' \"$*\" > '{tmp_path}/args'\n"
+        f"/usr/bin/env | cut -d= -f1 > '{tmp_path}/names'\n"
+        f"/usr/bin/env | grep -E '^({'|'.join(fixed)})=' > '{tmp_path}/values'\n"
+        f"/usr/bin/env | grep -c {marker} > '{tmp_path}/markers' || true"
+    )
+    hostile = {
+        **{name: f"{value}-{marker}" for name, value in HOSTILE_EVAL_ENV.items()},
+        "OMNIROUTE_MASTER_API_KEY": marker,
+        "DOTENV_PATH": f"{tmp_path}/{marker}.env",
+        "NO_PROXY": marker,
+        "no_proxy": marker,
+        "PROMPTFOO_DISABLE_TELEMETRY": "false",
+        "SHELLOPTS": "xtrace",
+    }
+    res = _run_just_with_stubs("eval-promptfoo", tmp_path, {"promptfoo": promptfoo}, hostile)
+    assert res.returncode == 0, res.stderr
+    assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
+    assert marker not in res.stdout + res.stderr, "An inherited value was printed"
+
+    def lines(name: str) -> list[str]:
+        return (tmp_path / name).read_text(encoding="utf-8").splitlines()
+
+    assert lines("args") == [f"eval --config {OFFLINE_EVAL} --no-write --no-cache --no-share"]
+    assert set(lines("values")) == {f"{name}={value}" for name, value in fixed.items()}
+    assert set(lines("names")) - SHELL_OWN_NAMES == {"PATH", "HOME", "TMPDIR", *fixed}
+    assert lines("markers") == ["0"]
+
+
 def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2652,7 +2921,9 @@ def test_manifest_matches_locked_uv_versions() -> None:
         "hypothesis": manifest["layers"]["L8"]["pins"]["hypothesis"],
         "opentelemetry-api": manifest["layers"]["L9"]["pins"]["opentelemetry_api"],
         "opentelemetry-sdk": manifest["layers"]["L9"]["pins"]["opentelemetry_sdk"],
-        "mlflow": manifest["layers"]["L9"]["pins"]["mlflow"],
+        "mlflow-skinny": manifest["layers"]["L9"]["pins"]["mlflow_skinny"],
+        "alembic": manifest["layers"]["L9"]["pins"]["alembic"],
+        "sqlalchemy": manifest["layers"]["L9"]["pins"]["sqlalchemy"],
         "zensical": manifest["layers"]["L9"]["pins"]["zensical"],
         "ruff": manifest["layers"]["L7"]["pins"]["ruff"],
         "ty": manifest["layers"]["L7"]["pins"]["ty"],
@@ -2667,15 +2938,27 @@ def test_manifest_matches_locked_uv_versions() -> None:
 
 def test_mise_lock_tracked_and_covers_all_tools() -> None:
     assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
-    tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
+    mise_cfg = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
+    assert mise_cfg["settings"]["locked"] is True, "mise must install only what mise.lock has"
+    tools = mise_cfg["tools"]
     locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
     assert tools, "mise.toml [tools] must be non-empty"
     assert set(locked) == set(tools), (
         f"mise.lock / mise.toml tool drift: {sorted(set(locked) ^ set(tools))}"
     )
+    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "layers"
+    ]
+    # mise itself is not one of its own tools, and the manifest does not pin Python.
+    pins = {name: pin for name, pin in layers["L0"]["pins"].items() if name != "mise"}
+    for name, pin in layers["L7"]["pins"].items():
+        pins["github:quint-co/quint" if name == "quint" else name.replace("_", "-")] = pin
+    assert {name: pin for name, pin in tools.items() if name != "python"} == pins, (
+        "UPSTREAM_MANIFEST.toml / mise.toml pin drift"
+    )
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
-        # mise.toml names only a minor version of Python, so the patch may differ (ADR-0007).
+        # mise.toml names only a minor version of Python. The workflow test compares the patch.
         version, patch = entries[0]["version"], r"\.[0-9]+" if tool == "python" else ""
         assert re.fullmatch(re.escape(tools[tool]) + patch, version), (
             f"mise.lock has {tool} {version}, but mise.toml requests {tools[tool]}"
@@ -2702,6 +2985,11 @@ def test_ci_mise_version_matches_manifest_pin() -> None:
     }
     assert len(versions) == 2, f"Expected the Linux and macOS jobs, got {sorted(versions)}"
     assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-latest", "macos-15"}
+    versions["pages build"] = [
+        step["with"]["version"]
+        for step in _load_yaml_mapping(".github/workflows/pages.yml")["jobs"]["build"]["steps"]
+        if step.get("uses", "").startswith("jdx/mise-action@")
+    ]
     for job_name, found in versions.items():
         assert found == [pin], f"mise pin drift in {job_name}: {found} != [{pin!r}]"
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
@@ -2709,6 +2997,97 @@ def test_ci_mise_version_matches_manifest_pin() -> None:
     assert f"https://github.com/jdx/mise/releases/tag/v{pin})" in adr
     decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
     assert f"`mise` (`{pin}`" in decision, f"mise {pin} missing in the ADR-0001 Decision Outcome"
+
+
+def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None:
+    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "layers"
+    ]
+    l0, l7 = layers["L0"]["pins"], layers["L7"]["pins"]
+    locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
+    python = locked["python"][0]["version"]
+    ci = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
+    pages = _load_yaml_mapping(".github/workflows/pages.yml")["jobs"]
+
+    def digest(tool: str, platform: str) -> str:
+        return locked[tool][0][f"platforms.{platform}"]["checksum"].removeprefix("sha256:")
+
+    def action_inputs(job: dict[str, Any], action: str) -> dict[str, Any]:
+        found = [s["with"] for s in job["steps"] if s.get("uses", "").startswith(f"{action}@")]
+        assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
+        return found[0]
+
+    for label, job, runner, platform, version_checks in (
+        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1),
+        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1),
+        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", 0),
+    ):
+        # The runner decides which platform's checksum applies.
+        assert job["runs-on"] == runner, f"Runner drift in {label}: {job['runs-on']!r}"
+        setup_uv = action_inputs(job, "astral-sh/setup-uv")
+        assert setup_uv["version"] == l0["uv"], f"uv pin drift in {label}"
+        assert setup_uv["checksum"] == digest("uv", platform), f"uv checksum drift in {label}"
+        # uv may use only a Python that is already installed, so mise must install it first.
+        mise = action_inputs(job, "jdx/mise-action")
+        # Any other input, such as `install: false`, needs a review here first.
+        assert set(mise) == {"version", "install_args"}, (
+            f"Unexpected jdx/mise-action inputs in {label}: {sorted(mise)}"
+        )
+        assert isinstance(mise["install_args"], str) and "python" in mise["install_args"].split(), (
+            label
+        )
+        text = json.dumps(job["steps"])
+        assert text.index("jdx/mise-action@") < text.index("uv sync "), (
+            f"uv runs before mise in {label}"
+        )
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        syncs = re.findall(
+            r"^ *uv sync (?:--python (\S+) --python-preference only-system )?",
+            runs,
+            re.MULTILINE,
+        )
+        assert syncs == [python], f"Python pin drift in {label}: {syncs} != [{python!r}]"
+        # The anchors keep a commented-out command from counting.
+        checked = re.findall(
+            r"^ *uv run --no-sync python -c "
+            r"'import sys; assert sys\.version_info\[:3\] == \(([0-9, ]+)\), sys\.version'$",
+            runs,
+            re.MULTILINE,
+        )
+        assert checked == [python.replace(".", ", ")] * version_checks, (
+            f"Python version check drift in {label}: {checked}"
+        )
+
+    linux = ci["linux-gates"]
+    opa = [s for s in linux["steps"] if "open-policy-agent/opa/releases/" in s.get("run", "")]
+    assert len(opa) == 1, "Expected exactly one OPA install step"
+    assert opa[0]["name"].endswith(f" OPA v{l7['opa']}")
+    assert re.findall(r"/opa/releases/download/([^/]+)/", opa[0]["run"]) == [f"v{l7['opa']}"]
+    assert re.findall(
+        r'^ *echo "(\S+)  /usr/local/bin/opa" \| sha256sum -c -$', opa[0]["run"], re.MULTILINE
+    ) == [digest("opa", "linux-x64")], "OPA checksum drift"
+    assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
+    assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
+
+
+def test_manifest_policy_fields_have_the_reviewed_values() -> None:
+    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
+        "layers"
+    ]
+    assert layers["L0"]["license_exceptions"] == {
+        "just": {"spdx": "CC0-1.0", "scope": "personal_workspace_public_domain_dedication"}
+    }
+    assert layers["L5"]["oauth_on_gateway_permitted"] is False
+    assert layers["L6"]["license_exceptions"] == {
+        "xerj": {
+            "source_spdx": "Apache-2.0",
+            "release_binary_note": "proprietary_model_crates_since_rc101_accepted_personal_"
+            "workspace_exception_source_build_fallback",
+        }
+    }
+    assert layers["L10_L11"]["tradingview_mcp_scope"] == (
+        "personal_interactive_inspection_only_no_automated_trading_or_feeds"
+    )
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
@@ -2995,11 +3374,10 @@ def test_opa_live_policy_allows_repo() -> None:
     tracked_agents = sorted(p for p in _git_tracked_files() if _is_claude_agent_path(p))
     assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
     for rel in tracked_agents:
-        match = FRONTMATTER_RE.match((REPO_ROOT / rel).read_text(encoding="utf-8"))
-        assert match is not None
-        meta = _loads_yaml_strict(match.group(1), rel)
-        assert isinstance(meta, dict)
-        agent_models.append(meta["model"])
+        meta, _, _ = _parse_frontmatter((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+        model = meta["model"]
+        assert isinstance(model, str), f"Model must be a string in {rel}"
+        agent_models.append(model)
     codex = tomllib.loads(
         (REPO_ROOT / "configs" / "codex" / "config.template.toml").read_text(encoding="utf-8")
     )
@@ -3118,7 +3496,8 @@ def test_freeze_lift_command_jq_filter() -> None:
     query, jq_filter = match.groups()
     # `split` also takes whitespace that GraphQL refuses, such as U+00A0.
     assert re.search(r"[^\S \t\r\n]", query) is None, "Whitespace that GraphQL does not allow"
-    # The filter could not tell a field that the query leaves out from one that is null.
+    # Keep the exact GraphQL field selection pinned so omitted or renamed fields
+    # cannot silently alter the query.
     assert " ".join(query.split()) == (
         "query($endCursor: String) { "
         'repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) { '
@@ -3137,6 +3516,7 @@ def test_freeze_lift_command_jq_filter() -> None:
         "isMinimized": False,
         "lastEditedAt": None,
     }
+    missing = object()  # Leaves the field out of the comment.
     # Accepted comments stand between rejected ones, so no filter by position finds the same ones.
     cases: list[tuple[bool, dict[str, object]]] = [
         (False, {"author": {"login": "octocat"}}),
@@ -3145,6 +3525,7 @@ def test_freeze_lift_command_jq_filter() -> None:
         (False, {"createdAt": CANONICAL_FREEZE_UNTIL_UTC}),
         (True, {"body": f"{line}\r\nThe paper switch is done."}),
         (False, {"lastEditedAt": "2026-12-28T01:00:00Z"}),
+        (False, {"lastEditedAt": missing}),
         (False, {"includesCreatedEdit": True}),
         (False, {"isMinimized": True}),
         (True, {"body": f"{line}\n\nDone.", "createdAt": "2027-01-04T09:30:00Z"}),
@@ -3158,7 +3539,11 @@ def test_freeze_lift_command_jq_filter() -> None:
         (False, {"body": f"{line}0"}),
         (False, {"body": line.lower()}),
     ]
-    nodes = [{**lift, **change, "url": f"comment-{i}"} for i, (_, change) in enumerate(cases)]
+    nodes = [
+        {key: value for key, value in {**lift, **change}.items() if value is not missing}
+        | {"url": f"comment-{i}"}
+        for i, (_, change) in enumerate(cases)
+    ]
     jq = shutil.which("jq")
     assert jq is not None, "jq CLI must be installed"
     res = subprocess.run(
@@ -3195,25 +3580,70 @@ def test_mysql_restore_names_required_flags() -> None:
         )
 
 
+def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) -> None:
+    """Check every declaration of a package, because the same one can be in several groups."""
+    project = pyproject.get("project", {})
+    floors: defaultdict[str, list[list[str]]] = defaultdict(list)
+    for deps in (
+        project.get("dependencies", []),
+        *project.get("optional-dependencies", {}).values(),
+        pyproject.get("build-system", {}).get("requires", []),
+        *pyproject.get("dependency-groups", {}).values(),
+    ):
+        # A dependency group can also hold `{include-group = "..."}` tables (PEP 735).
+        for req in (Requirement(item) for item in deps if isinstance(item, str)):
+            floors[canonicalize_name(req.name)].append(
+                [spec.version for spec in req.specifier if spec.operator == ">="]
+            )
+    entries = floors.get(canonicalize_name(name), [])
+    assert entries, f"pyproject.toml does not declare {name}"
+    assert all(entry == [want] for entry in entries), (
+        f"pyproject.toml floor drift: {name} {entries} != {want!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [
+        {"dependency-groups": {"agents": ["alembic>=1.20.0"], "evals": ["alembic>=1.20.1"]}},
+        {
+            "project": {"dependencies": ["Alembic>=1.20.0"]},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
+        {
+            "project": {"optional-dependencies": {"db": ["alembic"]}},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
+        {
+            "build-system": {"requires": ["setuptools", "Alembic>=1.20.0"]},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
+    ],
+)
+def test_dependency_floor_rejects_a_drifted_duplicate(duplicate: dict[str, Any]) -> None:
+    only_evals = {"dependency-groups": {"evals": ["alembic>=1.20.1"]}}
+    _assert_dependency_floor(only_evals, "alembic", "1.20.1")
+    with_include = {"dependency-groups": {"evals": [{"include-group": "dev"}, "alembic>=1.20.1"]}}
+    _assert_dependency_floor(with_include, "alembic", "1.20.1")
+    with pytest.raises(AssertionError, match="floor drift: alembic"):
+        _assert_dependency_floor(duplicate, "alembic", "1.20.1")
+
+
 def test_pyproject_floors_match_manifest_pins() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
     ]
-    groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "dependency-groups"
-    ]
-    floors = {
-        req.name: [spec.version for spec in req.specifier if spec.operator == ">="]
-        for req in (Requirement(dep) for deps in groups.values() for dep in deps)
-    }
-    for layer, pin in (
-        ("L8", "hypothesis"),
-        ("L8", "openai"),
-        ("L9", "opentelemetry_api"),
-        ("L9", "opentelemetry_sdk"),
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    for layer, names in (
+        ("L3_L4", ("pydantic_ai_slim", "dbos")),
+        ("L5", ("mcp",)),
+        ("L7", ("ruff", "ty")),
+        ("L8", ("inspect_ai", "openai", "pytest", "pytest_xdist", "hypothesis")),
+        ("L9", ("opentelemetry_api", "opentelemetry_sdk", "mlflow_skinny")),
+        ("L9", ("alembic", "sqlalchemy", "zensical")),
     ):
-        name = pin.replace("_", "-")
-        assert floors[name] == [layers[layer]["pins"][pin]], f"pyproject.toml floor drift: {name}"
+        for pin in names:
+            _assert_dependency_floor(pyproject, pin, layers[layer]["pins"][pin])
 
 
 def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
