@@ -41,7 +41,7 @@ test_non_string_and_non_number_elements_denied if {
 }
 
 test_non_test_scripts_denied if {
-	every path in ["scripts/helper.py", "scripts/helper.sh", "scripts/helper.mjs", "bin/helper"] {
+	every path in ["scripts/helper.py", "scripts/helper.sh", "scripts/helper.mjs", "scripts/helper.mts", "scripts/helper.cts", "bin/helper"] {
 		bad := object.union(valid_input, {"non_test_script_files": [path]})
 		not harness.allow with input as bad
 		some msg in harness.deny with input as bad

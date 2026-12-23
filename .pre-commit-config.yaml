@@ -52,7 +52,7 @@ repos:
         name: ban non-test scripts outside tests/
         entry: "Non-test scripts are forbidden outside tests/ (use native upstream configs/CLIs)."
         language: fail
-        files: (?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$
+        files: (?i)\.(py|sh|bash|zsh|js|mjs|cjs|ts|mts|cts|rb|pl)$
         types: []
         exclude: ^tests/
       - id: ban-non-test-executables

@@ -22,7 +22,7 @@ You run on Anthropic `claude-opus-5-6` with read-only file inspection tools (`Re
 
 ## Verification Checklist
 
-1. Confirm `0` non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.rb`, `.pl`), tracked `#!` shebang scripts, executable `100755` files, custom frameworks, and custom shell wrappers outside `tests/`.
+1. Confirm `0` non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`), tracked `#!` shebang scripts, executable `100755` files, custom frameworks, and custom shell wrappers outside `tests/`.
 2. Confirm `0` legacy model slugs, retired bot names, archived repo references, or non-OSI/banned packages outside negative test/policy fixtures and the two bounded personal-workspace `license_exceptions` recorded in `UPSTREAM_MANIFEST.toml` (`just` `CC0-1.0`, `xerj` prebuilt binary).
 3. Confirm `0` secrets, tokens, emails, or personal home-path literals in tracked files.
 4. Confirm strict loopback binds (`127.0.0.1` or `::1`; sole exception on the host: the Mac Orca Tailscale CGNAT `100.64.0.0/10:6768` `--bind` in [ADR-0003](../../docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md); for containers, see `AGENTS.md` rule 3), `MAC_BROKER_PORTS=0`, zero forbidden ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`), and zero `Write()` rules or `sandbox` keys in Claude settings.

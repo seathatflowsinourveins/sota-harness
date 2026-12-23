@@ -90,7 +90,7 @@ non_osi_excluded = ["mksglu/context-mode"]
 name = "Policy, Formal Verification & Supply Chain"
 adr = "ADR-0007"
 winners = ["open-policy-agent/opa", "quint-co/quint", "ast-grep/ast-grep", "astral-sh/ruff", "astral-sh/ty", "gitleaks/gitleaks", "zizmorcore/zizmor", "rhysd/actionlint", "google/osv-scanner", "aquasecurity/trivy", "anchore/syft"]
-pins = { opa = "1.23.3", quint = "0.35.0", ast_grep = "0.51.4", ruff = "0.17.7", ty = "1.4.0", gitleaks = "8.30.1", zizmor = "1.33.1", actionlint = "1.7.12", osv_scanner = "2.7.1", trivy = "0.77.0", syft = "1.57.2" }
+pins = { opa = "1.23.3", quint = "0.35.0", ast_grep = "0.51.4", ruff = "0.17.7", ty = "1.4.0", gitleaks = "8.30.1", zizmor = "1.33.1", actionlint = "1.7.12", osv_scanner = "2.7.1", trivy = "0.77.0", syft = "1.58.0" }
 quint_ci_scope = "pinned_for_L11_domain_specs_not_run_in_L0_L10_ci"
 candidates_not_adopted = ["cedar-policy/cedar", "github/gh-aw", "sigstore/cosign", "anchore/grype"]
 security_holds = ["github/gh-aw"]
