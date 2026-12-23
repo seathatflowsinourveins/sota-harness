@@ -3055,13 +3055,14 @@ def test_banned_packages_not_importable_in_venv() -> None:
     assert importable == [], f"Banned packages importable in the environment: {importable}"
 
 
-@pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
+    fnox = shutil.which("fnox")
+    assert fnox is not None, "fnox CLI is required"
     config = tmp_path / "fnox.toml"
     shutil.copyfile(REPO_ROOT / "configs" / "fnox" / "fnox.template.toml", config)
     # FNOX_CONFIG_DIR keeps the user's real fnox config out of this check.
     res = subprocess.run(
-        ["fnox", "-c", str(config), "-P", "banked_api", "check"],
+        [fnox, "-c", str(config), "-P", "banked_api", "check"],
         cwd=REPO_ROOT,
         env={**os.environ, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
         text=True,
