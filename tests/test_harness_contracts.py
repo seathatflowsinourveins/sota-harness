@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import tomllib
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1718,12 +1719,22 @@ def test_observability_stack_is_exactly_the_reviewed_one() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     l9 = manifest["layers"]["L9"]
     pins = l9["pins"]
-    exemption = l9.get("grafana_security_patch_exemption")
-    assert exemption is None or exemption["version"] == pins["grafana"], "Stale Grafana exemption"
+    # Once the cooldown is over, remove the exemption and this check together.
+    exemption = l9["grafana_security_patch_exemption"]
+    assert exemption["version"] == pins["grafana"], (
+        "The Grafana exemption names another version; update its dates and CVEs by hand too"
+    )
+    published = datetime.fromisoformat(exemption["published_utc"])
+    assert datetime.fromisoformat(exemption["cooldown_complete_utc"]) - published == timedelta(7)
+    assert exemption["cves_fixed"]
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0009-*.md")).read_text(encoding="utf-8")
-    stack = next(ln for ln in adr.splitlines() if ln.startswith("- **Container stack:**"))
-    for name in ("otel_collector", "mlflow", "grafana"):
-        assert f"`{pins[name]}`" in stack, f"ADR-0009 names another version of {name}"
+    for repo, version in (
+        ("mlflow/mlflow", pins["mlflow"]),
+        ("open-telemetry/opentelemetry-collector-releases", pins["otel_collector"]),
+        ("grafana/grafana", pins["grafana"]),
+    ):
+        rows = re.findall(rf"/{repo}/releases/tag/v([^)]+)\) \| [^|]+ \| `([^`]+)` \|", adr)
+        assert rows == [(version, version)], f"The ADR-0009 release row of {repo} differs"
     images = {
         "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
         "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",

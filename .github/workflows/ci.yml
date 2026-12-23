@@ -334,11 +334,13 @@ jobs:
                   | if any($routed[]; . == $pair) then $pair[1] else error("banked eval pair has no route: \(.id)") end
                 else error("invalid banked eval provider") end]
             | if length > 0 then . + [$routed[][1]] else error("no banked eval provider") end')"
-          # The agent spec and the Inspect run may call only a routed model, through the loopback gateway.
+          # The main model of the agent spec and of the Inspect run must be a routed one, through the loopback gateway.
+          # The SDK contract tests compare the other settings.
           SPEC_MODELS="$(yq -o=json -I0 ea '[.]' configs/agents/claim-checker.yaml configs/evals/inspect-banked.yaml | jq -ec --argjson routed "$ROUTED_PAIRS" '
+            def prefix($p): if startswith($p) then ltrimstr($p) else error("model without the prefix \($p)") end;
             (.[0].model | if .provider == {OpenAICompatible: {name: "banked-gateway", base_url: "http://127.0.0.1:20128/v1", api_key: {env: "OMNIROUTE_MASTER_API_KEY"}}}
-              then .name | ltrimstr("openai-chat:") else error("agent spec provider") end),
-            (.[1].model | if .base_url == "http://127.0.0.1:20128/v1" then .model | ltrimstr("openai-api/omniroute-master/") else error("Inspect base URL") end)
+              then .name | prefix("openai-chat:") else error("agent spec provider") end),
+            (.[1].model | if .base_url == "http://127.0.0.1:20128/v1" then .model | prefix("openai-api/omniroute-master/") else error("Inspect base URL") end)
             | split("/") as $pair | if any($routed[]; . == $pair) then $pair[1] else error("model without a route: \($pair)") end' | jq -sc .)"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
           FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"

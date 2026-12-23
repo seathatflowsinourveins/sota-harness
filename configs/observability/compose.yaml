@@ -18,7 +18,7 @@ services:
       - --workers=1
       - --backend-store-uri=sqlite:////mlflow/mlflow.db
       - --artifacts-destination=/mlflow/artifacts
-      # The server has no login, so it refuses requests with any other Host header.
+      # The server has no login, so it refuses any other Host header, except on /health and /version.
       - --allowed-hosts=127.0.0.1:5001,localhost:5001,mlflow:5000
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"

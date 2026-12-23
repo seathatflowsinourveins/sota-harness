@@ -43,25 +43,31 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
 
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
     code = """
-        import os, pathlib, sys
-        import jsonschema, yaml
+        import json, os, pathlib, sys
+        import yaml
         from pydantic_ai import Agent
-        from pydantic_ai.agent.spec import AgentSpec
         from pydantic_ai.exceptions import UserError
         from pydantic_ai.models.test import TestModel
 
         # Agent.from_file ignores an unknown key, so a misspelled limit would have no effect.
-        # The output schema is free-form, so only the comparison finds a mistake inside it.
+        # The comparison uses JSON text, because Python takes 0 for False and 1 for True.
         spec = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-        jsonschema.validate(spec, AgentSpec.model_json_schema_with_capabilities())
-        assert spec["model_settings"] == {"timeout": 300, "max_retries": 0}
-        assert spec["retries"] == 1
-        assert spec["output_schema"] == {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["supported", "quote"],
-            "properties": {"supported": {"type": "boolean"}, "quote": {"type": "string"}},
-        }
+        assert spec.pop("instructions").strip()
+        del spec["model"]
+        assert json.dumps(spec, sort_keys=True) == json.dumps(
+            {
+                "name": "claim-checker",
+                "output_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["supported", "quote"],
+                    "properties": {"supported": {"type": "boolean"}, "quote": {"type": "string"}},
+                },
+                "model_settings": {"timeout": 300, "max_retries": 0},
+                "retries": 1,
+            },
+            sort_keys=True,
+        )
 
         os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
         try:
@@ -84,6 +90,7 @@ def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
     code = """
         import json, os, pathlib, sys
         import dbos, jsonschema, yaml
+        from click.testing import CliRunner
         from dbos.cli.cli import app
 
         text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -91,7 +98,8 @@ def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
         jsonschema.validate(yaml.safe_load(text), json.loads(schema.read_text(encoding="utf-8")))
         os.chdir(sys.argv[2])
         pathlib.Path("dbos-config.yaml").write_text(text, encoding="utf-8")
-        app(["migrate"], standalone_mode=False)
+        result = CliRunner().invoke(app, ["migrate"])
+        assert result.exit_code == 0, result.output
         assert pathlib.Path("dbos.sqlite").is_file()
     """
     _run_isolated(code, str(CONFIGS / "workflows" / "dbos-config.yaml"), str(tmp_path))
