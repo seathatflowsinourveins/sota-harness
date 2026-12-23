@@ -58,8 +58,8 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
 
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
     reviewed = """
-        # Pydantic AI agent spec (ADR-0004). The key is read from the environment, and the spec
-        # format refuses a literal one.
+        # Pydantic AI agent spec (ADR-0004). The key is read from the environment: `api_key` accepts
+        # no literal value.
         name: claim-checker
         model:
           name: openai-chat:gemini/gemini-4-hydrogen

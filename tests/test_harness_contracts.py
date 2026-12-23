@@ -2387,16 +2387,25 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         exact.upper(): 0.0,
         exact.replace("gemini-4-neon", "gemini-4 neon"): 0.0,
     }
-    for completion, expected in cases.items():
-        output = ModelOutput.from_content("mockllm/model", completion)
+    runs = [
+        ([ModelOutput.from_content("mockllm/model", completion)], expected)
+        for completion, expected in cases.items()
+    ]
+    # An answer with a tool call must not cause another model call.
+    tool_call = ModelOutput.for_tool_call("mockllm/model", "unavailable", {})
+    runs.append(([tool_call, ModelOutput.from_content("mockllm/model", exact)], 0.0))
+    for outputs, expected in runs:
         # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
-        output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
-        model = get_model("mockllm/model", memoize=False, custom_outputs=[output])
+        for output in outputs:
+            output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
+        model = get_model("mockllm/model", memoize=False, custom_outputs=outputs)
         logs = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
         assert logs[0].status == "success", logs[0].error
         assert logs[0].results is not None
-        assert logs[0].results.scores[0].metrics["accuracy"].value == expected, completion
-    assert len(list((tmp_path / "logs").iterdir())) == len(cases)
+        assert logs[0].results.scores[0].metrics["accuracy"].value == expected, outputs[0]
+        assert logs[0].samples is not None
+        assert [event.event for event in logs[0].samples[0].events].count("model") == 1
+    assert len(list((tmp_path / "logs").iterdir())) == len(runs)
     assert set(os.environ) == env_names
     assert connections == []
 

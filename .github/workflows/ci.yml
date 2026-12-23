@@ -461,7 +461,7 @@ jobs:
           jq -nc --arg t "$TRACE" --arg s "$SPAN" --arg n "$NOW" '{resourceSpans: [{scopeSpans: [{spans: [{traceId: $t, spanId: $s, name: "ci-smoke", kind: 1, startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000"}]}]}]}' \
             | curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:4318/v1/traces
           curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://127.0.0.1:5001/api/3.0/mlflow/traces/tr-$TRACE" | jq -e '.trace.trace_info.state == "OK"'
-          # MLflow has no login, so it must refuse a foreign Host header. Grafana must offer no login form.
+          # MLflow has no login, so it must refuse a foreign Host header. Grafana must refuse a password sent to /login.
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')"
           test "$CODE" = 403
           # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.

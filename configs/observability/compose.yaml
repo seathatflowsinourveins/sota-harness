@@ -58,7 +58,7 @@ services:
     image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     hostname: grafana
     environment:
-      # No account and no password exist: visitors can only view what is provisioned from files.
+      # No account and no password exist: visitors get the Viewer role.
       GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_AUTH_BASIC_ENABLED: "false"
