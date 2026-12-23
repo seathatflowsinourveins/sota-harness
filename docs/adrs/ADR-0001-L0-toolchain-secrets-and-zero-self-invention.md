@@ -20,14 +20,14 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 Adopt a strictly declarative `L0` foundation powered solely by verified upstream tools. Every tool is OSI-licensed except `just`, which has the recorded license exception below:
 
-- **`mise` (`2026.12.9` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
+- **`mise` (`2026.12.10` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an offline check that `mise.lock` has an entry for every tool request in `mise.toml` on both platforms. It downloads nothing, does not verify any artifact digest, and accepts a locked version that differs from the pin (ADR-0007).
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`).
   - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It does not filter exact pins. With `python.compile` unset, as here, it also does not consider the age of a `python-build-standalone` build.
 - **Python build age:** For the floating request `python = "3.13"`, `mise`'s Python backend picks the latest upstream build regardless of `minimum_release_age` (with `python.compile` unset, as here). `mise lock` can therefore select a build that is younger than 7 days, so check its release date before committing a new `mise.lock`.
   - The locked `python-build-standalone` build `20261215` (published `2026-12-15T21:46:23Z`) was selected that way. Its exemption ended when the 7 days were over on `2026-12-22T21:46:23Z`.
   - It delivers Python `3.13.18`, the [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) of 2026-10-25.
-- **`uv` (`0.13.15`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`). `python-preference = "system"` makes a new `.venv` prefer a Python on `PATH`, such as the one `mise` activates, over an older build that `uv` manages itself.
+- **`uv` (`0.13.16`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`). `python-preference = "system"` makes a new `.venv` prefer a Python on `PATH`, such as the one `mise` activates, over an older build that `uv` manages itself.
 - **`fnox` (`1.53.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. Note `age` `1.4.0` defaults `age-keygen` to post-quantum `age1pq1...` keys; round-trip encryption/decryption with `fnox` `1.53.0` (`age` crate `0.13`) was empirically verified in a temporary directory on `2026-12-22`.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
@@ -46,8 +46,8 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.9) | MIT | `2026.12.9` | Released 2026-12-15T11:30:45Z; cleared the 7d cooldown 2026-12-22T11:30:45Z. Pinned in both CI jobs (`v2026.12.10` clears 2026-12-23T12:24:19Z). |
-| [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.15) | MIT OR Apache-2.0 | `0.13.15` | Released 2026-12-12T10:36:16Z. License from its `Cargo.toml`. `mise.lock` digests and `setup-uv` checksums match GitHub for both platforms. |
+| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.10) | MIT | `2026.12.10` | Checked 2026-12-23. Released 2026-12-16T12:24:19Z; cleared the 7d cooldown 2026-12-23T12:24:19Z. Pinned in both CI jobs and the Pages build. |
+| [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.13.16) | MIT OR Apache-2.0 | `0.13.16` | Checked 2026-12-23. Released 2026-12-16T03:51:36Z; cleared the 7d cooldown 2026-12-23T03:51:36Z. License from its `Cargo.toml`. `mise.lock` digests and `setup-uv` checksums match GitHub for both platforms. |
 | [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.53.0) | MIT | `1.53.0` | Released 2026-12-15T07:31:45Z. `mise.lock` digests match GitHub for both platforms; PQ `age` round-trip verified. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | Released 2026-12-01T14:22:08Z. Pinned in `mise.toml` + `mise.lock`; `age-keygen` defaults to post-quantum `age1pq1...` keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | Released 2026-12-07. `mise.lock` digests match GitHub's for both platforms. |

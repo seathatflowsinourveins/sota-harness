@@ -547,7 +547,6 @@ LEGACY_PROSE_RE = re.compile(
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
-ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
@@ -590,6 +589,11 @@ IPV4_HP_RE = re.compile(r"^([^:]+):(\d+)$")
 
 def _clean_git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _clean_just_env() -> dict[str, str]:
+    """Drop the JUST_* variables, because each sets a `just` option, such as JUST_DRY_RUN."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("JUST_")}
 
 
 def _fail_if_git_is_redirected() -> None:
@@ -780,8 +784,8 @@ def _loads_yaml_strict(text: str, label: str) -> object:
         raise ValueError(f"{exc} in {label}") from exc
 
 
-def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str, str]:
-    """Return the metadata, the raw YAML, and the body of a Markdown file."""
+def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str]:
+    """Return the metadata and the body of a Markdown file."""
     assert text.startswith("---\n"), f"Missing YAML frontmatter in {label}"
     match = FRONTMATTER_RE.match(text)
     assert match is not None, f"Unclosed YAML frontmatter in {label}"
@@ -792,29 +796,25 @@ def _parse_frontmatter(text: str, label: str) -> tuple[dict[str, object], str, s
     )
     meta = _loads_yaml_strict(raw_yaml, label)
     assert isinstance(meta, dict), f"Frontmatter must be a mapping in {label}"
-    return meta, raw_yaml, body
+    return meta, body
 
 
 def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
     """Return the layer, status, and ISO date of an ADR with valid frontmatter."""
-    metadata, raw_yaml, _ = _parse_frontmatter(text, label)
+    metadata, _ = _parse_frontmatter(text, label)
     assert set(metadata) == {"status", "date", "layer"}, (
         f"Unexpected frontmatter keys in {label}: {sorted(map(str, metadata))}"
     )
-    status, layer, date = metadata["status"], metadata["layer"], metadata["date"]
+    status, layer, date = metadata["status"], metadata["layer"], metadata.get("date")
     assert status == "accepted", f"Status is not accepted in {label}: {status!r}"
     assert isinstance(layer, str) and layer.strip() == layer and bool(layer), (
         f"Invalid layer in {label}: {layer!r}"
     )
-    dates = re.findall(r"^date: (.*)$", raw_yaml, re.MULTILINE)
-    # `fromisoformat` alone also takes other forms, such as `20261223`. YAML joins an indented
-    # next line to the date, and `isinstance` would let the resulting `datetime` through.
-    assert (
-        len(dates) == 1
-        and re.fullmatch(ISO_DATE, dates[0])
-        and type(date) is datetime.date
-        and date == datetime.date.fromisoformat(dates[0])
-    ), f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {dates}"
+    # Without a tag, PyYAML makes a `date` only of an unquoted YYYY-MM-DD. YAML joins an indented
+    # next line to it, and `isinstance` would let the resulting `datetime` through.
+    assert type(date) is datetime.date, (
+        f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {date!r}"
+    )
     return layer, "accepted", date.isoformat()
 
 
@@ -910,6 +910,7 @@ def _real_just() -> str:
     return subprocess.run(
         [just, "--justfile", "/dev/stdin", "--working-directory", ".", "--evaluate", "path"],
         cwd=REPO_ROOT,
+        env=_clean_just_env(),
         input="path := just_executable()\n",
         text=True,
         capture_output=True,
@@ -945,7 +946,7 @@ def _run_just_with_stubs(
         path = os.environ["PATH"] if host_path else str(effective_dir)
         if stubs and host_path:
             path = f"{effective_dir}{os.pathsep}{path}"
-        merged_env = {**os.environ, **env, "PATH": path}
+        merged_env = {**_clean_just_env(), **env, "PATH": path}
         # Host shell profiles (e.g., BASH_ENV on WSL) and exported functions must not shadow stubs.
         for name in list(merged_env):
             if name in {"BASH_ENV", "ENV"} or name.startswith("BASH_FUNC_"):
@@ -1424,6 +1425,11 @@ VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---
         ("layer: L0", 'layer: " L0"', "Invalid layer"),
         ("layer: L0", "layer: L0\nowner: x", "Unexpected frontmatter keys"),
         ("date: 2026-12-23", 'date: "2026-12-23"', "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: 20261223", "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: 2026-1-5", "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: 2026-12-23\n  00:00:00", "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: 2026-02-30", "day .* in ADR-test.md"),
+        ("date: 2026-12-23", "date: 2026-12-23\ndate: 2026-12-23", "Duplicate YAML mapping key"),
         ("status: accepted\ndate: 2026-12-23\nlayer: L0\n", "", "Empty or misclosed"),
         ("---\nstatus", "status", "Missing YAML frontmatter"),
     ],
@@ -1433,17 +1439,18 @@ def test_malformed_adr_frontmatter_is_refused(old: str, new: str, error: str) ->
     # The body repeats valid lines, so a check that searches the whole file would accept them.
     body = "\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n"
     text = VALID_ADR_FRONTMATTER.replace(old, new) + body
-    with pytest.raises(AssertionError, match=error):
+    with pytest.raises((AssertionError, ValueError), match=error):
         _validate_adr_frontmatter(text, "ADR-test.md")
 
 
 def test_valid_adr_frontmatter_spellings_are_accepted(tmp_path: Path) -> None:
     expected = ("L0", "accepted", "2026-12-23")
     quoted = VALID_ADR_FRONTMATTER.replace("status: accepted", 'status: "accepted"')
+    commented = VALID_ADR_FRONTMATTER.replace("2026-12-23", "2026-12-23 # decision day")
     crlf = tmp_path / "ADR-crlf.md"
     crlf.write_bytes(VALID_ADR_FRONTMATTER.replace("\n", "\r\n").encode())
     # `read_text` normalizes the line endings, as it does for the tracked ADRs.
-    for text in (VALID_ADR_FRONTMATTER, quoted, crlf.read_text(encoding="utf-8")):
+    for text in (VALID_ADR_FRONTMATTER, quoted, commented, crlf.read_text(encoding="utf-8")):
         assert _validate_adr_frontmatter(text, "ADR-test.md") == expected
 
 
@@ -1764,7 +1771,7 @@ def test_project_claude_settings_and_agents() -> None:
     )
     for rel in sorted(tracked_agents):
         agent_path = REPO_ROOT / rel
-        meta, _, body = _parse_frontmatter(agent_path.read_text(encoding="utf-8"), rel)
+        meta, body = _parse_frontmatter(agent_path.read_text(encoding="utf-8"), rel)
         assert set(meta.keys()) == EXPECTED_CLAUDE_AGENT_FRONTMATTER_KEYS[agent_path.stem], (
             f"Unexpected frontmatter keys in {rel}: {sorted(meta.keys())}"
         )
@@ -1796,7 +1803,7 @@ def test_project_claude_skills_contract() -> None:
     )
     for rel in sorted(modes):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        meta, _, body = _parse_frontmatter(text, rel)
+        meta, body = _parse_frontmatter(text, rel)
         assert set(meta) == {"name", "description"}, f"Unexpected frontmatter keys in {rel}"
         name, description = meta["name"], meta["description"]
         assert isinstance(name, str) and name == Path(rel).parent.name, (
@@ -2185,6 +2192,28 @@ def test_install_hooks(tmp_path: Path) -> None:
     res = _run_just_with_stubs("install-hooks", tmp_path, {"prek": stub}, {"HOME": str(tmp_path)})
     assert res.returncode == 0, res.stderr
     assert (tmp_path / "calls").read_text().splitlines() == ["install"]
+
+
+def test_just_helpers_drop_inherited_just_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hostile = {
+        "JUST_COLOR": "always",
+        "JUST_TIMESTAMP": "true",
+        "JUST_VERBOSE": "1",
+        "JUST_QUIET": "true",
+        "JUST_DRY_RUN": "true",
+        "JUST_JUSTFILE": str(tmp_path / "missing"),
+    }
+    for name, value in hostile.items():
+        monkeypatch.setenv(name, value)
+    assert hostile.keys().isdisjoint(_clean_just_env())
+    # `__wrapped__` skips the cache, which may hold a path from before the variables were set.
+    assert Path(_real_just.__wrapped__()).is_file()
+    stubs = {"prek": 'echo "stub:$*"'}
+    res = _run_just_with_stubs("install-hooks", tmp_path, stubs, {"HOME": str(tmp_path)})
+    assert (res.returncode, res.stdout, res.stderr) == (0, "stub:install\n", "prek install\n")
+    test_review_codex_recipe(tmp_path, monkeypatch)
 
 
 def test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(tmp_path: Path) -> None:
@@ -2632,7 +2661,10 @@ def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) ->
     probe.write_text("path := just_executable()\n", encoding="utf-8")
     unit_just.symlink_to(
         subprocess.check_output(
-            [just, "--justfile", str(probe), "--evaluate", "path"], cwd=REPO_ROOT, text=True
+            [just, "--justfile", str(probe), "--evaluate", "path"],
+            cwd=REPO_ROOT,
+            env=_clean_just_env(),
+            text=True,
         )
     )
     (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
@@ -2688,7 +2720,9 @@ def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path)
 def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
-    dump = subprocess.check_output([just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    dump = subprocess.check_output(
+        [just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
     recipe = json.loads(dump)["recipes"]["eval-banked"]
     assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
     assert recipe["dependencies"] == []
@@ -2742,7 +2776,9 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
 
 
 def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None:
-    dump = subprocess.check_output([_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT)
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
     recipe = json.loads(dump)["recipes"]["eval-promptfoo"]
     assert recipe["body"] == [[EVAL_PROMPTFOO_COMMAND]]
     assert recipe["dependencies"] == []
@@ -3061,6 +3097,28 @@ def test_manifest_matches_locked_uv_versions() -> None:
     assert mismatches == {}, f"UPSTREAM_MANIFEST.toml / uv.lock pin drift: {mismatches}"
 
 
+def _mise_lock_satisfies(tool: str, requested: str, locked: str) -> bool:
+    """Compare exactly, except that a minor-only Python request accepts any patch of that minor."""
+    minor_only = tool == "python" and requested.count(".") == 1
+    return bool(re.fullmatch(re.escape(requested) + (r"\.[0-9]+" if minor_only else ""), locked))
+
+
+@pytest.mark.parametrize(
+    ("tool", "requested", "locked", "satisfied"),
+    [
+        ("python", "3.13", "3.13.18", True),
+        ("python", "3.13.18", "3.13.18", True),
+        ("python", "3.13", "3.13", False),
+        ("python", "3.13", "3.14.0", False),
+        ("python", "3.13.18", "3.13.17", False),
+        ("python", "3.13.18", "3.13.18.1", False),
+        ("uv", "0.13", "0.13.16", False),
+    ],
+)
+def test_mise_lock_version_rule(tool: str, requested: str, locked: str, satisfied: bool) -> None:
+    assert _mise_lock_satisfies(tool, requested, locked) is satisfied
+
+
 def test_mise_lock_tracked_and_covers_all_tools() -> None:
     assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
     mise_cfg = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
@@ -3083,9 +3141,9 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     )
     for tool, entries in locked.items():
         assert len(entries) == 1, f"Expected exactly 1 mise.lock entry for {tool!r}"
-        # mise.toml names only a minor version of Python. The workflow test compares the patch.
-        version, patch = entries[0]["version"], r"\.[0-9]+" if tool == "python" else ""
-        assert re.fullmatch(re.escape(tools[tool]) + patch, version), (
+        # The workflow test compares the locked Python patch with the workflows.
+        version = entries[0]["version"]
+        assert _mise_lock_satisfies(tool, tools[tool], version), (
             f"mise.lock has {tool} {version}, but mise.toml requests {tools[tool]}"
         )
         for platform in MISE_LOCK_PLATFORMS:
@@ -3502,7 +3560,7 @@ def test_opa_live_policy_allows_repo() -> None:
     tracked_agents = sorted(p for p in _git_tracked_files() if _is_claude_agent_path(p))
     assert set(tracked_agents) == EXPECTED_CLAUDE_AGENT_PATHS
     for rel in tracked_agents:
-        meta, _, _ = _parse_frontmatter((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+        meta, _ = _parse_frontmatter((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
         model = meta["model"]
         assert isinstance(model, str), f"Model must be a string in {rel}"
         agent_models.append(model)
@@ -3579,6 +3637,7 @@ def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     dry_run = subprocess.run(
         [_real_just(), "--dry-run", "review-codex"],
         cwd=REPO_ROOT,
+        env=_clean_just_env(),
         text=True,
         capture_output=True,
         check=True,
@@ -3617,7 +3676,7 @@ def test_freeze_lift_command_jq_filter() -> None:
     assert len(blocks) == 1, "ADR-0010 must document exactly one command"
     # The whole block has this one form. Nothing follows `gh`, so its exit status is the result.
     match = re.fullmatch(
-        r"gh api graphql --paginate -f query='([^']*)' --jq '([^']*)'\n",
+        r"gh api graphql --hostname github\.com --paginate -f query='([^']*)' --jq '([^']*)'\n",
         textwrap.dedent(blocks[0][1]),
     )
     assert match is not None, "The documented freeze-lift command has another form"

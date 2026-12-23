@@ -26,10 +26,10 @@ Live trading execution services run on WSL2 and are protected under an active sw
     - **Author:** The owner wrote it personally from the owner's own account, `seathatflowsinourveins`, and nobody has edited it. Anyone with write access can edit a comment on a pull request, so an edited one does not count and must be posted again. A comment that the owner has hidden, or withdrawn in a later comment, lifts nothing.
     - **Agent account:** Every agent already worked under the dedicated account below when it was posted. Until then agents act under the owner's login, and the author of a comment proves nothing.
 
-    This read-only query prints the time and link of every unedited, visible comment from the owner's account with that first line and a date that counts, and nothing otherwise. Its output counts only if it exits with `0`: after an error, `gh` can print GitHub's raw answer without the filter. It asks for `lastEditedAt`, which `gh pr view` does not offer, because `includesCreatedEdit` can be `false` for an edited comment. It cannot show who wrote the comment. That, any later withdrawal, and the agent account are for the owner to confirm.
+    This read-only query prints the time and link of every unedited, visible comment from the owner's account with that first line and a date that counts, and nothing otherwise. Its output counts only if it exits with `0`: after an error, `gh` can print GitHub's raw answer without the filter. `--hostname` keeps an inherited `GH_HOST` from sending the query to another server. It asks for `lastEditedAt`, which `gh pr view` does not offer, because `includesCreatedEdit` can be `false` for an edited comment. It cannot show who wrote the comment. That, any later withdrawal, and the agent account are for the owner to confirm.
 
     ```bash
-    gh api graphql --paginate -f query='query($endCursor: String) {
+    gh api graphql --hostname github.com --paginate -f query='query($endCursor: String) {
       repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) {
         comments(first: 100, after: $endCursor) {
           nodes { author { login } body createdAt includesCreatedEdit isMinimized lastEditedAt url }

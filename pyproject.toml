@@ -9,7 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.174.1",
+    "hypothesis>=6.177.0",
     "packaging>=26.4",
     "pydantic>=2.14.4",
     "pytest>=9.2.0",
@@ -29,9 +29,9 @@ agents = [
 ]
 evals = [
     "alembic>=1.20.1",
-    "inspect-ai>=0.3.297",
+    "inspect-ai>=0.3.298",
     "mlflow-skinny>=3.18.1",
-    "openai>=3.69.1,<4",
+    "openai>=3.71.0,<4",
     "sqlalchemy>=2.1.10",
 ]
 
