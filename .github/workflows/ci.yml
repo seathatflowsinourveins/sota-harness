@@ -259,14 +259,14 @@ jobs:
           EXPECTED_MCP='{"mcpServers":{"codebase-memory-mcp":{"type":"stdio","command":"codebase-memory-mcp","args":[],"env":{"CBM_CACHE_DIR":"${HOME}/.cache/cbm-sota-harness","CBM_RUNTIME_DIR":"${HOME}/.cache/cbm-sota-harness"}},"xerj":{"type":"stdio","command":"xerj","args":["mcp","--no-autostart","--disable-feedback"],"env":{"XERJ_URL":"http://127.0.0.1:9210"}}}}'
           jq -e --argjson want "$EXPECTED_MCP" '. == $want' .mcp.json >/dev/null
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
-          MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.local_embedding_only] | if all(type == "string" and length > 0) then . else error("invalid manifest model") end' <<<"$MANIFEST_JSON")"
+          # Compared in order, so two approved models that swap their roles (ADR-0002) fail here.
+          MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.google_executor, .frontier_models.local_embedding_only] | if . == ["claude-opus-5-6","claude-sonnet-5-6","gpt-6.3-astra","gemini-4-neon","gemini-4-carbon","gemini-4-hydrogen","gemini-helium","embeddinggemma-2:740m"] then . else error("manifest model roles differ from ADR-0002") end' <<<"$MANIFEST_JSON")"
           REQUIRED_DENIES='["Read(.env)","Read(.env.*)","Read(.env*)","Read(**/.env)","Read(**/.env.*)","Read(**/.env*)","Read(//**/.env)","Read(//**/.env.*)","Read(//**/.env*)","Read(**/age.txt)","Read(//**/age.txt)","Read(**/live-age.txt)","Read(//**/live-age.txt)","Read(~/.ssh/id_*)","Edit(.env)","Edit(.env.*)","Edit(.env*)","Edit(**/.env)","Edit(**/.env.*)","Edit(**/.env*)","Edit(//**/.env)","Edit(//**/.env.*)","Edit(//**/.env*)","Edit(**/age.txt)","Edit(//**/age.txt)","Edit(**/live-age.txt)","Edit(//**/live-age.txt)","Edit(~/.ssh/id_*)"]'
           # shellcheck disable=SC2016
           CLAUDE_JQ='
-            def is_anthropic: . == "claude-opus-5-6" or . == "claude-sonnet-5-6";
             if (type == "object")
               and ((keys | sort) == ["availableModels","effortLevel","env","fallbackModel","fastMode","model","permissions"])
-              and (.model | is_anthropic)
+              and (.model == "claude-opus-5-6")
               and (.fastMode == false)
               and (.effortLevel == "high")
               and ((.permissions | type) == "object")
@@ -275,15 +275,9 @@ jobs:
               and ((.permissions.deny | length) > 0)
               and all(.permissions.deny[]; type == "string" and length > 0 and (startswith("Write(") | not))
               and (($req_denies - .permissions.deny) | length == 0)
-              and ((.env | type) == "object")
-              and ((.env | keys | sort) == ["ANTHROPIC_DEFAULT_HAIKU_MODEL","CLAUDE_CODE_SUBAGENT_MODEL","CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"])
-              and all(.env[]; is_anthropic)
-              and ((.fallbackModel | type) == "array")
-              and ((.fallbackModel | length) > 0)
-              and all(.fallbackModel[]; is_anthropic)
-              and ((.availableModels | type) == "array")
-              and ((.availableModels | length) > 0)
-              and all(.availableModels[]; is_anthropic)
+              and (.env == {"ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5-6", "CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL": "claude-opus-5-6"})
+              and (.fallbackModel == ["claude-sonnet-5-6"])
+              and (.availableModels | type == "array" and sort == ["claude-opus-5-6","claude-sonnet-5-6"])
             then [.model, .fallbackModel[], .availableModels[], .env[]]
             else error("invalid claude settings structure") end
           '
@@ -345,8 +339,8 @@ jobs:
           # Integer and timestamp string types are asserted on the TOML itself because JSON conversion can turn 2.0 into 2 or a datetime into a string.
           yq -e '[.target_ecosystem_front_door_bots, .air_gapped_personal_bots, .transition_freeze_active_bot_cap, .mac_broker_ports, .review_plane.max_fix_rounds] | all_c(tag == "!!int")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
           yq -e '[.mac_broker_ports, .layers.L2.target_ecosystem_front_door_bots, .layers.L2.air_gapped_personal_bots, .layers.L2.transition_freeze_active_bot_cap] | all_c(tag == "!!int")' UPSTREAM_MANIFEST.toml >/dev/null
-          yq -e '[.pools.wsl.freeze_until_utc] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
-          yq -e '[.layers.L10_L11.freeze_until_utc] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
+          yq -e '[.pools.wsl.freeze_until_utc, .pools.wsl.freeze_lift_not_before] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
+          yq -e '[.layers.L10_L11.freeze_until_utc, .layers.L10_L11.freeze_lift_not_before] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
           # Mirrors the fleet assertions in tests/test_harness_contracts.py, including the ADR-0010 custody constants.
           WORKTREE_RULE="only if it is clean and all its commits are merged or pushed. Count only commits reachable from a merged PR's final head or a branch or PR head still on the remote. Keep worktrees with uncommitted or unpushed work (including ignored results, excluding caches, virtual environments and build output) and flag them for owner review before removal."
           grep -Fq "Execute each task in its own isolated ephemeral worktree. Remove it on merge or close (\`destroy_on_merge_or_close\`) $WORKTREE_RULE" configs/fleet/SOUL_BASE.md
@@ -358,6 +352,7 @@ jobs:
             def has_keys($want): type == "object" and keys == ($want | sort);
             def trading_repo: "seathatflowsinourveins/noesis";
             def freeze_until_utc: "2026-12-22T21:00:00Z";
+            def freeze_lift_not_before: "2026-12-28";
             def freeze_lift_signal: "comment on seathatflowsinourveins/noesis#622";
             def runtime_models: {
               "claude-code": ["claude-opus-5-6","claude-sonnet-5-6"],
@@ -371,7 +366,7 @@ jobs:
               and ($f.review_plane | has_keys(["author_reviewer_rule","same_family_waiver_permitted","cold_start_required","max_fix_rounds","pass_threshold"]))
               and ($f.pools | has_keys(["mac","wsl"]))
               and ($f.pools.mac | has_keys(["host","worker_mode","primary_models"]))
-              and ($f.pools.wsl | has_keys(["host","lead","worker_mode","primary_models","trading_repo_isolation","freeze_until_utc","freeze_lift_signal"]))
+              and ($f.pools.wsl | has_keys(["host","lead","worker_mode","primary_models","trading_repo_isolation","freeze_until_utc","freeze_lift_not_before","freeze_lift_signal"]))
               and ($f.local_embeddings | has_keys(["runtime","endpoint","model","local_chat_models"]))
               and $f.schema_version == "2.0.0"
               and ($f | has("active_bot_cap") | not)
@@ -403,13 +398,15 @@ jobs:
               and ($f.review_plane.max_fix_rounds | is_int(2))
               and $f.review_plane.pass_threshold == "P0=0 AND P1=0"
               and all($f.pools.mac, $f.pools.wsl; .worker_mode == "ephemeral_worktree"
-                and (.primary_models | type == "array" and length > 0 and (. - [runtime_models[][]]) == []))
+                and (.primary_models | type == "array" and sort == ["claude-opus-5-6","gemini-4-neon","gpt-6.3-astra"]))
               and $f.pools.mac.host == "darwin-arm64"
               and $f.pools.wsl.host == "linux-x86_64"
               and $f.pools.wsl.lead == "MASTER"
               and $l10.trading_repo == trading_repo
+              and $l10.freeze_lift_first_line == "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
               and $f.pools.wsl.trading_repo_isolation == trading_repo
               and all($l10, $f.pools.wsl; .freeze_until_utc == freeze_until_utc
+                and .freeze_lift_not_before == freeze_lift_not_before
                 and .freeze_lift_signal == freeze_lift_signal)
               and $f.local_embeddings.runtime == "ollama"
               and $f.local_embeddings.model == "embeddinggemma-2:740m"

@@ -192,9 +192,13 @@ gateway-validate-runtime bin config yq_bin="yq":
 eval-banked:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
-# OpenAI review for changes authored by another model family.
+# OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
+# fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
+# `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
+# name because Git reads a short `origin/main` as a local tag or branch of that name first.
 review-codex:
-    codex review --base main
+    git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+    codex review --base refs/remotes/origin/main
 
 # Anthropic cloud review for changes authored by another model family. May use paid credits.
 review-ultra:

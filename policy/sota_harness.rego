@@ -30,6 +30,7 @@ allowed_active_models := {
 	"gemini-4-neon",
 	"gemini-4-carbon",
 	"gemini-4-hydrogen",
+	"gemini-helium",
 	"embeddinggemma-2:740m",
 }
 
@@ -190,6 +191,6 @@ deny contains msg if {
 deny contains msg if {
 	some model in input.active_models
 	is_string(model)
-	not (lower(model) in allowed_active_models)
+	not (model in allowed_active_models)
 	msg := sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 }
