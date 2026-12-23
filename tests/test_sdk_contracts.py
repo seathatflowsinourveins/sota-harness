@@ -1,18 +1,17 @@
 """Smoke tests for the locked L3-L9 SDKs and their configs (see ADR-0004, 0005, 0008, and 0009).
 
 Each test runs a local or in-memory SDK mode (`TestModel`, temporary SQLite, pure Pydantic MCP
-types, `InMemorySpanExporter`) in an isolated `python -I -B` child process with an empty
-environment. This isolates interpreter state and settings; it is not an OS-level network sandbox.
+types, Inspect's config parser, `InMemorySpanExporter`) in an isolated `python -I -B` child
+process with an empty environment. This isolates interpreter state and settings; it is not an
+OS-level network sandbox.
 """
 
-import json
 import subprocess
 import sys
 import textwrap
+from itertools import dropwhile
 from pathlib import Path
 from urllib.parse import quote
-
-import yaml
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
@@ -23,14 +22,16 @@ def _run_isolated(code: str, *args: str) -> None:
     assert res.returncode == 0, f"exit {res.returncode}\n{res.stdout}\n{res.stderr}"
 
 
-def _reviewed_config(rel: str, expected: object) -> str:
-    """Return the path of a config, after comparing the whole file with the reviewed values.
+def _reviewed_config(rel: str, reviewed: str) -> str:
+    """Return the path of a config, after comparing its text below the header comment with a copy.
 
-    The SDKs and their schemas accept some wrong values, so this runs before an SDK reads the file.
-    It compares JSON text, because Python takes 0.0 and False for 0.
+    The SDKs, their schemas, and YAML loaders accept some wrong values and duplicate keys, so no
+    loader is involved, and this runs before an SDK reads the file. ASCII rules out look-alike
+    letters and invisible Unicode characters.
     """
-    actual = yaml.safe_load((CONFIGS / rel).read_text(encoding="utf-8"))
-    assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), rel
+    lines = (CONFIGS / rel).read_text(encoding="ascii").splitlines()
+    text = list(dropwhile(lambda line: line.startswith("#"), lines))
+    assert text == textwrap.dedent(reviewed).strip().splitlines(), rel
     return str(CONFIGS / rel)
 
 
@@ -56,31 +57,32 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
 
 
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
-    provider = {
-        "name": "banked-gateway",
-        "base_url": "http://127.0.0.1:20128/v1",
-        "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
-    }
-    expected = {
-        "name": "claim-checker",
-        "model": {
-            "name": "openai-chat:gemini/gemini-4-hydrogen",
-            "provider": {"OpenAICompatible": provider},
-        },
-        "instructions": (
-            "You get a claim and the text of its cited source. Say whether the text supports the "
-            "claim. Quote the sentence that decides it, or leave the quote empty if there is none. "
-            "Use only the given text."
-        ),
-        "output_schema": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["supported", "quote"],
-            "properties": {"supported": {"type": "boolean"}, "quote": {"type": "string"}},
-        },
-        "model_settings": {"timeout": 300, "max_retries": 0},
-        "retries": 1,
-    }
+    reviewed = """
+        name: claim-checker
+        model:
+          name: openai-chat:gemini/gemini-4-hydrogen
+          provider:
+            OpenAICompatible:
+              name: banked-gateway
+              base_url: http://127.0.0.1:20128/v1
+              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+        instructions: >-
+          You get a claim and the text of its cited source. Say whether the text supports the claim.
+          Quote the sentence that decides it, or leave the quote empty if there is none. Use only
+          the given text.
+        output_schema:
+          type: object
+          additionalProperties: false
+          required: [supported, quote]
+          properties:
+            supported: { type: boolean }
+            quote: { type: string }
+        model_settings:
+          timeout: 300
+          # Without this, the client repeats a failed request twice.
+          max_retries: 0
+        retries: 1
+    """
     code = """
         import os, sys
         from pydantic_ai import Agent
@@ -101,15 +103,15 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
         with agent.override(model=TestModel()):
             assert set(agent.run_sync("Check.").output) == {"supported", "quote"}
     """
-    _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", expected))
+    _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", reviewed))
 
 
 def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
-    expected = {
-        "name": "sota-harness",
-        "language": "python",
-        "system_database_url": "sqlite:///dbos.sqlite",
-    }
+    reviewed = """
+        name: sota-harness
+        language: python
+        system_database_url: sqlite:///dbos.sqlite
+    """
     code = """
         import os, pathlib, shutil, sys
         from click.testing import CliRunner
@@ -121,7 +123,7 @@ def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
         assert result.exit_code == 0, result.output
         assert pathlib.Path("dbos.sqlite").is_file()
     """
-    _run_isolated(code, _reviewed_config("workflows/dbos-config.yaml", expected), str(tmp_path))
+    _run_isolated(code, _reviewed_config("workflows/dbos-config.yaml", reviewed), str(tmp_path))
 
 
 def test_l4_dbos_sqlite_workflow_is_durable(tmp_path: Path) -> None:
@@ -218,14 +220,17 @@ def test_l5_mcp_types_json_round_trip() -> None:
 
 
 def test_l8_inspect_run_config_limits_retries() -> None:
-    expected = {
-        "model": {
-            "model": "openai-api/omniroute-master/gemini/gemini-4-hydrogen",
-            "base_url": "http://127.0.0.1:20128/v1",
-            "args": {"max_retries": 0},
-        },
-        "generate_config": {"max_retries": 1, "attempt_timeout": 300, "timeout": 300},
-    }
+    reviewed = """
+        model:
+          model: openai-api/omniroute-master/gemini/gemini-4-hydrogen
+          base_url: http://127.0.0.1:20128/v1
+          args:
+            max_retries: 0
+        generate_config:
+          max_retries: 1
+          attempt_timeout: 300
+          timeout: 300
+    """
     code = """
         import sys
         from inspect_ai._cli.eval import parse_run_config
@@ -240,7 +245,7 @@ def test_l8_inspect_run_config_limits_retries() -> None:
             "attempt_timeout": 300,
         }
     """
-    _run_isolated(code, _reviewed_config("evals/inspect-banked.yaml", expected))
+    _run_isolated(code, _reviewed_config("evals/inspect-banked.yaml", reviewed))
 
 
 def test_l9_opentelemetry_scoped_in_memory_export() -> None:

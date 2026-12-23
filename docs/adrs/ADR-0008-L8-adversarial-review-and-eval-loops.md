@@ -60,7 +60,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-22 and 2026-12-23 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |

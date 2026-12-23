@@ -208,6 +208,10 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "restart": "unless-stopped",
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "ghcr.io/mlflow/mlflow:v3.18.1"
+                "@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607"
+            ),
             "hostname": "mlflow",
             "command": [
                 "mlflow",
@@ -238,6 +242,10 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "restart": "unless-stopped",
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "otel/opentelemetry-collector:0.167.0"
+                "@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83"
+            ),
             "hostname": "otel-collector",
             "read_only": True,
             "ports": [
@@ -251,6 +259,10 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "restart": "unless-stopped",
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "grafana/grafana:13.4.1"
+                "@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7"
+            ),
             "hostname": "grafana",
             "environment": {
                 "GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION": "true",
@@ -1725,7 +1737,7 @@ def test_banked_gateway_and_eval_contract() -> None:
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
 
 
-def test_observability_stack_is_exactly_the_reviewed_one() -> None:
+def test_observability_stack_has_the_reviewed_values() -> None:
     # Docker and Grafana accept some mistakes without an error: a short "3000:3000" listens on every
     # interface, and a misspelled Grafana variable brings back the admin/admin account.
     compose = _load_yaml_mapping(COMPOSE)
@@ -1737,24 +1749,40 @@ def test_observability_stack_is_exactly_the_reviewed_one() -> None:
     assert exemption == GRAFANA_EXEMPTION, "The Grafana exemption differs from the reviewed one"
     assert exemption["version"] == pins["grafana"], "The Grafana exemption names another version"
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0009-*.md")).read_text(encoding="utf-8")
-    for repo, version in (
-        ("mlflow/mlflow", pins["mlflow"]),
-        ("open-telemetry/opentelemetry-collector-releases", pins["otel_collector"]),
-        ("grafana/grafana", pins["grafana"]),
-    ):
-        rows = re.findall(rf"/{repo}/releases/tag/v([^)]+)\) \| [^|]+ \| `([^`]+)` \|", adr)
-        assert rows == [(version, version)], f"ADR-0009 has another release row for {repo}"
-    released = f"Released {exemption['published_utc'][:10]}. The release notes list the 7 CVEs."
-    assert adr.count(released) == 1 and len(exemption["cves_fixed"]) == 7
+    released, cves = exemption["published_utc"][:10], len(exemption["cves_fixed"])
+    rows = {
+        "mlflow/mlflow": (
+            pins["mlflow"],
+            "Apache-2.0",
+            "Released 2026-12-09. Locked in `uv.lock`.",
+        ),
+        "open-telemetry/opentelemetry-collector-releases": (
+            pins["otel_collector"],
+            "Apache-2.0",
+            "Released 2026-12-11. The core build is enough: the configuration uses only the OTLP "
+            "receiver and the OTLP/HTTP exporter.",
+        ),
+        "grafana/grafana": (
+            pins["grafana"],
+            "AGPL-3.0-only",
+            f"Released {released}. The release notes list the {cves} CVEs. "
+            "Identifier taken from its `LICENSING.md`.",
+        ),
+    }
+    # ADR-0009 names each upstream on one line only, its table row. The whole line is compared.
+    for repo, (version, spdx, status) in rows.items():
+        link = f"[{repo}](https://github.com/{repo}/releases/tag/v{version})"
+        found = [line for line in adr.splitlines() if repo in line.lower()]
+        expected = [f"| {link} | {spdx} | `{version}` | {status} |"]
+        assert found == expected, f"ADR-0009 has other text on {repo}"
     images = {
         "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
         "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",
         "grafana": f"grafana/grafana:{pins['grafana']}",
     }
-    for name, service in compose["services"].items():
-        image, _, digest = service.pop("image").partition("@")
-        assert image == images[name], f"{name} differs from the pin in UPSTREAM_MANIFEST.toml"
-        assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"{name} needs an image digest"
+    for name, image in images.items():
+        actual = compose["services"][name]["image"]
+        assert actual.startswith(f"{image}@sha256:"), f"{name} differs from the manifest pin"
     if not _exact_type_equal(compose, EXPECTED_COMPOSE):
         pytest.fail(f"Unexpected structure in {COMPOSE}", pytrace=False)
     if not _exact_type_equal(_load_yaml_mapping(COLLECTOR), EXPECTED_COLLECTOR):
