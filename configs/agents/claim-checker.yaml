@@ -21,6 +21,6 @@ output_schema:
     quote: { type: string }
 model_settings:
   timeout: 300
-  # Without this, the client repeats a failed request twice.
+  # By default, the client repeats a request up to twice after errors such as 429 or 500.
   max_retries: 0
 retries: 1

@@ -454,17 +454,21 @@ jobs:
           docker compose ps
           # What Docker really published, not what the file says.
           docker compose ps --format json | jq -se '[.[].Publishers[] | select(.PublishedPort > 0)] | length == 4 and all(.[]; .URL == "127.0.0.1")' >/dev/null
+          # Every output is assigned before it is used: inside `test "$(...)"`, Bash ignores a command that failed.
           TRACE="$(openssl rand -hex 16)"
+          SPAN="$(openssl rand -hex 8)"
           NOW="$(date +%s)"
-          jq -nc --arg t "$TRACE" --arg s "$(openssl rand -hex 8)" --arg n "$NOW" '{resourceSpans: [{scopeSpans: [{spans: [{traceId: $t, spanId: $s, name: "ci-smoke", kind: 1, startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000"}]}]}]}' \
+          jq -nc --arg t "$TRACE" --arg s "$SPAN" --arg n "$NOW" '{resourceSpans: [{scopeSpans: [{spans: [{traceId: $t, spanId: $s, name: "ci-smoke", kind: 1, startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000"}]}]}]}' \
             | curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:4318/v1/traces
           curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://127.0.0.1:5001/api/3.0/mlflow/traces/tr-$TRACE" | jq -e '.trace.trace_info.state == "OK"'
           # MLflow has no login, so it must refuse a foreign Host header. Grafana must offer no login form.
-          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')" = 403
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')"
+          test "$CODE" = 403
           # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.
           PINS="$(yq -o=json '.layers.L9.pins' UPSTREAM_MANIFEST.toml)"
-          test "$(curl -fsS http://127.0.0.1:5001/version)" = "$(jq -r .mlflow <<<"$PINS")"
-          test "$(docker compose exec -T otel-collector /otelcol --version)" = "otelcol version $(jq -r .otel_collector <<<"$PINS")"
+          MLFLOW="$(curl -fsS http://127.0.0.1:5001/version)"
+          OTELCOL="$(docker compose exec -T otel-collector /otelcol --version)"
+          jq -ne --argjson p "$PINS" --arg m "$MLFLOW" --arg o "$OTELCOL" '$m == $p.mlflow and $o == "otelcol version \($p.otel_collector)"'
           curl -fsS http://127.0.0.1:3000/api/health | jq -e --argjson p "$PINS" '.database == "ok" and .version == $p.grafana'
           curl -sS --json '{"user":"admin","password":"admin"}' http://127.0.0.1:3000/login | jq -e '.messageId == "auth.client.notConfigured"'
 

@@ -2,17 +2,19 @@
 
 Each test runs a local or in-memory SDK mode (`TestModel`, temporary SQLite, pure Pydantic MCP
 types, Inspect's config parser, `InMemorySpanExporter`) in an isolated `python -I -B` child
-process with an empty environment. This isolates interpreter state and settings; it is not an
-OS-level network sandbox.
+process with an empty environment. The documented DBOS commands run in a shell instead. This
+isolates interpreter state and settings; it is not an OS-level network sandbox.
 """
 
+import shutil
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 from urllib.parse import quote
 
-CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = REPO_ROOT / "configs"
 
 
 def _run_isolated(code: str, *args: str) -> None:
@@ -79,7 +81,7 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
             quote: { type: string }
         model_settings:
           timeout: 300
-          # Without this, the client repeats a failed request twice.
+          # By default, the client repeats a request up to twice after errors such as 429 or 500.
           max_retries: 0
         retries: 1
     """
@@ -106,24 +108,31 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
     _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", reviewed))
 
 
-def test_l4_dbos_config_creates_the_system_database(tmp_path: Path) -> None:
+def test_l4_documented_dbos_commands_use_only_the_config(tmp_path: Path) -> None:
     reviewed = """
         name: sota-harness
         language: python
         system_database_url: sqlite:///dbos.sqlite
     """
-    code = """
-        import os, pathlib, shutil, sys
-        from click.testing import CliRunner
-        from dbos.cli.cli import app
-
-        os.chdir(sys.argv[2])
-        shutil.copyfile(sys.argv[1], "dbos-config.yaml")
-        result = CliRunner().invoke(app, ["migrate"])
-        assert result.exit_code == 0, result.output
-        assert pathlib.Path("dbos.sqlite").is_file()
-    """
-    _run_isolated(code, _reviewed_config("workflows/dbos-config.yaml", reviewed), str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    shutil.copyfile(
+        _reviewed_config("workflows/dbos-config.yaml", reviewed), work / "dbos-config.yaml"
+    )
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0004-*.md")).read_text(encoding="utf-8")
+    # With these inherited settings, a plain `dbos migrate` would use the other database.
+    env = {
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "DBOS__CLOUD": "true",
+        "DBOS_SYSTEM_DATABASE_URL": f"sqlite:///{tmp_path}/other.sqlite",
+    }
+    for command in ('env -i PATH="$PATH" dbos migrate', 'env -i PATH="$PATH" dbos workflow list'):
+        assert adr.count(f"`{command}`") == 1, f"ADR-0004 must document {command!r}"
+        res = subprocess.run(
+            ["/bin/bash", "-c", command], cwd=work, env=env, capture_output=True, text=True
+        )
+        assert res.returncode == 0, f"{command}\n{res.stdout}\n{res.stderr}"
+    assert [p.name for p in tmp_path.rglob("*.sqlite")] == ["dbos.sqlite"]
 
 
 def test_l4_dbos_sqlite_workflow_is_durable(tmp_path: Path) -> None:
