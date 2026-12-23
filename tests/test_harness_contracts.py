@@ -1164,6 +1164,12 @@ def _parse_adr_catalog_rows(catalog: str) -> list[tuple[str, str, str, str]]:
     lines = catalog.splitlines()
     headers = [i for i, line in enumerate(lines) if line.strip() == CATALOG_HEADER]
     assert len(headers) == 1, f"Expected one CATALOG.md table header, got {len(headers)}"
+    assert headers[0] == 0 or lines[headers[0] - 1].strip() == "", (
+        "CATALOG.md table header must follow a blank line"
+    )
+    assert not any(re.match(r"^\s*(?:```|~~~)", line) for line in lines[: headers[0]]), (
+        "Unexpected code fence before CATALOG.md table"
+    )
     start = headers[0] + 2
     assert lines[headers[0] : start] == [CATALOG_HEADER, "| :--- | :--- | :--- | :--- | :--- |"]
     end = start
@@ -1176,6 +1182,10 @@ def _parse_adr_catalog_rows(catalog: str) -> list[tuple[str, str, str, str]]:
         if "|" in line and re.search(r"ADR-[0-9]{4}", line)
     ]
     assert not stray, f"ADR rows outside the contiguous CATALOG.md table: {stray}"
+    # Without a blank line, Markdown renders the next line of text as another row.
+    assert end == len(lines) or lines[end].strip() == "", (
+        "CATALOG.md table must end at a blank line or EOF"
+    )
     assert end - start == 10, f"Expected exactly 10 CATALOG.md rows, got {end - start}"
     rows: list[tuple[str, str, str, str]] = []
     for line in lines[start:end]:
@@ -1210,12 +1220,15 @@ def test_adr_catalog_rejects_rows_outside_the_contiguous_table() -> None:
     row = next(line for line in catalog.splitlines() if line.startswith("| [ADR-0009]"))
     duplicate = "  " + row.replace("| accepted |", "| proposed |")
     assert "| proposed |" in duplicate
-    for broken in (
-        catalog.replace(row, f"\n{row}"),
-        catalog.replace(row, f"{row}\n{duplicate}"),
-        f"{catalog.rstrip()}\n{duplicate}\n",
+    outside = "outside the contiguous"
+    for broken, error in (
+        (catalog.replace(row, f"\n{row}"), outside),
+        (catalog.replace(row, f"{row}\n{duplicate}"), outside),
+        (f"{catalog.rstrip()}\n{duplicate}\n", outside),
+        (catalog.replace(f"\n\n{CATALOG_HEADER}", f"\n{CATALOG_HEADER}"), "follow a blank line"),
+        (f"{catalog.rstrip()}\nDates are UTC.\n", "end at a blank line or EOF"),
     ):
-        with pytest.raises(AssertionError, match="outside the contiguous"):
+        with pytest.raises(AssertionError, match=error):
             _parse_adr_catalog_rows(broken)
 
 
@@ -2924,7 +2937,11 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert setup_uv["version"] == l0["uv"], f"uv pin drift in {label}"
         assert setup_uv["checksum"] == digest("uv", platform), f"uv checksum drift in {label}"
         # uv may use only a Python that is already installed, so mise must install it first.
-        assert "python" in action_inputs(job, "jdx/mise-action")["install_args"].split(), label
+        mise = action_inputs(job, "jdx/mise-action")
+        assert "install" not in mise or mise["install"] in (True, "true"), (
+            f"mise install disabled in {label}: {mise['install']!r}"
+        )
+        assert "python" in mise["install_args"].split(), label
         text = json.dumps(job["steps"])
         assert text.index("jdx/mise-action@") < text.index("uv sync "), (
             f"uv runs before mise in {label}"
@@ -3385,7 +3402,8 @@ def test_freeze_lift_command_jq_filter() -> None:
     query, jq_filter = match.groups()
     # `split` also takes whitespace that GraphQL refuses, such as U+00A0.
     assert re.search(r"[^\S \t\r\n]", query) is None, "Whitespace that GraphQL does not allow"
-    # The filter could not tell a field that the query leaves out from one that is null.
+    # Keep the exact GraphQL field selection pinned so omitted or renamed fields
+    # cannot silently alter the query.
     assert " ".join(query.split()) == (
         "query($endCursor: String) { "
         'repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) { '
@@ -3475,9 +3493,11 @@ def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) ->
     for deps in (
         project.get("dependencies", []),
         *project.get("optional-dependencies", {}).values(),
+        pyproject.get("build-system", {}).get("requires", []),
         *pyproject.get("dependency-groups", {}).values(),
     ):
-        for req in map(Requirement, deps):
+        # A dependency group can also hold `{include-group = "..."}` tables (PEP 735).
+        for req in (Requirement(item) for item in deps if isinstance(item, str)):
             floors[canonicalize_name(req.name)].append(
                 [spec.version for spec in req.specifier if spec.operator == ">="]
             )
@@ -3500,11 +3520,17 @@ def _assert_dependency_floor(pyproject: dict[str, Any], name: str, want: str) ->
             "project": {"optional-dependencies": {"db": ["alembic"]}},
             "dependency-groups": {"evals": ["alembic>=1.20.1"]},
         },
+        {
+            "build-system": {"requires": ["setuptools", "Alembic>=1.20.0"]},
+            "dependency-groups": {"evals": ["alembic>=1.20.1"]},
+        },
     ],
 )
 def test_dependency_floor_rejects_a_drifted_duplicate(duplicate: dict[str, Any]) -> None:
     only_evals = {"dependency-groups": {"evals": ["alembic>=1.20.1"]}}
     _assert_dependency_floor(only_evals, "alembic", "1.20.1")
+    with_include = {"dependency-groups": {"evals": [{"include-group": "dev"}, "alembic>=1.20.1"]}}
+    _assert_dependency_floor(with_include, "alembic", "1.20.1")
     with pytest.raises(AssertionError, match="floor drift: alembic"):
         _assert_dependency_floor(duplicate, "alembic", "1.20.1")
 
