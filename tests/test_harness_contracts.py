@@ -315,7 +315,7 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
 }
 EXPECTED_FLEET_BOT_COUNTS = {
     "target_ecosystem_front_door_bots": 1,
-    "air_gapped_personal_bots": 1,
+    "air_gapped_personal_bots": 0,
     "transition_freeze_active_bot_cap": 13,
 }
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
