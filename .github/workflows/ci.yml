@@ -531,6 +531,7 @@ jobs:
       # Below empty folders, a dead link such as ../../guide.html finds no other file of the runner.
       - name: Copy the built docs below empty folders
         run: |
+          mkdir "$RUNNER_TEMP/pages" # Without -p, it fails if the folder already exists.
           mkdir -p "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8"
           cp -R site "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8/sota-harness"
 
@@ -539,7 +540,7 @@ jobs:
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           workingDirectory: ${{ runner.temp }}/pages/1/2/3/4/5/6/7/8
-          args: --offline --include-fragments --no-progress --index-files index.html --root-dir "$PWD" sota-harness
+          args: --offline --include-fragments --no-ignore --no-progress --index-files index.html --root-dir "$PWD" sota-harness
           failIfEmpty: true # lychee itself accepts a site without any link.
           token: ""
 
