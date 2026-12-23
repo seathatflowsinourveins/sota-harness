@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
 import functools
@@ -925,23 +926,33 @@ def _run_just_with_stubs(
     host_path: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a recipe with stubs in front of the host's PATH, or with `stub_dir` as the only PATH."""
-    for name, body in stubs.items():
-        (stub_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        (stub_dir / name).chmod(0o755)
-    path = f"{stub_dir}{os.pathsep}{os.environ['PATH']}" if host_path else str(stub_dir)
-    merged_env = {**os.environ, **env, "PATH": path}
-    # Host shell profiles (e.g., BASH_ENV on WSL) and exported functions must not shadow the stubs.
-    for name in list(merged_env):
-        if name in {"BASH_ENV", "ENV"} or name.startswith("BASH_FUNC_"):
-            del merged_env[name]
-    return subprocess.run(
-        [_real_just(), recipe, *args],
-        cwd=REPO_ROOT,
-        env=merged_env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    with contextlib.ExitStack() as stack:
+        effective_dir = stub_dir
+        if stubs and host_path and os.pathsep in str(stub_dir):
+            # PATH would split this folder, and the host's commands would run instead of the stubs.
+            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            effective_dir = Path(stack.enter_context(temp))
+        if stubs or not host_path:
+            assert os.pathsep not in str(effective_dir), "PATH would split the stub folder"
+        for name, body in stubs.items():
+            (effective_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (effective_dir / name).chmod(0o755)
+        path = os.environ["PATH"] if host_path else str(effective_dir)
+        if stubs and host_path:
+            path = f"{effective_dir}{os.pathsep}{path}"
+        merged_env = {**os.environ, **env, "PATH": path}
+        # Host shell profiles (e.g., BASH_ENV on WSL) and exported functions must not shadow stubs.
+        for name in list(merged_env):
+            if name in {"BASH_ENV", "ENV"} or name.startswith("BASH_FUNC_"):
+                del merged_env[name]
+        return subprocess.run(
+            [_real_just(), recipe, *args],
+            cwd=REPO_ROOT,
+            env=merged_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
 
 def _validate_claude_settings(cfg: object, label: str) -> None:
@@ -2171,6 +2182,17 @@ def test_install_hooks(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text().splitlines() == ["install"]
 
 
+def test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(tmp_path: Path) -> None:
+    colon_dir = tmp_path / f"a{os.pathsep}b"
+    colon_dir.mkdir()
+    stubs = {"prek": 'echo "stub:$*" >> "$HOME/calls"'}
+    res = _run_just_with_stubs("install-hooks", colon_dir, stubs, {"HOME": str(colon_dir)})
+    assert res.returncode == 0, res.stderr
+    assert (colon_dir / "calls").read_text(encoding="utf-8").splitlines() == ["stub:install"]
+    with pytest.raises(AssertionError, match="PATH would split"):
+        _run_just_with_stubs("install-hooks", colon_dir, {"prek": "true"}, {}, host_path=False)
+
+
 @pytest.mark.parametrize("kind", ["link", "dangling", "dir", "config", "hardlink", "home", "slash"])
 def test_sync_preflight(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "profiles"
@@ -2457,11 +2479,14 @@ def _run_gateway_validate_runtime(
     key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
     query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
     # The recipe must use the yq passed to it, not the first one in PATH.
-    stubs = {"yq": "exit 1", "pinned yq": f"[ \"$*\" = '{query}' ] && echo {digest}"}
+    stubs = {"yq": "exit 1"}
+    pinned_yq = tmp_path / "pinned yq"
+    pinned_yq.write_text(f"#!/bin/sh\n[ \"$*\" = '{query}' ] && echo {digest}\n", encoding="utf-8")
+    pinned_yq.chmod(0o755)
     hostile = dict.fromkeys(VALIDATE_RUNTIME_ENV.keys() - {"PATH"}, "inherited")
     env = {**HOSTILE_EVAL_ENV, **hostile, "ADMIN_ADDR": "192.0.2.1:15000"}
     binary = os.path.relpath(gateway, REPO_ROOT) if case == "relative" else str(gateway)
-    args = (binary, str(config), str(tmp_path / "pinned yq"))
+    args = (binary, str(config), str(pinned_yq))
     res = _run_just_with_stubs("gateway-validate-runtime", tmp_path, stubs, env, *args)
     return res, calls, config
 
@@ -2855,34 +2880,39 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         "argv": [arg.replace({marker!r}, "<key>") for arg in argv],
     }}, file)
 """
-    for name, body in {"fnox": fnox, "uv": uv}.items():
-        (stubs / name).write_text(prelude + body, encoding="utf-8")
-        (stubs / name).chmod(0o755)
+    with contextlib.ExitStack() as stack:
+        if os.pathsep in str(stubs):
+            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            stubs = Path(stack.enter_context(temp))
+        assert os.pathsep not in str(stubs), "PATH would split the stub folder"
+        for name, body in {"fnox": fnox, "uv": uv}.items():
+            (stubs / name).write_text(prelude + body, encoding="utf-8")
+            (stubs / name).chmod(0o755)
 
-    # Nothing here comes from the real environment, so a failure cannot print any of it.
-    res = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", blocks[0]],
-        cwd=repo_tmp,
-        env={
-            "PATH": f"{stubs}:/usr/bin:/bin",
-            "HOME": str(home),
-            "TMPDIR": str(tmp),
-            "SHELLOPTS": "xtrace",
-            "BASHOPTS": "xtrace",
-            "PS4": "+ TRACE ",
-            "INSPECT_EVAL_MODEL_BASE_URL": "http://127.0.0.1:30001/v1",
-            "OPENAI_API_KEY": "hostile",
-            "ANTHROPIC_API_KEY": "hostile",
-            "GEMINI_API_KEY": "hostile",
-            "OMNIROUTE_MASTER_API_KEY": "hostile",
-            "HTTP_PROXY": "http://proxy.invalid:8080",
-            "HTTPS_PROXY": "http://proxy.invalid:8080",
-            "ALL_PROXY": "socks5://proxy.invalid:1080",
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+        # Nothing here comes from the real environment, so a failure cannot print any of it.
+        res = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", blocks[0]],
+            cwd=repo_tmp,
+            env={
+                "PATH": f"{stubs}:/usr/bin:/bin",
+                "HOME": str(home),
+                "TMPDIR": str(tmp),
+                "SHELLOPTS": "xtrace",
+                "BASHOPTS": "xtrace",
+                "PS4": "+ TRACE ",
+                "INSPECT_EVAL_MODEL_BASE_URL": "http://127.0.0.1:30001/v1",
+                "OPENAI_API_KEY": "hostile",
+                "ANTHROPIC_API_KEY": "hostile",
+                "GEMINI_API_KEY": "hostile",
+                "OMNIROUTE_MASTER_API_KEY": "hostile",
+                "HTTP_PROXY": "http://proxy.invalid:8080",
+                "HTTPS_PROXY": "http://proxy.invalid:8080",
+                "ALL_PROXY": "socks5://proxy.invalid:1080",
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
     output = res.stdout + res.stderr
     assert res.returncode == 0, output.replace(marker, "<key>")
     assert "fnox exec" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the command"
