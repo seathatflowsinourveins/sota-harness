@@ -9,7 +9,7 @@ lint:
     uv run --no-sync ruff format --check tests
     uv run --no-sync ruff check tests
     uv run --no-sync ty check tests
-    ast-grep scan --config sgconfig.yml --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent
+    ast-grep scan --config sgconfig.yml
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 

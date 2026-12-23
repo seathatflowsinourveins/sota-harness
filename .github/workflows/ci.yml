@@ -79,7 +79,7 @@ jobs:
       - name: Structural AST guard & workflow lint
         run: |
           ast-grep --version
-          ast-grep scan --config sgconfig.yml --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent
+          ast-grep scan --config sgconfig.yml
           ast-grep test --config sgconfig.yml --skip-snapshot-tests
           actionlint -version
           actionlint
