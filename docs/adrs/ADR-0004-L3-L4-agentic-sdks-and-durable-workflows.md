@@ -35,7 +35,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+First checked 2026-12-22 UTC. A row that was added or checked again later gives its own date. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |

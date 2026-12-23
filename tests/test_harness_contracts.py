@@ -23,7 +23,7 @@ from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import pytest
 import tomli
@@ -541,21 +541,29 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "tests/test_harness_contracts.py",
 }
 LEGACY_PROSE_RE = re.compile(
-    r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
-    r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
-    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
-    r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
+    r"(?i)(?:^|[^a-z0-9])(?:"
+    r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
+    r"|(?:claude[-_ ]?)?haiku[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"|claude[-_ ]?(?:1|2(?:[._-][01])?|3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"(?:[-_ ]?(?:opus|sonnet|haiku|instant))?"
+    r"|fable[-_ ]?5[._-]2"
+    r"|gemini[-_ ]?(?:1(?:[._-][05])?|2(?:[._-][05])?|3(?:[._-][0-9]+)?|4[-_ ]?argon)"
+    r"|gpt[-_ ]?(?:3(?:[._-]5)?|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
+    r"(?:[-_ ]?(?:turbo|mini|nano|preview|32k|pro|codex))?"
+    r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
+    r"|noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack"
+    r"|agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem"
+    r")(?=$|[^a-z0-9])"
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
-REQUIRED_MADR_SECTIONS = (
-    "## Context and Problem Statement",
-    "## Considered Options",
-    "## Decision Outcome",
-    "## Consequences",
-    "## Primary-Source Evidence",
+REQUIRED_MADR_SECTION_TITLES = (
+    "Context and Problem Statement",
+    "Considered Options",
+    "Decision Outcome",
+    "Consequences",
+    "Primary-Source Evidence",
 )
 EVIDENCE_HEADING_RE = re.compile(r"^## Primary-Source Evidence[ \t]*$", re.MULTILINE)
 ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s", re.MULTILINE)
@@ -716,6 +724,26 @@ def _extract_evidence_section(text: str) -> str:
     following = ATX_HEADING_RE.search(body)
     section = body[: following.start()] if following else body
     return REFERENCE_DEFINITION_RE.sub(" ", section)
+
+
+def _has_valid_evidence_citation(text: str) -> bool:
+    """Return whether the evidence section shows an https citation with no invalid port."""
+    for match in EVIDENCE_CITATION_RE.finditer(_extract_evidence_section(text)):
+        parsed = urlsplit(match.group(0))
+        if parsed.scheme != "https" or not parsed.hostname:
+            continue
+        if ":" in parsed.netloc:
+            port_str = parsed.netloc.rsplit(":", 1)[1]
+            if port_str.startswith("0"):
+                continue
+            try:
+                port = parsed.port
+            except ValueError:
+                continue
+            if port is None or not 1 <= port <= 65535:
+                continue
+        return True
+    return False
 
 
 def _is_claude_agent_path(rel: str) -> bool:
@@ -1296,7 +1324,8 @@ class _TableParser(HTMLParser):
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
     # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and no other test uses that global.
+    # Each pytest-xdist worker is a separate process, and `_rendered_adr_h2_titles`, the only other
+    # user of that global, does the same.
     parse_config(str(REPO_ROOT / "zensical.toml"))
     parser = _TableParser()
     parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
@@ -1338,18 +1367,65 @@ def _check_adr_catalog(catalog: str) -> None:
     assert rows == expected, "CATALOG.md / ADR drift"
 
 
+def _rendered_adr_h2_titles(text: str, rel_md: str, rel_html: str) -> list[str]:
+    """Return the level-2 headings, in order, that Zensical renders from an ADR."""
+
+    def collect(nodes: list[dict[str, Any]]) -> list[str]:
+        titles: list[str] = []
+        for node in nodes:
+            if node.get("level") == 2:
+                titles.append(node["title"])
+            titles.extend(collect(node["children"]))
+        return titles
+
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    return collect(render(text, rel_md, rel_html)["toc"])
+
+
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
-        for section in REQUIRED_MADR_SECTIONS:
-            assert section in text, f"Missing MADR 4.0 section {section!r} in {adr.name}"
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), (
+        titles = _rendered_adr_h2_titles(text, f"adrs/{adr.name}", f"adrs/{adr.stem}.html")
+        assert titles == list(REQUIRED_MADR_SECTION_TITLES), (
+            f"Unexpected rendered MADR 4.0 sections in {adr.name}: {titles}"
+        )
+        assert _has_valid_evidence_citation(text), (
             f"Missing visible https:// upstream citation in {adr.name}"
         )
     _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
+
+
+def test_rendered_madr_sections_reject_text_that_only_looks_like_a_heading() -> None:
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md"))
+    text = adr.read_text(encoding="utf-8")
+    expected = list(REQUIRED_MADR_SECTION_TITLES)
+
+    def titles(source: str) -> list[str]:
+        return _rendered_adr_h2_titles(source, f"adrs/{adr.name}", f"adrs/{adr.stem}.html")
+
+    assert titles(text) == expected
+    heading = "\n\n## Consequences\n"
+    options, outcome = "\n## Considered Options\n", "\n## Decision Outcome\n"
+    for needle in (heading, options, outcome):
+        assert text.count(needle) == 1, needle
+    without_consequences = [title for title in expected if title != "Consequences"]
+    # The heading text stays in the source, so a substring check would accept each of these.
+    hidden = {
+        "joined to the preceding paragraph": text.replace(heading, " ## Consequences\n"),
+        "inside a fenced code block": text.replace(heading, "\n\n```text\n## Consequences\n```\n"),
+        "inside a comment": text.replace(heading, "\n\n<!--\n## Consequences\n-->\n"),
+    }
+    for label, source in hidden.items():
+        assert "## Consequences" in source, label
+        assert titles(source) == without_consequences, label
+    assert titles(text.replace(heading, "\n\n")) == without_consequences
+    reordered = text.replace(options, "\n## TEMP\n").replace(outcome, options)
+    reordered_titles = titles(reordered.replace("\n## TEMP\n", outcome))
+    assert reordered_titles != expected
+    assert sorted(reordered_titles) == sorted(expected)
 
 
 def _catalog_fixture() -> str:
@@ -1519,6 +1595,9 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "citation after a closed fence": f"{heading}\n\n```sh\n# note\n```\n\n{link}\n",
         "citation after a closed comment": f"{heading}\n\n<!-- note -->\n{link}\n",
         "numeric port": f"{heading}\n\nhttps://example.org:8443/x\n",
+        "valid port": f"{heading}\n\nhttps://example.org:8443/docs\n",
+        "highest port": f"{heading}\n\nhttps://example.org:65535\n",
+        "valid link after an invalid port": f"{heading}\n\nhttps://example.org:0/x\n{link}\n",
         "citation at end of file": f"{heading}\n\nhttps://example.org",
         "visible link after a definition": f"{heading}\n\n[unused]: {link}\n[mise]({link})\n",
         "visible link before a definition": f"{heading}\n\n[mise]({link})\n\n[unused]: {link}\n",
@@ -1572,13 +1651,17 @@ def test_evidence_section_citation_helper_rejects_false_positives() -> None:
         "example.org)@localhost",
         "example.org:\uff11\uff12\uff13",
         "example.org:123456",
+        "example.org:0",
+        "example.org:0443",
+        "example.org:65536",
+        "example.org:99999",
     ):
         rejected[f"authority {authority}"] = f"{heading}\n\nhttps://{authority}\n"
         rejected[f"authority {authority} with path"] = f"{heading}\n\nhttps://{authority}/x\n"
     for label, text in accepted.items():
-        assert EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
+        assert _has_valid_evidence_citation(text), label
     for label, text in rejected.items():
-        assert not EVIDENCE_CITATION_RE.search(_extract_evidence_section(text)), label
+        assert not _has_valid_evidence_citation(text), label
 
 
 def test_configs_parse_and_stay_loopback_only() -> None:
@@ -3055,13 +3138,14 @@ def test_banned_packages_not_importable_in_venv() -> None:
     assert importable == [], f"Banned packages importable in the environment: {importable}"
 
 
-@pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
+    fnox = shutil.which("fnox")
+    assert fnox is not None, "fnox CLI is required"
     config = tmp_path / "fnox.toml"
     shutil.copyfile(REPO_ROOT / "configs" / "fnox" / "fnox.template.toml", config)
     # FNOX_CONFIG_DIR keeps the user's real fnox config out of this check.
     res = subprocess.run(
-        ["fnox", "-c", str(config), "-P", "banked_api", "check"],
+        [fnox, "-c", str(config), "-P", "banked_api", "check"],
         cwd=REPO_ROOT,
         env={**os.environ, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
         text=True,
@@ -3099,6 +3183,23 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
         for match in LEGACY_PROSE_RE.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def test_legacy_prose_regex_matches_retired_models_only() -> None:
+    for legacy in (
+        "GPT-4-32k",
+        "Claude 3.5 Sonnet",
+        "claude-3-5-sonnet-20241022",
+        "gpt-4-turbo",
+        "claude-4-opus",
+        "gemini-1.5-pro",
+        "gemini-2.0-flash",
+    ):
+        assert LEGACY_PROSE_RE.search(legacy), f"Legacy model not matched: {legacy}"
+        assert LEGACY_PROSE_RE.search(f"Use `{legacy}` here."), f"Not matched in prose: {legacy}"
+    active = CHAT_FRONTIER_MODELS | EXECUTOR_MODELS | EMBEDDING_MODELS
+    for allowed in sorted(active | {"claude-haiku-5-5", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}):
+        assert not LEGACY_PROSE_RE.search(allowed), f"Active name matched: {allowed}"
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
