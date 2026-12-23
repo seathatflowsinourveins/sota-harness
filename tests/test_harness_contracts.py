@@ -541,11 +541,19 @@ LEGACY_NEGATIVE_FIXTURE_FILES = {
     "tests/test_harness_contracts.py",
 }
 LEGACY_PROSE_RE = re.compile(
-    r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
-    r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
-    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
-    r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
+    r"(?i)(?:^|[^a-z0-9])(?:"
+    r"(?:claude[-_ ]?)?(?:opus|sonnet)[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?|5[._-][0-5])"
+    r"|(?:claude[-_ ]?)?haiku[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)"
+    r"|claude[-_ ]?(?:3(?:[._-][057])?|4(?:[._-][0-9]+)?)[-_ ](?:opus|sonnet|haiku)"
+    r"|claude[-_ ]?instant"
+    r"|fable[-_ ]?5[._-]2"
+    r"|gemini[-_ ]?(?:1[._-]5|2[._-][05]|3[._-][0-9]+|4[-_ ]?argon)"
+    r"|gpt[-_ ]?(?:3[._-]5|4(?:[._-][0-9]+|o)?|5(?:[._-][0-9]+)?|6[._-][0-2])"
+    r"(?:[-_ ]?(?:turbo|mini|nano|preview|32k|pro|codex))?"
+    r"|mac-release-hygiene|mac-ci-sec|upstream-converger"
+    r"|noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack"
+    r"|agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem"
+    r")(?=$|[^a-z0-9])"
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
@@ -3055,13 +3063,14 @@ def test_banned_packages_not_importable_in_venv() -> None:
     assert importable == [], f"Banned packages importable in the environment: {importable}"
 
 
-@pytest.mark.skipif(shutil.which("fnox") is None, reason="fnox CLI is not installed")
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
+    fnox = shutil.which("fnox")
+    assert fnox is not None, "fnox CLI is required"
     config = tmp_path / "fnox.toml"
     shutil.copyfile(REPO_ROOT / "configs" / "fnox" / "fnox.template.toml", config)
     # FNOX_CONFIG_DIR keeps the user's real fnox config out of this check.
     res = subprocess.run(
-        ["fnox", "-c", str(config), "-P", "banked_api", "check"],
+        [fnox, "-c", str(config), "-P", "banked_api", "check"],
         cwd=REPO_ROOT,
         env={**os.environ, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
         text=True,
@@ -3099,6 +3108,40 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
         for match in LEGACY_PROSE_RE.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def test_legacy_prose_regex_matches_retired_models_only() -> None:
+    retired = (
+        "GPT-4-32k",
+        "Claude 3.5 Sonnet",
+        "*Use Claude 3.5 Sonnet.*",
+        "claude-3-5-sonnet-20241022",
+        "gpt-4-turbo",
+        "claude-4-opus",
+        "claude-instant-1",
+        "gemini-1.5-pro",
+        "gemini-2.0-flash",
+    )
+    allowed = (
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "gpt-6.3-astra",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-helium",
+        "embeddinggemma-2:740m",
+        "claude-haiku-5-5",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "Claude Code 2.1.357",
+        "claude 2.1.357",
+        "claude 2.1.x (Claude Code)",
+        "claude 2.1.*",
+        "command -v claude 2>/dev/null",
+        "gemini 2>/dev/null",
+    )
+    assert [text for text in retired if not LEGACY_PROSE_RE.search(text)] == []
+    assert [text for text in allowed if LEGACY_PROSE_RE.search(text)] == []
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
