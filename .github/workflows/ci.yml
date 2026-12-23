@@ -173,9 +173,13 @@ jobs:
           # fnox would put the key into a process argument.
           EVAL_BANKED="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share"
           just --dump --dump-format json | jq -e --arg want "$EVAL_BANKED" '.recipes["eval-banked"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
-          git ls-files configs/gateway configs/evals | jq -R . | jq -se 'sort == ["configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template"]' >/dev/null
+          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/evals/inspect-banked.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/otel-collector.yaml","configs/workflows/dbos-config.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
+          # Published container ports are listeners on the host too. The contract tests compare every value in the file.
+          COMPOSE_JSON="$(yq -o=json configs/observability/compose.yaml)"
+          HOSTS="$(jq -c --argjson c "$COMPOSE_JSON" '. + [$c.services[].ports[].host_ip] | unique' <<<"$HOSTS")"
+          PORTS="$(jq -c --argjson c "$COMPOSE_JSON" '. + [$c.services[].ports[].published | tonumber] | unique' <<<"$PORTS")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
           # shellcheck disable=SC2016
           NO_DUP_KEYS_JQ='
@@ -330,6 +334,14 @@ jobs:
                   | if any($routed[]; . == $pair) then $pair[1] else error("banked eval pair has no route: \(.id)") end
                 else error("invalid banked eval provider") end]
             | if length > 0 then . + [$routed[][1]] else error("no banked eval provider") end')"
+          # The main model of the agent spec and of the Inspect run must be a routed one, through the loopback gateway.
+          # The SDK contract tests compare the other settings.
+          SPEC_MODELS="$(yq -o=json -I0 ea '[.]' configs/agents/claim-checker.yaml configs/evals/inspect-banked.yaml | jq -ec --argjson routed "$ROUTED_PAIRS" '
+            def prefix($p): if startswith($p) then ltrimstr($p) else error("model without the prefix \($p)") end;
+            (.[0].model | if .provider == {OpenAICompatible: {name: "banked-gateway", base_url: "http://127.0.0.1:20128/v1", api_key: {env: "OMNIROUTE_MASTER_API_KEY"}}}
+              then .name | prefix("openai-chat:") else error("agent spec provider") end),
+            (.[1].model | if .base_url == "http://127.0.0.1:20128/v1" then .model | prefix("openai-api/omniroute-master/") else error("Inspect base URL") end)
+            | split("/") as $pair | if any($routed[]; . == $pair) then $pair[1] else error("model without a route: \($pair)") end' | jq -sc .)"
           FLEET_JSON="$(yq -o=json configs/fleet/ORCA_FLEET_MANIFEST.toml)"
           FLEET_MODELS="$(jq -ec '[.lead.model, ((.pools.mac.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid mac pool") end), ((.pools.wsl.primary_models // []) | if type == "array" and length > 0 then .[] else error("invalid wsl pool") end), .local_embeddings.model] | if all(type == "string" and length > 0) then . else error("invalid fleet model") end' <<<"$FLEET_JSON")"
           # Integer and timestamp string types are asserted on the TOML itself because JSON conversion can turn 2.0 into 2 or a datetime into a string.
@@ -415,7 +427,8 @@ jobs:
             --argjson e "$CODEX_MODELS" \
             --argjson f "$FLEET_MODELS" \
             --argjson g "$BANKED_MODELS" \
-            '($a + $b + $c + $d + $e + $f + $g) | unique')"
+            --argjson h "$SPEC_MODELS" \
+            '($a + $b + $c + $d + $e + $f + $g + $h) | unique')"
           jq -n \
             --argjson non_test_script_files "$NON_TEST_SCRIPTS" \
             --argjson dependencies "$DEPS" \
@@ -430,6 +443,36 @@ jobs:
             opa eval -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.deny' >&2
             exit 1
           fi
+
+      - name: Start the observability stack & send a trace through it
+        shell: bash
+        env:
+          COMPOSE_FILE: configs/observability/compose.yaml
+        run: |
+          set -euo pipefail
+          docker compose up --detach --wait --wait-timeout 180
+          docker compose ps
+          # What Docker really published, not what the file says.
+          docker compose ps --format json | jq -se '[.[].Publishers[] | select(.PublishedPort > 0)] | length == 4 and all(.[]; .URL == "127.0.0.1")' >/dev/null
+          TRACE="$(openssl rand -hex 16)"
+          NOW="$(date +%s)"
+          jq -nc --arg t "$TRACE" --arg s "$(openssl rand -hex 8)" --arg n "$NOW" '{resourceSpans: [{scopeSpans: [{spans: [{traceId: $t, spanId: $s, name: "ci-smoke", kind: 1, startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000"}]}]}]}' \
+            | curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:4318/v1/traces
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://127.0.0.1:5001/api/3.0/mlflow/traces/tr-$TRACE" | jq -e '.trace.trace_info.state == "OK"'
+          # MLflow has no login, so it must refuse a foreign Host header. Grafana must offer no login form.
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')" = 403
+          # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.
+          PINS="$(yq -o=json '.layers.L9.pins' UPSTREAM_MANIFEST.toml)"
+          test "$(curl -fsS http://127.0.0.1:5001/version)" = "$(jq -r .mlflow <<<"$PINS")"
+          test "$(docker compose exec -T otel-collector /otelcol --version)" = "otelcol version $(jq -r .otel_collector <<<"$PINS")"
+          curl -fsS http://127.0.0.1:3000/api/health | jq -e --argjson p "$PINS" '.database == "ok" and .version == $p.grafana'
+          curl -sS --json '{"user":"admin","password":"admin"}' http://127.0.0.1:3000/login | jq -e '.messageId == "auth.client.notConfigured"'
+
+      - name: Stop the observability stack
+        if: always()
+        run: |
+          docker compose -f configs/observability/compose.yaml logs --tail 40
+          docker compose -f configs/observability/compose.yaml down --volumes
 
       - name: Lockfile vulnerability scan (osv-scanner) & CycloneDX SBOM (syft)
         shell: bash

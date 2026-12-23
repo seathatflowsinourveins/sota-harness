@@ -1,0 +1,10 @@
+# Run configuration for `inspect eval --run-config` (ADR-0008). The task and the log folder come from the command line.
+model:
+  model: openai-api/omniroute-master/gemini/gemini-4-hydrogen
+  base_url: http://127.0.0.1:20128/v1
+  args:
+    max_retries: 0
+generate_config:
+  max_retries: 1
+  attempt_timeout: 300
+  timeout: 300

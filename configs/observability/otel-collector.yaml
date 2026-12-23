@@ -1,0 +1,23 @@
+# Receives OTLP on the container's own address and sends traces to MLflow, which stores OTLP traces natively.
+# There is no metrics or log pipeline yet, so the collector refuses those signals instead of dropping them silently.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: otel-collector:4317
+      http:
+        endpoint: otel-collector:4318
+exporters:
+  otlp_http/mlflow:
+    endpoint: http://mlflow:5000
+    headers:
+      # Experiment 0 is the one that MLflow creates itself.
+      x-mlflow-experiment-id: "0"
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_http/mlflow]

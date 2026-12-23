@@ -1,0 +1,25 @@
+# Pydantic AI agent spec (ADR-0004). The key is read from the environment, and the spec format refuses a literal one.
+name: claim-checker
+model:
+  name: openai-chat:gemini/gemini-4-hydrogen
+  provider:
+    OpenAICompatible:
+      name: banked-gateway
+      base_url: http://127.0.0.1:20128/v1
+      api_key: { env: OMNIROUTE_MASTER_API_KEY }
+instructions: >-
+  You get a claim and the text of its cited source. Say whether the text supports the claim.
+  Quote the sentence that decides it, or leave the quote empty if there is none. Use only
+  the given text.
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [supported, quote]
+  properties:
+    supported: { type: boolean }
+    quote: { type: string }
+model_settings:
+  timeout: 300
+  # Without this, the client repeats a failed request twice.
+  max_retries: 0
+retries: 1

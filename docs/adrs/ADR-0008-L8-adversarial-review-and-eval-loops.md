@@ -12,7 +12,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 
 ## Considered Options
 
-- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run under two minutes (measured run below).
+- **Opposite-family blind review (`REVIEW.md`) + `inspect-ai` + `promptfoo` + parallel `pytest-xdist` (`-n auto --dist worksteal`)** — Chosen to catch real defects before merge and keep a CI run to about two minutes (measured run below).
 - **Serial `pytest` and same-family/self-review** — Rejected due to shared blind spots and because a serial run uses only one CPU core.
 - **Custom LLM-as-judge Python harnesses** — Rejected in favor of upstream `inspect-ai` and declarative `promptfoo`.
 
@@ -23,8 +23,8 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 - **Banked Inspect Eval:** `tests/eval_inspect_banked.py` asks for one fixed line and scores it with the built-in `pattern` scorer, which reports `accuracy` and `stderr`. Only an exact, case-sensitive match of the whole output passes.
   - **Offline in CI:** the contract tests run it with `mockllm/model`, with no provider key and no network access. They check one exact match and three wrong answers.
   - **Live:** start the banked gateway (ADR-0005), then run the command below from the repository root. Inspect's `openai-api` provider derives `OMNIROUTE_MASTER_API_KEY` and `OMNIROUTE_MASTER_BASE_URL` from the `omniroute-master` service name. `--log-dir` keeps logs out of the repository. The command needs a limit on retries and two separate protections:
-    - **Retries and timeouts:** By default Inspect repeats a request without an end if the error can be temporary, such as `429` or `500`. The options below allow at most two requests per sample and end a request without an answer after five minutes.
-    - **Inherited variables:** `env -i` runs before `fnox` and passes only the variables listed. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `OMNIROUTE_MASTER_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables. `fnox` then starts `uv` directly, with no shell or `env` after it, so an inherited `SHELLOPTS=xtrace` cannot trace the key and the key is never a process argument (CWE-214). `fnox` reads its global configuration under `HOME`, and any `fnox.toml` at or above the repository root overrides it. If `fnox` or `uv` is a mise shim, mise adds the variables from its own `[env]` settings, so keep proxy, `INSPECT_*`, and provider key variables out of those.
+    - **Retries and timeouts:** By default Inspect repeats a request without an end if the error can be temporary, such as `429` or `500`. The [run configuration](https://inspect.aisi.org.uk/options.html) `configs/evals/inspect-banked.yaml` sets the model and the gateway address, allows at most two requests per sample, and ends a request without an answer after five minutes.
+    - **Inherited variables:** `env -i` runs before `fnox` and passes only the variables listed. Otherwise an inherited `INSPECT_EVAL_MODEL_BASE_URL` would override `OMNIROUTE_MASTER_BASE_URL` and send the key to another address, and proxy settings and provider keys would also get through. The explicit `--model-base-url` takes precedence over both variables. The run configuration alone would lose to `INSPECT_EVAL_MODEL_BASE_URL`. `fnox` then starts `uv` directly, with no shell or `env` after it, so an inherited `SHELLOPTS=xtrace` cannot trace the key and the key is never a process argument (CWE-214). `fnox` reads its global configuration under `HOME`, and any `fnox.toml` at or above the repository root overrides it. If `fnox` or `uv` is a mise shim, mise adds the variables from its own `[env]` settings, so keep proxy, `INSPECT_*`, and provider key variables out of those.
     - **Local `.env` files:** Inspect reads the nearest `.env` at or above the working directory, which `env -i` does not prevent. The command therefore runs in a new temporary directory whose empty, read-only (`0400`) `.env` ends that search. The subshell removes the directory on exit, including after Ctrl-C, and does not change the calling shell. `PYTHON_DOTENV_DISABLED=1` is only defense in depth: it turns off `load_dotenv()`, but Inspect first calls `dotenv_values()`, which ignores it, and would still apply a relative `INSPECT_LOG_DIR` from any `.env` it found.
 
     ```bash
@@ -38,8 +38,8 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
         NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 \
         fnox exec --no-defaults --profile banked_api --only OMNIROUTE_MASTER_API_KEY -- \
         uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" \
-        --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 \
-        --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 \
+        --run-config "$PWD/configs/evals/inspect-banked.yaml" --model-base-url http://127.0.0.1:20128/v1 \
+        -M max_retries=0 \
         --log-dir "${TMPDIR:-/tmp}/inspect-logs"
     )
     ```
@@ -56,11 +56,11 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 ## Consequences
 
 - `REVIEW.md` requires independent defect discovery before every merge. GitHub does not enforce it, and a missing verdict comment shows only afterwards: PR #19 was merged without one.
-- macOS + Linux feedback arrives in under two minutes (measured run below).
+- macOS + Linux feedback arrives in about two minutes (measured run below).
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-22 and 2026-12-23 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ Checked 2026-12-22 UTC. Licenses are the SPDX identifiers GitHub reports unless 
 | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist/releases/tag/v3.9.0) | MIT | `3.9.0` | Released 2026-12-11. Locked in `uv.lock`. |
 | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis/releases/tag/v6.174.1) | MPL-2.0 | `6.174.1` | Released 2026-12-15 (all PyPI wheels and sdist `<= 2026-12-15T08:09:28.56Z`). Locked in `uv.lock`; identifier taken from PyPI. |
 | [protect-main ruleset](https://github.com/seathatflowsinourveins/sota-harness/rules/30185270) | Repository setting | `30185270` | Read through the authenticated GitHub API: active on `main` with no bypass actors. Requires a PR, squash merge, both CI jobs and resolved threads. It requires `0` approvals, so the opposite-family review is enforced by `REVIEW.md`, not by GitHub. |
-| [CI run 51146464669](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/51146464669) | Repository evidence | `ea20a1090da2` | Linux job 71s, macOS job 79s, whole run 1m 30s. |
+| [CI run 51238170705](https://github.com/seathatflowsinourveins/sota-harness/actions/runs/51238170705) | Repository evidence | `8633393caca6` | Trial run on 2026-12-23. Linux job 100s, of which the container stack takes 35s; macOS job 77s; whole run 1m 48s. |
 | [REVIEW.md customization](https://code.claude.com/docs/en/code-review-customize) | Vendor docs | — | Shows review rules as "Always check" and "Do not report" lists. Local `/code-review` follows the root file. |
 | [stablyai/orca](https://github.com/stablyai/orca) | MIT | — | `orca automations trigger-options` lists all five events. Four automations for this repository were enabled on the Mac on 2026-12-22. |
 | [PR #6 checks](https://github.com/seathatflowsinourveins/sota-harness/pull/6) | Repository evidence | — | Both required CI jobs and both Socket Security checks passed. The ruleset requires only the two CI jobs. |
