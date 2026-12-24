@@ -190,6 +190,45 @@ AGENT_SPECS = ("configs/agents/claim-checker.yaml", "configs/agents/pin-verifier
 DBOS_CONFIG = "configs/workflows/dbos-config.yaml"
 COMPOSE = "configs/observability/compose.yaml"
 COLLECTOR = "configs/observability/otel-collector.yaml"
+POSTGRES_INIT = "configs/observability/postgres/init.sql"
+GRAFANA_DATASOURCE = "configs/observability/grafana/datasource.yaml"
+# network_mode, networks, extends, and "<<" are missing on purpose: with them, a service could
+# listen on the host although it has no ports in the file.
+COMPOSE_SERVICE_KEYS = {
+    "cap_drop",
+    "command",
+    "cpus",
+    "depends_on",
+    "environment",
+    "healthcheck",
+    "hostname",
+    "image",
+    "logging",
+    "mem_limit",
+    "pids_limit",
+    "ports",
+    "read_only",
+    "restart",
+    "secrets",
+    "security_opt",
+    "user",
+    "volumes",
+}
+# init.sql up to the end of its password check, without the comment lines.
+POSTGRES_INIT_START = r"""\set ON_ERROR_STOP on
+\set reader_password `cat /run/secrets/l10_reader_password`
+BEGIN;
+SET LOCAL l10.reader_password = :'reader_password';
+DO $$ BEGIN
+  IF current_setting('l10.reader_password') !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'l10_reader_password must be the output of: openssl rand -hex 32';
+  END IF;
+END $$;
+"""
+POSTGRES_GUARD = POSTGRES_INIT_START[POSTGRES_INIT_START.index("DO $$") :]
+POSTGRES_READER = (
+    "CREATE ROLE grafana_ro LOGIN NOINHERIT CONNECTION LIMIT 10 PASSWORD :'reader_password';\n"
+)
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
@@ -274,6 +313,90 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "volumes": ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"],
             "depends_on": {"mlflow": {"condition": "service_healthy"}},
         },
+        "postgres": {
+            "restart": "unless-stopped",
+            "logging": {"driver": "local"},
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "image": (
+                "postgres:18.7-alpine3.24"
+                "@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df"
+            ),
+            "hostname": "postgres",
+            "user": "postgres",
+            "command": ["postgres", "-c", "listen_addresses=postgres"],
+            "environment": {
+                "POSTGRES_DB": "l10",
+                "POSTGRES_PASSWORD_FILE": "/run/secrets/l10_admin_password",
+            },
+            "secrets": ["l10_admin_password", "l10_reader_password"],
+            "mem_limit": "1g",
+            "cpus": 2,
+            "pids_limit": 200,
+            "volumes": [
+                "postgres:/var/lib/postgresql",
+                "./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro",
+            ],
+            "healthcheck": {
+                "test": [
+                    "CMD-SHELL",
+                    "pg_isready -q -h postgres -U postgres -d l10 && "
+                    'psql -U postgres -d l10 -qAtc " '
+                    "SELECT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper "
+                    "AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolbypassrls "
+                    "AND NOT r.rolreplication AND r.rolconnlimit = 10 "
+                    "AND r.rolpassword LIKE 'SCRAM-SHA-256%' "
+                    "AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid) "
+                    "AND EXISTS (SELECT FROM pg_authid o WHERE o.rolname = 'l10_owner' "
+                    "AND NOT o.rolcanlogin AND NOT o.rolsuper AND NOT o.rolcreatedb "
+                    "AND NOT o.rolcreaterole AND NOT o.rolbypassrls AND NOT o.rolreplication) "
+                    "AND EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'l10' "
+                    "AND n.nspowner = 'l10_owner'::regrole) "
+                    "AND has_database_privilege(r.oid, 'l10', 'CONNECT') "
+                    "AND NOT has_database_privilege(r.oid, 'l10', 'CREATE') "
+                    "AND NOT has_database_privilege(r.oid, 'l10', 'TEMP') "
+                    "AND has_schema_privilege(r.oid, 'l10', 'USAGE') "
+                    "AND NOT has_schema_privilege(r.oid, 'l10', 'CREATE') "
+                    "AND NOT has_schema_privilege(r.oid, 'public', 'CREATE') "
+                    "AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE') "
+                    "AND NOT EXISTS (SELECT FROM unnest(ARRAY['lo_creat(integer)', "
+                    "'lo_create(oid)', 'lo_from_bytea(oid,bytea)', 'lo_put(oid,bigint,bytea)', "
+                    "'lo_open(oid,integer)', 'lowrite(integer,bytea)', "
+                    "'lo_truncate(integer,integer)', 'lo_truncate64(integer,bigint)', "
+                    "'lo_unlink(oid)']) AS f "
+                    "WHERE has_function_privilege(r.oid, f, 'EXECUTE')) "
+                    "AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
+                    "WHERE d.defaclrole = 'l10_owner'::regrole "
+                    "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
+                    "AND a.grantee = r.oid AND a.privilege_type = 'SELECT') "
+                    "AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
+                    "WHERE d.defaclobjtype = 'r' AND a.grantee IN (0, r.oid) "
+                    "AND a.privilege_type <> 'SELECT') "
+                    "AND NOT EXISTS (SELECT FROM pg_class c "
+                    "WHERE c.relnamespace = 'l10'::regnamespace "
+                    "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                    "AND NOT has_table_privilege(r.oid, c.oid, 'SELECT')) "
+                    "AND NOT EXISTS (SELECT FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname <> 'information_schema' "
+                    "AND NOT starts_with(n.nspname, 'pg_') "
+                    "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                    "AND (has_table_privilege(r.oid, c.oid, "
+                    "'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') "
+                    "OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES'))) "
+                    "AND NOT EXISTS (SELECT FROM pg_db_role_setting s "
+                    "WHERE s.setrole = r.oid AND s.setdatabase <> 0) "
+                    "AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s "
+                    "WHERE s.setrole = r.oid AND s.setdatabase = 0 ORDER BY 1) "
+                    "= '{default_transaction_read_only=on,statement_timeout=30s,"
+                    "temp_file_limit=1GB}' "
+                    "FROM pg_authid r WHERE r.rolname = 'grafana_ro'\" | grep -qx t",
+                ],
+                "interval": "5s",
+                "timeout": "5s",
+                "retries": 24,
+            },
+        },
         "grafana": {
             "restart": "unless-stopped",
             "logging": {"driver": "local"},
@@ -294,18 +417,38 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
                 "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false",
                 "GF_PLUGINS_PREINSTALL_DISABLED": "true",
+                "GF_SERVER_DOMAIN": "127.0.0.1",
+                "GF_SERVER_ENFORCE_DOMAIN": "true",
             },
+            "secrets": ["l10_reader_password"],
             "ports": [{"host_ip": "127.0.0.1", "published": "3000", "target": 3000}],
-            "volumes": ["grafana:/var/lib/grafana"],
+            "volumes": [
+                "grafana:/var/lib/grafana",
+                "./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/l10.yaml:ro",
+            ],
+            "depends_on": {"postgres": {"condition": "service_healthy"}},
             "healthcheck": {
-                "test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://grafana:3000/api/health"],
+                "test": [
+                    "CMD-SHELL",
+                    "curl -fsS http://grafana:3000/api/health >/dev/null "
+                    "&& curl -fsS -H 'Content-Type: application/json' "
+                    '-d \'{"from":"now-1h","to":"now","queries":[{"refId":"A",'
+                    '"datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text",'
+                    '"format":"table"}]}\' '
+                    "http://127.0.0.1:3000/api/ds/query "
+                    '| grep -q \'"values":\\[\\["grafana_ro"\\]\\]\'',
+                ],
                 "interval": "5s",
                 "timeout": "5s",
-                "retries": 24,
+                "retries": 8,
             },
         },
     },
-    "volumes": {"mlflow": None, "grafana": None},
+    "volumes": {"mlflow": None, "postgres": None, "grafana": None},
+    "secrets": {
+        "l10_admin_password": {"environment": "L10_ADMIN_PASSWORD"},
+        "l10_reader_password": {"environment": "L10_READER_PASSWORD"},
+    },
 }
 EXPECTED_COLLECTOR: dict[str, Any] = {
     "receivers": {
@@ -327,6 +470,62 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
         "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
     },
 }
+EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
+    "apiVersion": 1,
+    "prune": True,
+    "datasources": [
+        {
+            "name": "L10 PostgreSQL",
+            "uid": "l10-postgres",
+            "type": "grafana-postgresql-datasource",
+            "access": "proxy",
+            "orgId": 1,
+            "isDefault": True,
+            "editable": False,
+            "url": "postgres:5432",
+            "user": "grafana_ro",
+            "jsonData": {
+                "database": "l10",
+                "sslmode": "disable",
+                "postgresVersion": 1500,
+                "maxOpenConns": 4,
+                "maxIdleConns": 2,
+            },
+            "secureJsonData": {"password": "$__file{/run/secrets/l10_reader_password}"},
+        }
+    ],
+}
+EXPECTED_POSTGRES_INIT_BODY = (
+    r"""\set ON_ERROR_STOP on
+\set reader_password `cat /run/secrets/l10_reader_password`
+BEGIN;
+SET LOCAL l10.reader_password = :'reader_password';
+DO $$ BEGIN
+  IF current_setting('l10.reader_password') !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'l10_reader_password must be the output of: openssl rand -hex 32';
+  END IF;
+END $$;
+REVOKE ALL ON DATABASE l10 FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), """
+    "lo_put(oid, bigint, bytea),\n"
+    "  lo_open(oid, integer), lowrite(integer, bytea), lo_truncate(integer, integer), "
+    "lo_truncate64(integer, bigint),\n"
+    r"""  lo_unlink(oid) FROM PUBLIC;
+REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
+CREATE ROLE l10_owner NOLOGIN;
+CREATE SCHEMA l10 AUTHORIZATION l10_owner;
+CREATE ROLE grafana_ro LOGIN NOINHERIT CONNECTION LIMIT 10 PASSWORD :'reader_password';
+GRANT CONNECT ON DATABASE l10 TO grafana_ro;
+GRANT USAGE ON SCHEMA l10 TO grafana_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA l10 TO grafana_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT SELECT ON TABLES TO grafana_ro;
+ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
+ALTER ROLE grafana_ro SET default_transaction_read_only = on;
+ALTER ROLE grafana_ro SET statement_timeout = '30s';
+COMMIT;
+"""
+)
 EXPECTED_BASE_GATEWAY = {
     "config": {
         "enableIpv6": False,
@@ -923,9 +1122,16 @@ def _agent_spec_pair(rel: str) -> tuple[str, str]:
     return provider, model
 
 
-def _compose_hosts_and_ports() -> list[tuple[str, int]]:
-    services = _load_yaml_mapping(COMPOSE)["services"].values()
-    return [(p["host_ip"], int(p["published"])) for s in services for p in s["ports"]]
+def _compose_hosts_and_ports(compose: dict[str, Any]) -> list[tuple[str, int]]:
+    """Return every published host address and port. Only postgres may publish none."""
+    services = compose["services"]
+    unknown = set(compose) - {"name", "secrets", "services", "volumes"}
+    unknown |= {key for service in services.values() for key in service} - COMPOSE_SERVICE_KEYS
+    assert not unknown, f"Unreviewed Compose keys: {sorted(unknown)}"
+    portless = [name for name, service in services.items() if not service.get("ports")]
+    assert portless == ["postgres"], f"Services without ports: {portless}"
+    published = [port for service in services.values() for port in service.get("ports") or []]
+    return [(port["host_ip"], int(port["published"])) for port in published]
 
 
 @functools.cache
@@ -2109,7 +2315,7 @@ def test_banked_gateway_and_eval_contract() -> None:
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
         ("configs/agents/", set(AGENT_SPECS)),
         ("configs/workflows/", {DBOS_CONFIG}),
-        ("configs/observability/", {COMPOSE, COLLECTOR}),
+        ("configs/observability/", {COMPOSE, COLLECTOR, POSTGRES_INIT, GRAFANA_DATASOURCE}),
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
         assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
@@ -2187,6 +2393,7 @@ def test_observability_stack_has_the_reviewed_values() -> None:
     images = {
         "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
         "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",
+        "postgres": f"postgres:{manifest['layers']['L10_L11']['pins']['postgres']}-alpine3.24",
         "grafana": f"grafana/grafana:{pins['grafana']}",
     }
     for name, image in images.items():
@@ -2196,6 +2403,111 @@ def test_observability_stack_has_the_reviewed_values() -> None:
         pytest.fail(f"Unexpected structure in {COMPOSE}", pytrace=False)
     if not _exact_type_equal(load(COLLECTOR), EXPECTED_COLLECTOR):
         pytest.fail(f"Unexpected structure in {COLLECTOR}", pytrace=False)
+    if not _exact_type_equal(load(GRAFANA_DATASOURCE), EXPECTED_GRAFANA_DATASOURCE):
+        pytest.fail(f"Unexpected structure in {GRAFANA_DATASOURCE}", pytrace=False)
+    init_body = re.sub(
+        r"^--.*\n", "", (REPO_ROOT / POSTGRES_INIT).read_text(encoding="utf-8"), flags=re.MULTILINE
+    )
+    assert init_body == EXPECTED_POSTGRES_INIT_BODY, f"Unexpected SQL in {POSTGRES_INIT}"
+
+
+def test_compose_ports_accept_the_reviewed_stack() -> None:
+    assert _compose_hosts_and_ports(_load_yaml_mapping(COMPOSE)) == [
+        ("127.0.0.1", 5001),
+        ("127.0.0.1", 4317),
+        ("127.0.0.1", 4318),
+        ("127.0.0.1", 3000),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("service", "change"),
+    [
+        ("postgres", {"ports": ["5432:5432"]}),
+        ("postgres", {"ports": ["0.0.0.0:5432:5432"]}),
+        ("postgres", {"ports": ["127.0.0.1:5432:5432"]}),
+        ("postgres", {"ports": [5432]}),
+        ("postgres", {"ports": [{"published": "5432", "target": 5432}]}),
+        ("postgres", {"ports": [{"host_ip": "0.0.0.0", "published": "5432", "target": 5432}]}),  # noqa: S104
+        ("postgres", {"ports": [{"host_ip": "127.0.0.1", "published": "5432", "target": 5432}]}),
+        ("postgres", {"network_mode": "host"}),
+        ("postgres", {"networks": ["host"]}),
+        ("postgres", {"extends": {"file": "other.yaml", "service": "postgres"}}),
+        ("postgres", {"<<": {"network_mode": "host"}}),
+        ("grafana", {"ports": []}),
+        ("grafana", {"ports": None}),
+        ("sidecar", {"image": "example"}),
+    ],
+)
+def test_compose_ports_refuse_every_other_listener(service: str, change: dict[str, Any]) -> None:
+    compose = _load_yaml_mapping(COMPOSE)
+    compose["services"].setdefault(service, {}).update(change)
+    with pytest.raises((AssertionError, KeyError, TypeError)):
+        _compose_hosts_and_ports(compose)
+
+
+def _check_postgres_init(init: str) -> None:
+    """Fail unless init.sql is one transaction that first refuses a wrong password."""
+    code = re.sub(r"^--.*\n", "", init, flags=re.MULTILINE)
+    # The exact text: a check that is weaker, moved, or commented out fails like a missing one.
+    assert code.startswith(POSTGRES_INIT_START), "init.sql must start with the password check"
+    body, commit, rest = code.removeprefix(POSTGRES_INIT_START).partition("COMMIT;\n")
+    assert (commit, rest) == ("COMMIT;\n", ""), "init.sql must end with its only COMMIT"
+    # A psql command can change the password or skip lines. The words end the transaction early.
+    early = re.search(r"\\|\b(abort|begin|commit|end|rollback|start)\b", body, re.IGNORECASE)
+    assert early is None, f"Not allowed between the password check and COMMIT: {early}"
+    assert body.count(POSTGRES_READER) == body.count("reader_password") == 1
+
+
+def test_postgres_reader_password_can_not_change_in_grafana() -> None:
+    # Grafana expands $ inside the secret file, so init.sql must refuse every other password format.
+    _check_postgres_init((REPO_ROOT / POSTGRES_INIT).read_text(encoding="utf-8"))
+    source = _load_yaml_mapping(GRAFANA_DATASOURCE)["datasources"][0]
+    assert source["secureJsonData"] == {"password": "$__file{/run/secrets/l10_reader_password}"}
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param([("    RAISE EXCEPTION ", "    -- RAISE EXCEPTION ")], id="no-exception"),
+        pytest.param([("    RAISE EXCEPTION ", "    RAISE NOTICE ")], id="only-a-notice"),
+        pytest.param(
+            [("current_setting('l10.reader_password') !~ '^[0-9a-f]{64}$' THEN", "false THEN")],
+            id="condition-false",
+        ),
+        pytest.param([("'^[0-9a-f]{64}$'", "'^.*$'")], id="weaker-format"),
+        pytest.param(
+            [("  END IF;\nEND $$;", "  END IF;\nEXCEPTION WHEN OTHERS THEN NULL;\nEND $$;")],
+            id="exception-caught",
+        ),
+        pytest.param(
+            [(POSTGRES_GUARD, "SELECT :'reader_password' ~ '^[0-9a-f]{64}$';\n")],
+            id="query-without-if",
+        ),
+        pytest.param([(POSTGRES_GUARD, "")], id="no-check"),
+        pytest.param([(POSTGRES_GUARD, f"/*\n{POSTGRES_GUARD}*/\n")], id="commented-out"),
+        pytest.param(
+            [(POSTGRES_GUARD, ""), (POSTGRES_READER, POSTGRES_READER + POSTGRES_GUARD)],
+            id="after-the-role",
+        ),
+        pytest.param(
+            [(POSTGRES_READER, "\\set reader_password `cat /other`\n" + POSTGRES_READER)],
+            id="password-replaced-later",
+        ),
+        pytest.param([(":'reader_password';\nGRANT", "'other';\nGRANT")], id="other-password"),
+        pytest.param([(POSTGRES_READER, "COMMIT;\n" + POSTGRES_READER)], id="commit-too-early"),
+        pytest.param([("BEGIN;\n", "")], id="no-transaction"),
+        pytest.param([("COMMIT;\n", "")], id="no-commit"),
+        pytest.param([("\\set ON_ERROR_STOP on\n", "")], id="errors-ignored"),
+    ],
+)
+def test_postgres_init_check_catches_every_weakening(edits: list[tuple[str, str]]) -> None:
+    init = (REPO_ROOT / POSTGRES_INIT).read_text(encoding="utf-8")
+    for old, new in edits:
+        assert init.count(old) == 1, old
+        init = init.replace(old, new)
+    with pytest.raises(AssertionError):
+        _check_postgres_init(init)
 
 
 def test_gateway_tunnel_plist_template_forwards_data_port_only() -> None:
@@ -3681,7 +3993,7 @@ def test_opa_live_policy_allows_repo() -> None:
         gw_hosts, gw_ports = _gateway_hosts_and_ports(rel)
         hosts |= gw_hosts
         ports |= gw_ports
-    for host, port in _compose_hosts_and_ports():
+    for host, port in _compose_hosts_and_ports(_load_yaml_mapping(COMPOSE)):
         hosts.add(host)
         ports.add(port)
     profile_models = [

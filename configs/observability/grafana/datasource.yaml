@@ -1,0 +1,21 @@
+apiVersion: 1
+prune: true
+datasources:
+  - name: L10 PostgreSQL
+    uid: l10-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    orgId: 1
+    isDefault: true
+    editable: false
+    url: postgres:5432
+    user: grafana_ro
+    jsonData:
+      database: l10
+      sslmode: disable
+      postgresVersion: 1500 # The plugin's highest choice, shown as "15+".
+      maxOpenConns: 4
+      maxIdleConns: 2
+    secureJsonData:
+      # Grafana expands $ in the file's content once more. init.sql therefore accepts only 64 hexadecimal digits.
+      password: $__file{/run/secrets/l10_reader_password}

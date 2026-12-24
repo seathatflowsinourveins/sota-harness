@@ -119,6 +119,8 @@ freeze_lift_not_before = "2026-12-28" # The owner's later hold (sota-harness#45)
 freeze_lift_signal = "comment on seathatflowsinourveins/noesis#622"
 freeze_lift_first_line = "FREEZE LIFTED: seathatflowsinourveins/noesis#622" # Not enough alone: ADR-0010 also sets who may post it and when.
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
+store_winner = "postgres/postgres"
+pins = { postgres = "18.7" }
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
 forbidden_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
