@@ -24,9 +24,11 @@ AGE_RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
 
 def _tool(name: str) -> str:
     """Return the pinned program itself, because a mise shim finds no version in a temp folder."""
-    found, mise = shutil.which(name), shutil.which("mise")
+    found = shutil.which(name)
     assert found is not None, f"{name} CLI is required"
-    if mise is None:
+    # A shim is a link to mise, which can be missing from PATH.
+    mise = shutil.which("mise") or str(Path(found).resolve())
+    if Path(mise).name != "mise":
         return found
     res = subprocess.run(
         [mise, "which", name], cwd=REPO_ROOT, text=True, capture_output=True, check=False
@@ -35,8 +37,8 @@ def _tool(name: str) -> str:
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
-    """Drop variables that redirect git or set an option of just, fnox, or gitleaks."""
-    prefixes = ("GIT_", "JUST_", "FNOX_", "GITLEAKS_")
+    """Drop variables that redirect git, load a shell profile, or set an option of a tool here."""
+    prefixes = ("GIT_", "JUST_", "FNOX_", "GITLEAKS_", "BASH_ENV", "BASH_FUNC_")
     return {k: v for k, v in os.environ.items() if not k.startswith(prefixes)} | extra
 
 
@@ -64,6 +66,8 @@ def _fnox_set(root: Path, template: str, project: str, command: str) -> tuple[bo
     config = home / "config.toml"
     folder.mkdir(parents=True)
     home.mkdir()
+    # fnox looks for a config in every folder up to the first one with this setting.
+    (root / "fnox.toml").write_text("root = true\n", encoding="utf-8")
     config.write_text(template, encoding="utf-8")
     if project:
         # In the parent folder, because fnox reads the configs of all of them.
@@ -135,8 +139,11 @@ def test_local_fnox_files_are_ignored(name: str) -> None:
 
 
 def _tracked_fnox_files(repo: Path) -> list[str]:
-    names = (":(glob)**/fnox.local.toml", ":(glob)**/.fnox.local.toml")
-    return _git(repo, "ls-files", "--", *names).splitlines()
+    # On a Mac, fnox also loads a file whose name has other upper and lower case letters.
+    names = (":(icase,glob)**/fnox.local.toml", ":(icase,glob)**/.fnox.local.toml")
+    # Unlike _git, this keeps the developer's settings, such as a safe.directory for REPO_ROOT.
+    command = ["git", "ls-files", "--", *names]
+    return subprocess.check_output(command, cwd=repo, env=_clean_env(), text=True).splitlines()
 
 
 def test_no_local_fnox_file_is_tracked(tmp_path: Path) -> None:
@@ -144,9 +151,11 @@ def test_no_local_fnox_file_is_tracked(tmp_path: Path) -> None:
     assert _tracked_fnox_files(REPO_ROOT) == []
     repo = _new_repo(tmp_path / "repo")
     shutil.copyfile(REPO_ROOT / ".gitignore", repo / ".gitignore")
-    names = [".fnox.local.toml", "configs/fnox.local.toml", "fnox.local.toml"]
-    (repo / "configs").mkdir()
+    # One folder for each spelling, because a Mac can't keep two of them in the same one.
+    names = [".fnox.local.toml", "a/Fnox.local.toml", "b/.FNOX.LOCAL.TOML", "c/fnox.local.toml"]
+    names.append("fnox.local.toml")
     for name in names:
+        (repo / name).parent.mkdir(exist_ok=True)
         (repo / name).touch()
     _git(repo, "add", "--force", "--all")
     assert _tracked_fnox_files(repo) == names
@@ -193,9 +202,12 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *identity, "-c", "commit.gpgsign=false", *args],
         cwd=repo,
-        # Two tests write a ref file by hand.
         env=_clean_env(
-            GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH="1", GIT_DEFAULT_REF_FORMAT="files"
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_NO_LAZY_FETCH="1",
+            # Two tests read or write a ref file by hand.
+            GIT_DEFAULT_REF_FORMAT="files",
         ),
         text=True,
         capture_output=True,
@@ -219,6 +231,8 @@ def _new_repo(path: Path) -> Path:
 
 
 def _audit(repo: Path, *path_first: str, **extra: str) -> tuple[int, str]:
+    if any(os.pathsep in folder for folder in path_first):
+        pytest.skip("PATH can't hold the folder of the stub")
     # The recipe scans the repository of its own justfile, so it runs from a copy.
     for name in ("justfile", ".gitleaks.toml"):
         shutil.copyfile(REPO_ROOT / name, repo / name)
@@ -235,7 +249,7 @@ def _audit(repo: Path, *path_first: str, **extra: str) -> tuple[int, str]:
     res = subprocess.run(
         [_tool("just"), "audit-secrets"],
         cwd=repo,
-        env=_clean_env(PATH=path, HOME=str(home), XDG_CONFIG_HOME=str(home), **extra),
+        env=_clean_env(PATH=path, HOME=str(home), XDG_CONFIG_HOME=str(home), LC_ALL="C", **extra),
         text=True,
         capture_output=True,
         check=False,
@@ -366,6 +380,17 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
         expected = (0, f"No leaks in the history of 2 commits in {repo}\n")
         assert _audit(repo, TMPDIR=folder) == expected, folder
     assert not [*tmp_path.rglob("audit-secrets.*")], "The recipe must remove its temporary file"
+    # Any other output is a failure, but a mise shim writes notes unless it is told not to.
+    shim = tmp_path / "bin" / "gitleaks"
+    shim.parent.mkdir()
+    shim.write_text(
+        f'#!/bin/sh\n[ "$MISE_QUIET" = 1 ] || echo note >&2\nexec "{_tool("gitleaks")}" "$@"\n'
+    )
+    shim.chmod(0o755)
+    assert _audit(repo, str(shim.parent)) == (
+        0,
+        f"No leaks in the history of 2 commits in {repo}\n",
+    )
 
 
 def _broken_ref(repo: Path) -> Path:
@@ -458,8 +483,9 @@ def test_audit_secrets_never_fetches_a_missing_object(variable: str, tmp_path: P
     source = _new_repo(tmp_path / "source")
     _commit(source, "one", app="a = 1\n")
     _commit(source, "two", app="a = 2\n")
-    _git(source, "config", "uploadpack.allowFilter", "true")
-    _git(tmp_path, "clone", "--quiet", "--no-checkout", "--filter=blob:none", source.as_uri(), "p")
+    server = "--upload-pack=git -c uploadpack.allowFilter=true upload-pack"
+    clone = ("clone", "--quiet", "--no-checkout", "--filter=blob:none", server)
+    _git(tmp_path, *clone, source.as_uri(), "p")
     partial = tmp_path / "p"
     # The filter alone is enough for git to fetch what is missing.
     _git(partial, "config", "--unset", "remote.origin.promisor")
