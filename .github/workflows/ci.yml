@@ -528,14 +528,17 @@ jobs:
             AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datallowconn AND d.datname <> 'l10'
             AND has_database_privilege('grafana_ro'::name, d.oid, 'CONNECT, CREATE, TEMP'))
             AND EXISTS (SELECT FROM pg_default_acl d WHERE d.defaclrole = 'l10_owner'::regrole
-            AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f'
-            AND NOT EXISTS (SELECT FROM aclexplode(d.defaclacl) x WHERE x.grantee = 0))
+            AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
+            AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) x WHERE d.defaclrole = 'l10_owner'::regrole
+            AND d.defaclobjtype = 'f' AND x.grantee IN (0, 'grafana_ro'::regrole))
             FROM pg_authid p WHERE p.rolname = 'postgres'"
           test "$(docker compose exec -T postgres psql -U postgres -d l10 -v ON_ERROR_STOP=1 -qAt <<<"$PG_INIT_SQL")" = t
           for MUTATION in \
             "ALTER ROLE postgres PASSWORD 'x'" \
             "GRANT CONNECT ON DATABASE template1 TO PUBLIC" \
-            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner GRANT EXECUTE ON FUNCTIONS TO PUBLIC"
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner GRANT EXECUTE ON FUNCTIONS TO PUBLIC" \
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT EXECUTE ON FUNCTIONS TO PUBLIC" \
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT EXECUTE ON FUNCTIONS TO grafana_ro"
           do
             OUT="$(docker compose exec -T postgres psql -U postgres -d l10 -v ON_ERROR_STOP=1 -qAt <<<"BEGIN; $MUTATION; $PG_INIT_SQL; ROLLBACK;")"
             test "$OUT" = f
