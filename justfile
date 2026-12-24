@@ -16,12 +16,15 @@ lint:
 policy:
     opa test --fail-on-empty policy -v
 
+# gitleaks skips some paths by default, such as SVG files, package-lock.json and .gitleaks.toml. Text from standard
+# input has no path, so the last line also covers those. It reads the Git index and names no file.
 security:
     uv lock --check
     MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64
     ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
+    git grep --cached -Ih '' | gitleaks stdin --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color
 
 docs:
     uv run --no-sync zensical build --clean --strict

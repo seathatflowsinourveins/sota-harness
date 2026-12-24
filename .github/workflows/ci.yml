@@ -496,12 +496,14 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Scan git history and working tree with Gitleaks
+      # The last line has no path to skip. The two before it skip some, such as SVG files and package-lock.json.
+      - name: Scan git history, working tree and all tracked text with Gitleaks
         shell: bash
         run: |
           set -euo pipefail
           gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color -v --log-opts="--all" .
           gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color -v .
+          git grep --cached -Ih '' | gitleaks stdin --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color
 
       - name: Workflow security audit (zizmor offline pedantic)
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

@@ -109,3 +109,21 @@ test_respelled_allowed_model_denied if {
 		msg == sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 	}
 }
+
+# `deny` is asserted too: `allow` alone would stay false if only the `deny` rule of a field were missing.
+test_each_missing_or_empty_field_denied if {
+	every field in object.keys(valid_input) {
+		bad := object.remove(valid_input, [field])
+		not harness.allow with input as bad
+		count(harness.deny) > 0 with input as bad
+	}
+	every field in ["dependencies", "bind_hosts", "bound_ports", "active_models"] {
+		bad := object.union(valid_input, {field: []})
+		not harness.allow with input as bad
+		count(harness.deny) > 0 with input as bad
+	}
+	every bad in [{"adr_count": 9}, {"dependencies": [" langchain"]}] {
+		not harness.allow with input as object.union(valid_input, bad)
+		count(harness.deny) > 0 with input as object.union(valid_input, bad)
+	}
+}

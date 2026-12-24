@@ -1,0 +1,12 @@
+# The samples are block scalars, which the rule doesn't match. Quoted ones would fail `ast-grep scan` on this file.
+id: ban-wildcard-bind
+valid:
+  - |
+    host: "127.0.0.1"
+invalid:
+  - |
+    host: 0.0.0.0
+  - |
+    host: "0.0.0.0"
+  - |
+    host: '0.0.0.0:8080'

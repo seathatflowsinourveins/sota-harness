@@ -1,4 +1,4 @@
-# Keep all rule tests in this file: if an ignore pattern hides it, ast-grep finds no tests and fails.
+# Each rule has its own test file. ast-grep doesn't notice if one is missing or ignored, so a contract test checks that.
 id: ban-legacy-imports
 valid:
   - import pytest

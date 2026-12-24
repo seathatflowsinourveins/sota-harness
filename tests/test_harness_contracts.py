@@ -192,6 +192,25 @@ COMPOSE = "configs/observability/compose.yaml"
 COLLECTOR = "configs/observability/otel-collector.yaml"
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+EXPECTED_CONFIG_FILES = {
+    AGENT_SPEC,
+    BANKED_EVAL,
+    BANKED_GATEWAY,
+    BASE_GATEWAY,
+    COLLECTOR,
+    COMPOSE,
+    DBOS_CONFIG,
+    GATEWAY_TUNNEL_TEMPLATE,
+    GATEWAY_UNIT,
+    OFFLINE_EVAL,
+    "configs/claude/settings.template.json",
+    "configs/codex/config.template.toml",
+    *(f"configs/codex/{name}.config.toml" for name in EXPECTED_CODEX_PROFILES),
+    "configs/fleet/ORCA_FLEET_MANIFEST.toml",
+    "configs/fleet/SOUL_BASE.md",
+    "configs/fnox/fnox.template.toml",
+    "configs/memory/xerj.sota-harness.toml",
+}
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
 GATEWAY_KEY_LINE_RE = re.compile(r'^ +(?:- key|apiKey): "\$[A-Z][A-Z0-9_]*"$')
@@ -547,6 +566,15 @@ LEGACY_PROSE_RE = re.compile(
     r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
+# Any word that starts with claude-, gpt- or gemini-, so a stale or misspelled slug is found
+# without an entry in LEGACY_PROSE_RE. The lookaheads leave out product names that are no models.
+MODEL_SLUG_RE = re.compile(
+    r"(?<![a-z0-9])(?:claude-(?!(?:code|docs)\b)|(?:chat)?gpt-|gemini-(?!api\b))[a-z0-9._@-]*[a-z0-9]",
+    re.IGNORECASE,
+)
+# ADR-0002 names these two only to explain access and a rejection, so they are allowed only there.
+DOCUMENTED_ONLY = {"claude-haiku-5-5", "gemini-helium-high"}
+DOCUMENTED_ONLY_PATH = "docs/adrs/ADR-0002-L1-frontier-model-triad-and-local-embeddings.md"
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
@@ -1775,6 +1803,47 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
 
 
+def test_gitleaks_still_has_its_default_rules() -> None:
+    # gitleaks ignores a misspelled key such as `useDefaults` and then runs without its own rules.
+    config = tomllib.loads((REPO_ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    assert config["extend"] == {"useDefault": True}
+    assert set(config) == {"title", "extend", "rules"}
+    # A rule with the ID of a built-in one would change that one.
+    assert [rule["id"] for rule in config["rules"]] == ["age-pq-secret-key"]
+
+
+def test_every_ast_grep_rule_has_a_test_file_that_is_not_ignored() -> None:
+    # `ast-grep test` skips ignored files and fails only if no test at all is left.
+    tracked = _git_tracked_files()
+    tests = [rel for rel in tracked if rel.startswith("tests/ast-grep/")]
+    rules, cases = (
+        [
+            document
+            for rel in files
+            for document in yaml.safe_load_all((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        ]
+        for files in ([rel for rel in tracked if rel.startswith("rules/")], tests)
+    )
+    assert sorted(case["id"] for case in cases) == sorted(rule["id"] for rule in rules), (
+        "Each rule in rules/ needs exactly one test in tests/ast-grep/"
+    )
+    # ast-grep accepts a misspelled key or an empty list and then tests less, or nothing.
+    for case in cases:
+        assert set(case) == {"id", "valid", "invalid"}, case["id"]
+        assert case["valid"] and case["invalid"], case["id"]
+    # Without --no-index, git reports no tracked file as ignored.
+    res = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--verbose", *tests],
+        cwd=REPO_ROOT,
+        env=_clean_git_env(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 1, f"Ignored rule tests: {res.stdout}{res.stderr}"
+    assert [rel for rel in tracked if PurePosixPath(rel).name == ".ignore"] == []
+
+
 def test_project_claude_settings_and_agents() -> None:
     template = _loads_json_strict(
         (REPO_ROOT / "configs" / "claude" / "settings.template.json").read_text(encoding="utf-8"),
@@ -2083,6 +2152,14 @@ def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str)
     assert text.count(old) == 1
     with pytest.raises(pytest.fail.Exception):
         _check_banked_gateway(text.replace(old, new))
+
+
+def test_every_config_file_is_reviewed() -> None:
+    tracked = {rel for rel in _git_tracked_files() if rel.startswith("configs/")}
+    # The bind, port and model checks read named files, so they would never open an unlisted one.
+    assert tracked == EXPECTED_CONFIG_FILES, (
+        f"Add checks for each new config file: {sorted(tracked ^ EXPECTED_CONFIG_FILES)}"
+    )
 
 
 def test_banked_gateway_and_eval_contract() -> None:
@@ -3104,6 +3181,55 @@ def test_zero_legacy_prose_in_tracked_surface() -> None:
         for match in LEGACY_PROSE_RE.finditer(text):
             hits.append(f"{rel}:{match.group(0)}")
     assert hits == [], f"Legacy references found in tracked surface: {hits}"
+
+
+def _unapproved_model_slugs(rel: str, text: str) -> list[str]:
+    approved = CHAT_FRONTIER_MODELS | EXECUTOR_MODELS
+    if rel == DOCUMENTED_ONLY_PATH:
+        approved |= DOCUMENTED_ONLY
+    # In a regular expression, the dot of a slug is escaped.
+    slugs = MODEL_SLUG_RE.findall(text.replace(r"\.", "."))
+    return [f"{rel}:{slug}" for slug in slugs if slug not in approved]
+
+
+def test_every_model_slug_in_tracked_text_is_approved() -> None:
+    hits: list[str] = []
+    for rel in _git_tracked_files():
+        if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
+            continue
+        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
+        hits += _unapproved_model_slugs(rel, text)
+    assert hits == [], f"Unapproved model slugs found in tracked surface: {hits}"
+
+
+def test_model_slug_check_flags_stale_names_outside_their_adr() -> None:
+    for slug in (
+        "claude-sonnet-4-5",
+        "claude-sonet-5-6",
+        "claude-opus-4-1@20250805",
+        "gpt-4.1",
+        "chatgpt-4o-latest",
+        "gemini-flash-latest",
+        "gemini-hellium",
+        "gemini-4-neon_old",
+        "GPT-6.3-astra",
+        *DOCUMENTED_ONLY,
+    ):
+        assert _unapproved_model_slugs("README.md", f"Use `{slug}`.") == [f"README.md:{slug}"]
+    assert _unapproved_model_slugs("README.md", r"gpt-4\.1") == ["README.md:gpt-4.1"]
+    text = " ".join(sorted(CHAT_FRONTIER_MODELS | EXECUTOR_MODELS))
+    assert _unapproved_model_slugs("README.md", f"claude-code gemini-api {text}.") == []
+    assert _unapproved_model_slugs(DOCUMENTED_ONLY_PATH, " ".join(DOCUMENTED_ONLY)) == []
+
+
+def test_cooldown_is_seven_days_everywhere() -> None:
+    def load(rel: str) -> dict[str, Any]:
+        return tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+
+    assert load("UPSTREAM_MANIFEST.toml")["lockfile_cooldown_days"] == 7
+    assert load("pyproject.toml")["tool"]["uv"]["exclude-newer"] == "7 days"
+    assert load("uv.lock")["options"]["exclude-newer-span"] == "P7D"
+    assert load("mise.toml")["settings"]["minimum_release_age"] == "7d"
 
 
 def test_manifest_matches_locked_uv_versions() -> None:
