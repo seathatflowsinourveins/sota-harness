@@ -3709,7 +3709,9 @@ def test_promptfoo_evals_accept_only_the_right_choice() -> None:
             match = EVAL_QUESTION_RE.fullmatch(prompt)
             assert match is not None, f"Unexpected structure: {prompt!r}"
             rule, question, first, second, form = match.groups()
-            [wrong] = {first, second} - {answer}
+            # Exactly two choices, and the right answer is one of them.
+            assert first != second and answer in {first, second}, f"Wrong choices: {prompt!r}"
+            wrong = second if first == answer else first
             if i >= len(shared):
                 assert (rule, question, form, answer, wrong) == others[i - len(shared)]
             needed, banned = [answer], [wrong]
