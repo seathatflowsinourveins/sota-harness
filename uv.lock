@@ -1440,13 +1440,13 @@ wheels = [
 
 [[package]]
 name = "ruff"
-version = "0.17.7"
+version = "0.17.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5d/6e/144432ea761177edcc09d4e31d9ef7492ef83ca0fdafe0be5869b32080f8/ruff-0.17.7.tar.gz", hash = "sha256:74362b58b8ddc34a6f7072b338e2d03022c4469debaad8a9b8079fe8ee73cc8c", size = 6142063, upload-time = "2026-12-10T16:23:56.579Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/fc/9faf7712666969381e815e9925bd8dccb8b21e81c1f8281de3c3ac0ad1dd/ruff-0.17.8.tar.gz", hash = "sha256:8e95a0096bebf3ac5d6eb70e10ec8c72be80d33591d6edd1c5c6bc999650f248", size = 6151529, upload-time = "2026-12-17T17:07:24.408Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/ba/472b7559ae031eef324085e211213ebdefc908ee7ef59e3ce6dd203b9bd5/ruff-0.17.7-py3-none-macosx_11_0_arm64.whl", hash = "sha256:3a1bbc782cf763ebb988372c60d63ec789b57909acbe755e68d1c1a797f0c90e", size = 9605370, upload-time = "2026-12-10T16:21:43.033Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/91/9dba1e7cc912be9b9936688a48a49856bf3d5122a1f8120484c91eb8920a/ruff-0.17.7-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2efb76d650e55ea77211887e8ebfad1ba419e289fe17ec2db543bdc07553489f", size = 10725178, upload-time = "2026-12-10T16:21:55.059Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/81/c26f110ed57b624e7f4037de497091a4e298166c4c545fd63665fd5f3a30/ruff-0.17.7-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:92210232f44599ec0eebe5ab3464064f73a4c0472ecc40b7e6d5c7cc2a7542fe", size = 10880462, upload-time = "2026-12-10T16:23:46.975Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/f0/e498d2182839a4dbc3559c74d4b962500bb6475382ae0e9a7c716b2aa689/ruff-0.17.8-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c868910abb6414d441e2fd2107c26ab535f54989c9801db3779b15a4a35f92df", size = 9587024, upload-time = "2026-12-17T17:06:47.077Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/b2/8c90754ea9ee2adb2b91b2fcf9f38f5e2ca85b8f71c9dbc41f0c01c2fccb/ruff-0.17.8-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c7bd5ecaa7d7546b337e0219be60a935b1bb9ef390fa337c7879b691bc022824", size = 10681754, upload-time = "2026-12-17T17:07:01.744Z" },
+    { url = "https://files.pythonhosted.org/packages/20/d7/a88b7bcc8c0c7420f5c024711ecab5069c48dedecb0c285da002afed4f3e/ruff-0.17.8-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:7e7c2dfccb55165da4030be2bef959aaf5e5d80aa8b4e47c6d37089ef3fcf909", size = 10852978, upload-time = "2026-12-17T17:07:14.307Z" },
 ]
 
 [[package]]
@@ -1580,10 +1580,10 @@ dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
-    { name = "ruff", specifier = ">=0.17.7" },
+    { name = "ruff", specifier = ">=0.17.8" },
     { name = "tomli", specifier = ">=2.5.0" },
     { name = "ty", specifier = ">=1.5.0" },
-    { name = "zensical", specifier = ">=0.1.6" },
+    { name = "zensical", specifier = ">=0.1.7" },
 ]
 evals = [
     { name = "alembic", specifier = ">=1.20.1" },
@@ -1817,7 +1817,7 @@ wheels = [
 
 [[package]]
 name = "zensical"
-version = "0.1.6"
+version = "0.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -1830,20 +1830,20 @@ dependencies = [
     { name = "tomli" },
     { name = "zensical-ui" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/84/69ce8c69b7c67fcf679a427cfeb2e89837fdeaa0c12c207e0aeba2506958/zensical-0.1.6.tar.gz", hash = "sha256:d8596afd707c5ba6479e0ccb829a43718120c4bb943d6cb55f94a8d5494b8108", size = 561110, upload-time = "2026-12-08T16:19:15.78Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/99/5b/fe76fe145ed17090d79bda16e3689008128aa3b4dc2bef0a61962ba40eb1/zensical-0.1.7.tar.gz", hash = "sha256:317ede866a0aeafb5b67fb5b2d97f086198ceabe3b3a20ce2cfa73e1c4d189a7", size = 584351, upload-time = "2026-12-17T16:58:13.889Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/70/38ba5663370300040cc50d9e643f34fb3d8fb24bb7ed95ea299b695302a5/zensical-0.1.6-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:4950e9d2e97d847decf99ab1f0336e3840cdb987184408d2db50e68d13f2853c", size = 8551103, upload-time = "2026-12-08T16:18:59.693Z" },
-    { url = "https://files.pythonhosted.org/packages/32/cb/33f5d9b2a173ac66f1d788be22748df2ebc0aa499c75d6c33c7e04170439/zensical-0.1.6-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:dd08fdc77e537b7453af7f219f316d0f252adb566b911d3b344eb25348ce2a9c", size = 9535455, upload-time = "2026-12-08T16:19:04.489Z" },
-    { url = "https://files.pythonhosted.org/packages/61/65/516569dc1215639df0344b8ebe3122825502e9c749fe4c1fe7f7a225e2aa/zensical-0.1.6-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:5cde4831b2a46e0a7bee3105727b86478dae1516de511a4d9471e6741d4e7f55", size = 9809031, upload-time = "2026-12-08T16:19:08.814Z" },
+    { url = "https://files.pythonhosted.org/packages/33/75/a9749bdd0bdf037b69307cb04434c3332ad5ad9558a6fe91eeee556f1e58/zensical-0.1.7-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d68619b930c22d90095cd3f4429c021a8876e394b5b126d4b541df08b2045946", size = 8644226, upload-time = "2026-12-17T16:57:54.014Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/25/bd8729bccc608ad383ee1793122ea99a52eaffa6102264c7a80e53a0994b/zensical-0.1.7-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:332bfc6915940a806b80c23082b6fadcecdbadcfc7b08d8f3626b07121969877", size = 9641392, upload-time = "2026-12-17T16:57:59.665Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/a8/b5794bac943435a96c64fd8fff84a07903067a131669c3cfadb011705a2c/zensical-0.1.7-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:eed260a2da1b5003e0b85c7bd059fbec260e603a3edee34e17fa577962204eea", size = 9913521, upload-time = "2026-12-17T16:58:05.85Z" },
 ]
 
 [[package]]
 name = "zensical-ui"
-version = "0.0.45"
+version = "0.0.46"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c9/a3/3b877979fda1fd1156dba241c3fd03a4c580319ab1d193c07ab3adcc183b/zensical_ui-0.0.45.tar.gz", hash = "sha256:d894cc122af985b27631336d7220a54fe2ecfc809fc52125d467d6b0dee46503", size = 4088887, upload-time = "2026-12-08T14:58:05.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/36/8c865f0b06ff487133510081350ffa176a8b519a5c04d0acf051d4d559d6/zensical_ui-0.0.46.tar.gz", hash = "sha256:ba90f90210f3856fc6a82e82cab720cb285df26c22f395f9b9fd1a026fd4155d", size = 4098925, upload-time = "2026-12-17T15:16:47.565Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/6f/5969358afe48de6a13336cec1141c6124aed0828f6234dc8e9ba205f079b/zensical_ui-0.0.45-py3-none-any.whl", hash = "sha256:281ec055651e3cf47ea8a6fb6cbe5772823a03352d0956829bf677dd77760ca2", size = 10123716, upload-time = "2026-12-08T14:58:03.106Z" },
+    { url = "https://files.pythonhosted.org/packages/42/99/84471b7d3cea85075cc06eaf776e9e22a966e88ee64f0b4ffd4bf663734a/zensical_ui-0.0.46-py3-none-any.whl", hash = "sha256:fcd32f439e61b19e4afcfc18ddc93824923dc1a7ee55257c6e29d21b8c08294d", size = 10135404, upload-time = "2026-12-17T15:16:44.62Z" },
 ]
 
 [[package]]

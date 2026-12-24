@@ -1,4 +1,4 @@
-# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-24T10:21:31Z, when ty 1.5.0 completed its 7d cooldown).
+# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-24T17:08:56Z, when ruff 0.17.8 completed its 7d cooldown).
 [settings]
 locked = true
 lockfile_platforms = ["linux-x64", "macos-arm64"]
@@ -10,7 +10,7 @@ uv = "0.13.16"
 fnox = "1.53.0"
 age = "1.4.0"
 prek = "0.6.1"
-ruff = "0.17.7"
+ruff = "0.17.8"
 ty = "1.5.0"
 ast-grep = "0.51.4"
 opa = "1.23.3"
