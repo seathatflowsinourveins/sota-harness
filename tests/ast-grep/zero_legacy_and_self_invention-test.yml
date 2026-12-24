@@ -59,66 +59,220 @@ valid:
   - 'host: 0:0:0:0:0:0:0:1'
   - 'host: "::0:1"'
   - 'command: serve --host ::1 --port 20128'
-  # Other addresses that contain `::`.
-  - 'net: 10.0.0.0/8'
-  - "run: |\n  NO_PROXY=127.0.0.1,10.0.0.0/8 serve"
-  - 'net: fe80::/10'
-  - 'net: "2001:db8::"'
+  - "command: |\n  serve --host 127.0.0.1 --hosts ::1,127.0.0.1"
+  # Other addresses and ranges.
+  - 'host: "fe80::"'
+  - 'command: "serve --host 2001:db8:0:: app"'
+  - 'command: "serve --host ::0:1 app"'
+  - 'host: "2001:db8::"'
   - 'host: "::ffff:127.0.0.1"'
-  # `::` that is no address.
+  - 'net: "::/0"'
+  - "config: |\n  host all all 0.0.0.0/0 scram-sha-256\n  allow 10.0.0.0/8\n  proxy 10.0.0.0:80"
+  - "config: |\n  source_ip: 0.0.0.0/0\n  source_ip: ::/0"
+  # `::` or zeros that are no address. Unquoted, `License ::` is a YAML key.
   - 'type: std::vector'
   - 'std::vector: type'
   - '"std::vector": "::std::vector"'
-  - "query: \"SELECT 'x'::text, now()::date\""
-  - 'test: "tests/test_a.py::test_b"'
+  - "query: \"SELECT host::text, 'x'::text, now()::date\""
+  - "query: |\n  SELECT 'x'::\"regrole\", host :: \"char\", address ::\n    inet FROM t"
+  - 'test: "tests/test_a.py::test_host"'
   - 'run: echo "::add-mask::x"'
   - 'classifier: "Programming Language :: Python :: 3"'
-  - 'title: "Teil :: Übersicht"'
   - '- License :: OSI Approved'
-  - "run: |\n  sed 's/::/_/g' names.txt"
-  - "query: |\n  SELECT 'x'::regrole\n  FROM t"
+  - "license: >-\n  License ::\n  OSI Approved"
+  - "run: |\n  sed 's/::/_/g' names | sed 's,::,/,g' | awk -F '::' '{print $1}'"
+  - "run: |\n  grep -qx '0::/' /proc/1/cgroup"
+  - 'run: python -c "print(x[::-1], x[::2], x[::], x[1, ::])"'
+  - "run: |\n  python -c 'for i in x[::]:print(i)'"
+  - 'arn: "arn:aws:s3:::9bucket/a b"'
+  - 'command: "SKIP=:: split --strip :: names"'
+  - 'command: "IFS=:: read a b; c=${a//::}"'
+  - "run: |\n  host = 1\n  print(x[1, ::])"
+  - 'topic: "Multi-Host :: Stable"'
+  - "text: |\n  :::note\n  :::{note}\n  Always set an address\n  :::\n  Use --host 127.0.0.1\n  :::\n  Set the host:\n\n  ::\n\n    HOST=127.0.0.1"
   - 'time: "00:00:00"'
   - 'mac: "00:00:00:00:00:00"'
-  # Comments are no binds.
+  - "config: |\n  <bindingRedirect oldVersion=\"0.0.0.0-13.0.0.0\"/>"
+  - 'query: "SELECT concat(host, ''::'', name)"'
+  - 'run: "[ \"$HOST\" = \"::\" ] && exit 1; [ \"${HOST}\" = \"::\" ]"'
+  - "run: grep -h '::' names | grep -l '::'"
+  - 'format: "<host>::<name>"'
+  - "config: |\n  <separator>::</separator>"
+  - 'text: ":: note"'
+  - 'legendFormat: "{{.host}} :: {{.job}}"'
+  - "text: |\n  Example:\n\n  ::\n\n    HOST=127.0.0.1"
+  - "source: |\n  .host = split!(.id, \"::\")[0]"
+  - 'expr: ''label_join(up, "host_job", "::", "host")'''
+  - 'command: ''{"host":"127.0.0.1","args":["-F","::"]}'''
+  - "run: |\n  echo {'host':'127.0.0.1','args':['-F','::']}"
+  - 'labels: "{job=\"::\"}"'
+  - 'run: "sep:=''::''; echo"'
+  - 'run: "[ \"$MY_HOST\" = \"::\" ] && exit 1"'
+  - "config: |\n  {\"host\": \"127.0.0.1\", \"separator\": \"::\"}"
+  - '- Multi-Host :: Stable'
+  # Comments, also in a block scalar.
   - "# never 0.0.0.0 or ::\nhost: 127.0.0.1  # not 0.0.0.0, [::]:20128, or ::"
+  - "command: >- # never --host 0.0.0.0 or [::]:20128\n  serve --host 127.0.0.1"
+  - "command: |\n  # never --host 0.0.0.0 or [::]:20128\n  serve --host ::1  # not --host ::\n  serve"
+  - "config: |\n  #listen 0.0.0.0:20128;\n  #[::]:20128\n  listen 127.0.0.1:20128; #[::]:20128"
+  - "config: |\n  #HOST=::\n  HOST=127.0.0.1 #0.0.0.0\n  PORT=20128 #HOST=::\n  LOG=1 ## HOST=::"
+  - "config: |\n  HOST=\"127.0.0.1\" # not \"0.0.0.0\"\n  HOST='127.0.0.1' # not '0.0.0.0'"
 invalid:
-  # The three kinds of scalar on one line.
+  # `0.0.0.0`, on one line also in a range.
   - 'host: 0.0.0.0'
   - 'host: "0.0.0.0"'
   - "host: '0.0.0.0'"
   - 'listen: 0.0.0.0:20128'
   - 'ports: ["0.0.0.0:20128:20128"]'
+  - 'command: serve --host=0.0.0.0'
+  - 'net: 0.0.0.0/0'
+  - 'net: "0.0.0.0/0"'
+  - "net: '0.0.0.0/0'"
+  - "config: |\n  Listen 0.0.0.0"
+  - "command: |\n  ipfs config Addresses.API /ip4/0.0.0.0/tcp/5001"
+  - "command: |\n  docker run -p0.0.0.0:20128:20128 image"
+  # `::` as the whole value, in every spelling, or in a list.
   - 'host: "::"'
   - "host: '::'"
   - 'hosts: ["127.0.0.1", "::"]'
-  - 'listen: "[::]:20128"'
-  - "listen: '[::]:20128'"
-  - 'url: http://[::]:20128/v1'
-  # Other spellings of the same address.
   - 'host: ::0'
-  - 'host: 0::'
   - 'host: "0::0"'
   - 'host: 0:0:0:0:0:0:0:0'
+  - 'host: 0:0::0:0'
+  - 'host: "[::]"'
+  - 'hosts: "127.0.0.1,::"'
+  - 'hosts: "::, 127.0.0.1"'
+  - 'hosts: "localhost ::"'
+  - 'hosts: "*, ::"'
+  - 'hosts: "::1, 127.0.0.1, [::]"'
+  - 'hosts: "::, localhost"'
+  - 'hosts: "::, *"'
+  - 'hosts: "::,::1, 127.0.0.1"'
+  - "host: |-\n  ::"
+  - "host: >- # all\n  ::\n"
+  # With a port, in a URL, or as a default value.
+  - 'listen: "[::]:20128"'
+  - "listen: '[::]:20128'"
   - 'listen: "[0000:0000:0000:0000:0000:0000:0000:0000]:20128"'
   - 'listen: :::20128'
-  - 'net: "::/0"'
-  # Inside a command, a default value, or JSON.
-  - 'command: serve --host=0.0.0.0'
+  - 'ports: ["[::]:20128:20128", "127.0.0.1:1:1"]'
+  - 'ports: [":::${PORT}:20128"]'
+  - 'command: serve -p [::]:$PORT'
+  - 'url: http://[::]:20128/v1'
+  - 'url: http://[::]/v1'
+  - 'command: "serve ${H:-::}"'
+  - 'command: "serve ${H:=[::]}"'
+  - 'command: "serve ${H-''::''}"'
+  - 'command: "serve ${H:-\"[::]\"}"'
+  - "command: |\n  serve ${H:-\"[::]\"}"
+  - 'host: "{{ host | default(''::'') }}"'
+  - "command: |\n  docker run -p 0.0.0.0:20128:20128 image"
+  - "command: |\n  serve tcp://0.0.0.0"
+  - "command: |\n  serve ${H:-0.0.0.0}"
+  - 'listen: "[::]:{{ port }}"'
+  - 'ports: [":::{{ port }}:20128"]'
+  # After an option.
   - 'command: "serve --host :: --port 20128"'
   - 'command: "uvicorn --host :: app:main"'
   - 'command: "uvicorn --host=:: app:main"'
-  - 'command: "HOST=:: serve"'
+  - 'command: "--host :: app:main"'
+  - 'command: --host 0::0 app:main'
   - 'command: "jupyter lab --ServerApp.ip :: notebooks"'
+  - 'command: "serve -b :: app"'
+  - "command: 'sh -c \"-H :: app\"'"
+  - 'command: ["sh", "-c", "exec serve \"-b\", \"::\""]'
+  - "config: |\n  CMD [\"rails\", \"server\", \"-b\", \"::\"]"
+  - "config: |\n  CMD ['rails', 'server', '-b', '::']"
+  - "config: |\n  CMD [\"rails\",\"server\",\"-b\",\"::\"]"
+  - "args: |\n  - \"--host\"\n  - \"::\""
+  - "command: '--host :: app:main'"
+  - 'command: "prometheus -addr :: -port 9090"'
+  - 'command: "serve --bind-to :: app"'
+  - 'command: "serve --listen-on :: app"'
+  - 'command: "serve --serverHost :: app"'
+  - 'command: "serve --server_ip :: app"'
+  - 'command: "serve --interface :: app"'
+  - 'command: "serve --bind 127.0.0.1 ::1 :: --port 20128"'
+  - 'command: "kubectl port-forward --address localhost,:: svc/web 80"'
+  - "command: \"serve --host '::' app\""
+  - 'command: "serve --host ::&"'
+  - 'command: "serve --listen=:::20128"'
+  - 'command: "serve --listen=tcp://[::]"'
   - 'args: ["--host=::"]'
+  - 'args: "[\"--host\", \"::\"]"'
+  # After a name, or a word such as `bind`.
+  - 'command: "HOST=:: serve"'
+  - 'command: HOST=::,127.0.0.1'
+  - 'command: "SERVER_IP=:: serve"'
+  - 'command: "IP=:: serve"'
+  - 'command: "BIND=:: serve"'
+  - 'command: "LISTEN=:: serve"'
+  - 'command: "WEB_ADDR=:: serve"'
+  - 'command: "INTERFACE=:: serve"'
+  - 'command: "java -DlistenAddress=:: Main"'
   - 'host: "${BIND_HOST:-::}"'
-  - 'env: "{\"host\": \"::\"}"'
+  - 'env: "{\"host\":\"::\",\"port\":1}"'
+  - "env: '{''host'':''::''}'"
+  - 'config: "bind     ::\nport     20128"'
+  - 'config: "ListenAddress ::\nPort 22"'
+  - 'config: "port 20128\nbind ::\n"'
+  - 'config: "bind * -::*"'
+  - 'config: "bind localhost ::"'
+  - 'config: "bind [::1]:80 ::"'
+  - 'command: "serve --bind ${POD_IP},:: app"'
+  - "command: |\n  sed -i 's/^bind .*/bind ::/' redis.conf"
+  - 'config: "bind fd00::A ::"'
+  - "config: 'bind \"127.0.0.1\" \"::\"'"
+  - 'config: "listener 20128 ::"'
+  - 'config: "listen = *, ::\nport = 20128"'
+  - "command: python -c 's.bind((\"::\", 80))'"
+  - "command: node -e 'server.listen(80, \"::\")'"
+  # In a block scalar.
   - "command: |\n  serve --host 0.0.0.0"
   - "command: >-\n  serve\n  --host ::\n  --port 20128"
-  - "config: |\n  listen [::]:20128;"
+  - "config: |\n  server {\n  \tlisten [::]:20128;\n  }"
+  - "config: |\n  bind ::\n  port 20128"
+  - "config: |\n  listen_addresses = 'localhost,::'"
+  - "config: |\n  host => \"::\""
+  - "config: |\n  http_interfaces = { \"*\", \"::\" }"
+  - "config: |\n  {\"host\":\"::\"}"
+  - "config: |\n  {\"hosts\":[\"::\"]}"
+  - "config: |\n  [\n    \"--host\",\n    \"::\"\n  ]"
+  - "run: |\n  address = (\"::\", 20128)"
+  - "config: |\n  HOST := ::"
+  - "config: |\n  redis['bind'] = '::'"
+  - "config: |\n  bind_addresses:\n    - '::1'\n    - '::'"
+  - "config: |\n  interface: ::0@853"
+  - "config: |\n  <bind_address>::</bind_address>"
+  - "config: |\n  {\"hosts\" : [\"127.0.0.1\", \"::\"]}"
+  - "config: |\n  hosts = [\"::\"]"
+  - "config: |\n  CMD [\"serve\", \"--host\", \"::\"]"
+  - "config: |\n  args = ['--host', '::']"
+  # YAML folds a line break into a space, and a shell joins lines after a backslash.
+  - "command: >-\n  uvicorn --host\n  :: app:main"
+  - "command: \"uvicorn --host\n  :: app:main\""
+  - "command: |\n  uvicorn --host \\\n    :: app:main"
+  - "config: >-\n  listen_addresses =\n  '::'"
+  - "command: |\n  serve --bind 127.0.0.1 \\\n    :: app"
+  # A `#` between quotes or inside a word starts no comment.
+  - "command: |\n  echo \"server #1\"; serve --host 0.0.0.0"
+  - "command: |\n  echo 'server #1'; serve --host 0.0.0.0"
+  - "command: |\n  sh -c \"echo 'server #1'; serve --host 0.0.0.0\""
+  - "command: |\n  sh -c 'echo \"server #1\"; serve --host 0.0.0.0'"
+  - "command: |\n  docker run --name ${IMAGE##*/} -p 0.0.0.0:80:80 image"
+  - "command: |\n  serve --url http://x/# --host ::"
   # Unquoted, `::` is broken YAML or a key, but its author meant a bind.
   - 'host: ::'
+  - 'host: 0::'
   - 'listen: [::]:20128'
   - 'hosts: [::, 127.0.0.1]'
   - '- ::'
+  - '- 127.0.0.1,::'
   - '- --host=::'
+  - '- --ServerApp.ip ::'
   - 'command: serve --host :: --port 20128'
+  - 'config: bind ::'
+  - 'config: listen ::'
+  - 'config: HTTP_Listen ::'
+  - 'config: listen_address ::'
+  - '- 127.0.0.1, ::'
