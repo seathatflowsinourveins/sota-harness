@@ -207,7 +207,7 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
 eval-banked:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
-# Asks a real model the four questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
+# Asks a real model the eight questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
 # `env -i` and fnox isolate the key as in eval-banked, and no shell or `env` follows fnox. Inspect reads the nearest
 # .env at or above its working directory, so it runs in a temporary folder that has an empty one. Inspect exits with 0
 # even after wrong answers or failed requests, so read the result: only a reported accuracy of 1.0 is a pass.

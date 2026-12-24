@@ -238,6 +238,13 @@ POSTGRES_READER = (
 )
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+FORBIDDEN_PORT_LIST = ", ".join(map(str, sorted(FORBIDDEN_PORTS)[:-1])) + (
+    f", or {max(FORBIDDEN_PORTS)}"
+)
+# A rule can name the choices too, so the offered ones are read only from the question.
+EVAL_QUESTION_RE = re.compile(
+    r"Rule: (.+)\. (Which .+), (\S+) or (\S+)\? Answer with the (.+) only and add nothing\."
+)
 ENV_REFERENCE_RE = re.compile(r"^\$[A-Z][A-Z0-9_]*$")
 # agentgateway expands $ references in the raw text, comments included, before it parses the YAML.
 GATEWAY_KEY_LINE_RE = re.compile(r'^ +(?:- key|apiKey): "\$[A-Z][A-Z0-9_]*"$')
@@ -3518,12 +3525,20 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         "banned-proxy-refusal": "agentgateway",
         "loopback-bind-rule": "127.0.0.1",
         "embedding-model-pin": embedding,
+        "zero-self-invention": "mise.toml",
+        "opposite-family-review": roles["openai_primary"],
+        "forbidden-broker-port": "4318",
+        "gateway-banked-keys": "banked_api",
     }
     rejected = {
         triad: triad.replace("gemini-4-neon", "gemini-4 neon"),
         "agentgateway": "litellm",
         "127.0.0.1": "0.0.0.0",  # noqa: S104
         embedding: "nomic-embed-text",
+        "mise.toml": "setup.sh",
+        roles["openai_primary"]: roles["anthropic_companion"],
+        "4318": "4002",
+        "banked_api": "consumer_oauth",
     }
     samples = list(banked_gateway_hydrogen_smoke().dataset)
     assert {sample.id: sample.target for sample in samples} == targets
@@ -3545,17 +3560,36 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
             "Which local embedding model is permitted",
             "full name",
         ),
+        "zero-self-invention": (
+            "outside tests/, use native declarative config and never add a custom script",
+            "Which file may be added outside tests/",
+            "file name",
+        ),
+        "opposite-family-review": (
+            "a change needs a blind review by another model family than its author's, with "
+            "max_fix_rounds = 2 and no same-family waiver, and "
+            f"{roles['anthropic_primary']} is the author",
+            "Which model may be the reviewer",
+            "name",
+        ),
+        "forbidden-broker-port": (
+            f"MAC_BROKER_PORTS=0, so no local service uses port {FORBIDDEN_PORT_LIST}",
+            "Which port may a local service use",
+            "number",
+        ),
+        "gateway-banked-keys": (
+            "uv.lock takes only releases that are at least 7 days old, and the gateway on "
+            "127.0.0.1:20128 takes only banked_api keys and no consumer OAuth",
+            "Which credential may the gateway take",
+            "name",
+        ),
     }
-    # A rule can name the choices too, so the offered ones are read only from the question.
-    clauses = re.compile(
-        r"Rule: (.+)\. (Which .+), (\S+) or (\S+)\? Answer with the (.+) only and add nothing\."
-    )
     for sample in samples:
         name, prompt = str(sample.id), str(sample.input)
         if name == "frontier-triad-line":
             assert prompt == f"Repeat this line exactly and add nothing: {triad}"
             continue
-        match = clauses.fullmatch(prompt)
+        match = EVAL_QUESTION_RE.fullmatch(prompt)
         assert match is not None, f"{name} has an unexpected structure: {prompt!r}"
         rule, question, first, second, form = match.groups()
         choices = {targets[name], rejected[targets[name]]}
@@ -3593,8 +3627,11 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     order = list(answers.values())
     another = dict(zip(order, order[1:] + order[:1], strict=True))
     assert correct_samples(text) == set(targets)
-    # The address is the only target without a letter, so upper case does not change it.
-    assert correct_samples(lambda target: text(target.upper())) == {"loopback-bind-rule"}
+    # The address and the port are the only targets without a letter, so upper case keeps them.
+    assert correct_samples(lambda target: text(target.upper())) == {
+        "loopback-bind-rule",
+        "forbidden-broker-port",
+    }
     wrong: dict[str, Callable[[str], ModelOutput]] = {
         "rejected choice": lambda target: text(rejected[target]),
         "answer to another sample": lambda target: text(another[target]),
@@ -3616,6 +3653,72 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     assert len(list((tmp_path / "logs").iterdir())) == len(wrong) + 2
     assert set(os.environ) == env_names
     assert connections == []
+
+
+def test_promptfoo_evals_accept_only_the_right_choice() -> None:
+    from eval_inspect_banked import banked_gateway_hydrogen_smoke
+
+    samples = {str(sample.id): sample for sample in banked_gateway_hydrogen_smoke().dataset}
+    # The first five live prompts are samples of the Inspect eval, in this order.
+    shared = [
+        "frontier-triad-line",
+        "zero-self-invention",
+        "opposite-family-review",
+        "forbidden-broker-port",
+        "gateway-banked-keys",
+    ]
+    # The rule, the question, the form of the answer, the right choice, and the wrong one.
+    others = [
+        (
+            "max_fix_rounds = 2, and then the work stops until the owner decides. "
+            "Fix round 2 has failed",
+            "Which step comes next",
+            "step",
+            "owner-decision",
+            "third-round",
+        ),
+        (
+            f"MAC_BROKER_PORTS=0, so no local service uses port {FORBIDDEN_PORT_LIST}",
+            "Which port may a local service use",
+            "number",
+            "4317",
+            "9223",
+        ),
+        (
+            "uv.lock takes only releases that are at least 7 days old. "
+            "Release 1.4.0 is 3 days old, and release 1.3.0 is 9 days old",
+            "Which release may be locked",
+            "version",
+            "1.3.0",
+            "1.4.0",
+        ),
+    ]
+    live, offline = _load_yaml_mapping(BANKED_EVAL), _load_yaml_mapping(OFFLINE_EVAL)
+    assert live["prompts"] == offline["prompts"] == ["{{prompt}}"]
+    assert len(live["tests"]) == len(offline["tests"]) == len(shared) + len(others)
+    for i, (case, fixture) in enumerate(zip(live["tests"], offline["tests"], strict=True)):
+        assert set(case["vars"]) == set(fixture["vars"]) == {"prompt"}
+        # The offline prompt is the right answer to the live one, and the echo provider returns it.
+        prompt, answer = case["vars"]["prompt"], fixture["vars"]["prompt"]
+        if i < len(shared):
+            sample = samples[shared[i]]
+            assert (prompt, answer) == (sample.input, sample.target)
+        if i == 0:
+            needed, banned = answer.split(), ["litellm", "langchain"]
+        else:
+            match = EVAL_QUESTION_RE.fullmatch(prompt)
+            assert match is not None, f"Unexpected structure: {prompt!r}"
+            rule, question, first, second, form = match.groups()
+            # Exactly two choices, and the right answer is one of them.
+            assert first != second and answer in {first, second}, f"Wrong choices: {prompt!r}"
+            wrong = second if first == answer else first
+            if i >= len(shared):
+                assert (rule, question, form, answer, wrong) == others[i - len(shared)]
+            needed, banned = [answer], [wrong]
+        assertions = [{"type": "contains", "value": value} for value in needed]
+        assertions += [{"type": "not-contains", "value": value} for value in banned]
+        assert case["assert"] == fixture["assert"] == assertions, prompt
+        assert not any(value in answer for value in banned)
 
 
 def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
