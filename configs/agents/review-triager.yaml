@@ -1,0 +1,30 @@
+# Pydantic AI agent spec (ADR-0004). The key is read from the environment: `api_key` accepts
+# no literal value.
+name: review-triager
+model:
+  name: openai-chat:gemini/gemini-4-hydrogen
+  provider:
+    OpenAICompatible:
+      name: banked-gateway
+      base_url: http://127.0.0.1:20128/v1
+      api_key: { env: OMNIROUTE_MASTER_API_KEY }
+instructions: >-
+  You get one code review finding and the severity rules of REVIEW.md. Give the finding
+  the highest severity that fits the rules, and choose the higher one when in doubt. A P0
+  or P1 finding is blocking and a P2 finding is not. Copy the file path from the finding,
+  or leave it empty if there is none. Name the deciding rule as the rationale. Use only
+  the given text.
+output_schema:
+  type: object
+  additionalProperties: false
+  required: [severity, file_path, blocking, rationale]
+  properties:
+    severity: { type: string, enum: ["P0", "P1", "P2"] }
+    file_path: { type: string }
+    blocking: { type: boolean }
+    rationale: { type: string }
+model_settings:
+  timeout: 300
+  # By default, the client repeats a request up to twice after errors such as 429 or 500.
+  max_retries: 0
+retries: 1
