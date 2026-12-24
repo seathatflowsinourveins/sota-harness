@@ -16,5 +16,7 @@ auth.json
 *.age
 age.txt
 live-age.txt
+fnox.local.toml
+.fnox.local.toml
 .DS_Store
 *.cdx.json

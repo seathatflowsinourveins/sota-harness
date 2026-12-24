@@ -10,9 +10,14 @@ recipients = ["REPLACE_WITH_AGE_PUBLIC_RECIPIENT"]
 
 # Lane-2 banked API keys only (0% consumer OAuth, 127.0.0.1 loopback gateway).
 [profiles.banked_api]
+# Without this, `fnox set` stores a key in plain text, and without a warning, as soon as a fnox config in the current or a
+# parent folder adds a second provider. A top-level default is not enough, because that config can set its own.
+default_provider = "age"
 
 [profiles.banked_api.secrets]
-# Example encrypted key entries — populate out-of-band with `fnox set`.
+# Example encrypted key entries — populate out-of-band with
+# `fnox -c ~/.config/fnox/config.toml -P banked_api set -p age <NAME>`, which asks for the value. Keep `-c`: without it, a
+# fnox config in the current or a parent folder can replace the default above and even [providers.age] itself.
 # OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }

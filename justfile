@@ -23,6 +23,57 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
+# Scans the lines that each commit adds, on every ref and on the HEAD of every linked worktree. The Git options also read
+# merge commits, the first commit, renamed files, and files that git treats as binary, whatever the local Git settings
+# are. It does not find a secret:
+#   - in refs/worktree/*, refs/bisect/*, and refs/rewritten/* of another worktree
+#   - in a tag or another ref that points to a file or a folder instead of a commit
+#   - in a commit that only a reflog or a file such as FETCH_HEAD keeps, such as an older stash
+#   - in a refs folder or a HEAD of another worktree that git can't read, because git skips it without a message
+#   - in a file that gitleaks skips by its name, such as package-lock.json, or whose name ends in a backslash
+#   - in UTF-16 or compressed files, or in commit and tag messages
+#   - of several lines, such as a PEM key, unless git shows all of them as one added block. A key right above a block with
+#     the same first line can be missed.
+# `--platform=none` keeps gitleaks from reading the remote URL, which it prints with its password if it can't parse it.
+# `gitleaks git` exits with 0 even if git fails, so this recipe checks Git's own event log: `git log` must have ended with
+# 0. gitleaks also stops early if git writes a warning. It prints nothing at this log level unless something is wrong, so
+# any output is a failure. CI has its own history scan in ci.yml, which does not use this recipe.
+audit-secrets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ quote(justfile_directory()) }}
+    # GIT_DIR, which git sets for its hooks, or a similar variable could point to another repository.
+    unset "${!GIT_@}"
+    # An object that a partial clone lacks is an error and never a download. Some versions before 2.45 ignore the first
+    # variable, but then the second one allows no protocol. A replacement or a graft would hide the commit behind it, which
+    # is still in the repository. Git warns about any graft file that it can open, even /dev/null, so this path can't exist.
+    export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+    # Without a .git of its own, a copy inside another repository would scan that one.
+    if [[ ! "$(git rev-parse --show-toplevel)" -ef . ]]; then
+      echo "audit-secrets needs the justfile in the top folder of its own Git repository" >&2
+      exit 1
+    fi
+    if [[ -e .gitleaksignore ]]; then echo "audit-secrets does not allow a .gitleaksignore file" >&2; exit 1; fi
+    shallow="$(git rev-parse --is-shallow-repository)"
+    if [[ "$shallow" != false ]]; then echo "audit-secrets needs the full history, not a shallow clone" >&2; exit 1; fi
+    commits="$(git rev-list --all --count)"
+    if [[ "$commits" == 0 ]]; then echo "audit-secrets found no commits" >&2; exit 1; fi
+    events="$(mktemp "${TMPDIR:-/tmp}/audit-secrets.XXXXXX")"
+    trap 'rm -f "$events"' EXIT
+    status=0
+    output="$(GIT_TRACE2_EVENT="$events" gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml \
+      --platform=none --no-banner --no-color --log-level=warn \
+      --log-opts="--all --root --text --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ --diff-merges=first-parent --no-color --no-show-signature --pretty=medium --date=default --no-abbrev-commit" \
+      . 2>&1)" || status=$?
+    if [[ -n "$output" ]]; then echo "$output" >&2; fi
+    if [[ "$status" != 0 ]]; then exit "$status"; fi
+    if [[ -n "$output" ]] || ! jq -es 'map(select(.event == "start" and (.argv | index("log"))).sid) as $log
+      | ($log | length) == 1 and any(.[]; .event == "exit" and .code == 0 and .sid == $log[0])' "$events" >/dev/null; then
+      echo "audit-secrets can't confirm that gitleaks read the full history" >&2
+      exit 1
+    fi
+    echo "No leaks in the history of $commits commits in $PWD"
+
 docs:
     uv run --no-sync zensical build --clean --strict
     rm -rf site
