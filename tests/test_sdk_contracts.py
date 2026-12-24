@@ -328,12 +328,14 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
     assert set(AGENT_ANSWERS) == {path.stem for path in (CONFIGS / "agents").glob("*.yaml")}
     # Pydantic AI does not check an answer against this schema (ADR-0004), so this uses jsonschema.
     validator = _answer_validator(name)
+    fields = set(_load(f"agents/{name}.yaml")["output_schema"]["properties"])
 
     def broken_rules(candidate: object) -> set[object]:
         return {error.validator for error in validator.iter_errors(candidate)}
 
     assert not [value for value in JSON_VALUES if validator.is_valid(value)]
     for answer in AGENT_ANSWERS[name]:
+        assert set(answer) == fields
         assert broken_rules(answer) == set()
         assert "additionalProperties" in broken_rules(answer | {"extra": ""})
         for field, good in answer.items():
@@ -556,6 +558,15 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
     # The grants apply only to this user in this database.
     assert (source["url"], source["user"]) == ("postgres:5432", "grafana_ro")
     assert source["jsonData"]["database"] == "l10"
+    # Grafana would also load a second datasource or dashboard from these folders.
+    provisioning = "/etc/grafana/provisioning"
+    overview = "dashboards/l10-overview.json"
+    assert _load("observability/compose.yaml")["services"]["grafana"]["volumes"] == [
+        "grafana:/var/lib/grafana",
+        f"./grafana/datasource.yaml:{provisioning}/datasources/l10.yaml:ro",
+        f"./grafana/dashboards.yaml:{provisioning}/dashboards/l10.yaml:ro",
+        f"./grafana/{overview}:{provisioning}/dashboards/json/l10-overview.json:ro",
+    ]
     # Variables and annotations can run SQL outside a panel.
     assert dashboard["templating"]["list"] == dashboard["annotations"]["list"] == []
     targets = [target for found in _find(dashboard, "targets") for target in found]
@@ -616,15 +627,18 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "postgres": ["l10_admin_password", "l10_reader_password"],
         "grafana": ["l10_reader_password"],
     }
+    # A service could also get a password from the variable that fills the secret.
+    assert not re.search("L10_(ADMIN|READER)_PASSWORD", json.dumps(services))
     # With POSTGRES_HOST_AUTH_METHOD, the server could accept a login without a password.
     assert services["postgres"]["environment"] == {
         "POSTGRES_DB": "l10",
         "POSTGRES_PASSWORD_FILE": "/run/secrets/l10_admin_password",
     }
     assert services["postgres"]["command"] == ["postgres", "-c", "listen_addresses=postgres"]
-    init = "./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro"
-    assert init in services["postgres"]["volumes"]
-    provisioning = "/etc/grafana/provisioning/datasources/l10.yaml:ro"
-    assert f"./grafana/datasource.yaml:{provisioning}" in services["grafana"]["volumes"]
+    # PostgreSQL would also run a second script from that folder.
+    assert services["postgres"]["volumes"] == [
+        "postgres:/var/lib/postgresql",
+        "./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro",
+    ]
     [source] = _load("observability/grafana/datasource.yaml")["datasources"]
     assert source["secureJsonData"] == {"password": "$__file{/run/secrets/l10_reader_password}"}
