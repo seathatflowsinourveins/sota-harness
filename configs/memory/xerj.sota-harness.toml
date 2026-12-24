@@ -1,7 +1,16 @@
-# Dedicated sota-harness XERJ node (:9210) embedding configuration.
+# Dedicated sota-harness XERJ node (:9210) configuration.
 # Routes semantic_text embeddings strictly to local Ollama (UPSTREAM_MANIFEST.toml
 # [frontier_models].local_embedding_only) so XERJ never downloads all-MiniLM-L6-v2.
 [embedding]
 mode = "proxy"
 default_endpoint = "http://127.0.0.1:11434/v1/embeddings"
 default_model = "embeddinggemma-2:740m"
+# Per request of up to 64 texts. The default is 5 seconds, and XERJ's own example for EmbeddingGemma uses 30.
+# If Ollama hangs, a `semantic` search reaches XERJ's own 30-second limit first. It then answers 200 with
+# `timed_out: true` and no hits, not an error.
+timeout_ms = 30000
+
+# A search can ask for reranking, which sends the text of its hits to a third party. With `false`, the node answers 403
+# and sends nothing, even if its environment has a provider key.
+[rerank]
+enabled = false
