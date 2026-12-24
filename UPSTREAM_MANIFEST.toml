@@ -52,7 +52,6 @@ winners = ["stablyai/orca", "claude-code", "codex-cli", "antigravity-agy"]
 observed_mac = { orca = "1.4.319", claude_code = "2.1.357", codex_cli = "0.179.0", agy = "1.6.1" }
 fleet_topology = "stateless_ephemeral_workers"
 target_ecosystem_front_door_bots = 1
-air_gapped_personal_bots = 0
 transition_freeze_active_bot_cap = 13
 
 [layers.L3_L4]

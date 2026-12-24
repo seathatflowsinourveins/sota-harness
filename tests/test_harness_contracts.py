@@ -465,7 +465,6 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
 }
 EXPECTED_FLEET_BOT_COUNTS = {
     "target_ecosystem_front_door_bots": 1,
-    "air_gapped_personal_bots": 0,
     "transition_freeze_active_bot_cap": 13,
 }
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
@@ -478,7 +477,6 @@ EXPECTED_FLEET_KEYS = {
     "schema_version",
     "topology",
     "target_ecosystem_front_door_bots",
-    "air_gapped_personal_bots",
     "transition_freeze_active_bot_cap",
     "ephemeral_worktree_lifecycle",
     "cold_start_opposite_family_review",
@@ -491,7 +489,7 @@ EXPECTED_FLEET_KEYS = {
     "local_embeddings",
 }
 EXPECTED_FLEET_TABLE_KEYS = {
-    "lanes": {"harness_l0_l10", "trading_l11", "air_gapped_personal"},
+    "lanes": {"harness_l0_l10", "trading_l11"},
     "lead": {"name", "role", "host", "runtime", "model", "effort"},
     "review_plane": {
         "author_reviewer_rule",
@@ -531,6 +529,8 @@ REQUIRED_SOUL_BASE_REFS = (
     "just check",
     "MAC_BROKER_PORTS=0",
     "author_family != reviewer_family",
+    "**Two-Lane Isolation:** `seathatflowsinourveins/sota-harness` (`L0`–`L10`) and "
+    "`seathatflowsinourveins/noesis` (`L11`, ",
     "Execute each task in its own isolated ephemeral worktree. "
     f"Remove it on merge or close (`destroy_on_merge_or_close`) {WORKTREE_RULE}",
 )
@@ -1207,6 +1207,17 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         )
 
 
+def test_removed_third_lane_stays_out_of_tracked_files() -> None:
+    # `[a]` keeps the pattern from matching itself, so this file is scanned too.
+    removed = re.compile(r"(?i)[a]telier|air[-_ ]?gapped[-_ ]personal")
+    hits: list[str] = []
+    for rel in _git_tracked_files():
+        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
+        for number, line in enumerate([rel, *text.splitlines()]):
+            hits += [f"{rel}:{number}:{match.group(0)}" for match in removed.finditer(line)]
+    assert hits == [], f"Removed third lane found in tracked files (line 0 is the path): {hits}"
+
+
 @dataclasses.dataclass
 class _Cell:
     """A table cell: each inline tag it opens, and each run of text with the tags around it."""
@@ -1646,7 +1657,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert lanes["harness_l0_l10"] == "seathatflowsinourveins/sota-harness"
     assert lanes["harness_l0_l10"] == f"{manifest['owner']}/sota-harness"
     assert lanes["trading_l11"] == CANONICAL_TRADING_REPO
-    assert lanes["air_gapped_personal"] == "noesis-atelier"
 
     lead = fleet["lead"]
     assert lead["name"] == "MASTER"
