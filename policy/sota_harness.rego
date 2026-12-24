@@ -186,13 +186,13 @@ deny contains msg if {
 	some port in input.bound_ports
 	is_number(port)
 	port in forbidden_ports
-	msg := sprintf("forbidden broker/CDP port bound: %d", [port])
+	msg := sprintf("forbidden broker/CDP port bound: %v", [port])
 }
 
 deny contains msg if {
 	is_number(input.adr_count)
 	input.adr_count != 10
-	msg := sprintf("bounded ADR count must equal 10, got %d", [input.adr_count])
+	msg := sprintf("bounded ADR count must equal 10, got %v", [input.adr_count])
 }
 
 deny contains msg if {
