@@ -184,11 +184,13 @@ gateway-validate-runtime bin config yq_bin="yq":
       OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
-# Refuses a gateway key that is missing, blank, or still an age ciphertext or identity, because
+# Refuses a gateway key that is missing, blank, an age ciphertext, or an age or SSH identity, because
 # `agentgateway --validate-only` accepts those. Reads the keys with the same fnox command as
 # configs/systemd/sota-agentgateway.service. If that fails, it reads them one by one, only to name the bad ones.
-# All output of fnox stays hidden, because its errors quote lines of a malformed fnox.toml, values included. With no
-# terminal as input, fnox also can't wait for an answer to a hidden login prompt.
+# All output of fnox stays hidden, because its errors quote lines of a malformed fnox.toml, values included.
+# With `--non-interactive`, fnox refuses an age identity file that has a passphrase. Without it, fnox opens the
+# terminal itself to ask, so `</dev/null` would not stop a hidden prompt that waits forever. An age plugin, such as
+# one for a hardware key, can still ask for its PIN there.
 # It does not show that a provider accepts a key. `just doctor` leaves it out, because it needs the real keys.
 [positional-arguments]
 gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
@@ -196,18 +198,21 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
     set -euo pipefail
     fnox_bin="$1"
     yq_bin="$2"
-    # The last pattern is `age-encryption.org` in base64. Every age ciphertext that fnox stores starts with it.
-    encrypted='-----BEGIN AGE ENCRYPTED FILE-----|AGE-SECRET-KEY-|YWdlLWVuY3J5cHRpb24ub3Jn'
+    # The first group counts only at the start or after whitespace, because a usable key may contain the same letters,
+    # as in `STORAGE-SECRET-KEY-`. Its last pattern is `age-encryption.org` in base64, the start of a ciphertext from
+    # `fnox set`. One from `fnox reencrypt` or `fnox sync` starts with `fnox-age-batch-v1:` instead.
+    unusable='(^|[[:space:]])(AGE-SECRET-KEY-|AGE-PLUGIN-|fnox-age-batch-v1:|YWdlLWVuY3J5cHRpb24ub3Jn)'
+    unusable+='|-----BEGIN (AGE ENCRYPTED FILE|OPENSSH PRIVATE KEY|RSA PRIVATE KEY)-----'
     check() {
-      env -i PATH="$PATH" HOME="$HOME" "$fnox_bin" --no-defaults --profile banked_api exec --only "$1" -- \
-        "$yq_bin" -n -e "[$2] | all_c(test(\"[[:graph:]]\") and (test(\"$encrypted\") | not))" </dev/null >/dev/null 2>&1
+      env -i PATH="$PATH" HOME="$HOME" "$fnox_bin" --no-defaults --non-interactive --profile banked_api exec --only "$1" -- \
+        "$yq_bin" -n -e "[$2] | all_c(test(\"[[:graph:]]\") and (test(\"$unusable\") | not))" </dev/null >/dev/null 2>&1
     }
     rc=0
     check OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY \
       'strenv(OMNIROUTE_MASTER_API_KEY), strenv(OPENAI_API_KEY), strenv(ANTHROPIC_API_KEY), strenv(GEMINI_API_KEY)' || rc=$?
     [[ "$rc" != 0 ]] || exit 0
     for name in OMNIROUTE_MASTER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
-      check "$name" "strenv($name)" || echo "$name is missing, blank, encrypted, or unreadable" >&2
+      check "$name" "strenv($name)" || echo "$name is missing, blank, an age ciphertext or identity, or unreadable" >&2
     done
     echo "gateway-validate-keys: the check with $fnox_bin and $yq_bin failed. Their output is hidden, because it can quote fnox.toml" >&2
     exit "$rc"

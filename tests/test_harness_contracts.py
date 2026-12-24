@@ -2289,12 +2289,12 @@ def test_stub_folders_stay_in_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(tempfile, "tempdir", f"{tmp_path}{os.pathsep}")
     assert _stub_parent() == "/tmp"  # noqa: S108
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    parents: list[Path] = []
+    folders: list[Path] = []
     mkdtemp = tempfile.mkdtemp
 
     def record(*args: Any, **kwargs: Any) -> str:
         path = mkdtemp(*args, **kwargs)
-        parents.append(Path(path).parent)
+        folders.append(Path(path))
         return path
 
     monkeypatch.setattr(tempfile, "mkdtemp", record)
@@ -2303,7 +2303,8 @@ def test_stub_folders_stay_in_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyP
     test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(colon_dir)
     test_adr0008_live_eval_command_isolates_env_and_hides_key(colon_dir)
     test_review_codex_recipe(colon_dir, monkeypatch)
-    assert parents == [Path(_stub_parent() or tmp_path)] * 3
+    assert [folder.parent for folder in folders] == [Path(_stub_parent() or tmp_path)] * 3
+    assert [folder for folder in folders if folder.exists()] == [], "A stub folder was left behind"
 
 
 def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
@@ -2675,8 +2676,8 @@ def test_gateway_validate_keys_refuses_an_unusable_key(tmp_path: Path) -> None:
     assert fnox_names - SHELL_OWN_NAMES == {"PATH", "HOME"}
     # The check must ask fnox for the keys exactly as the start of the gateway does. After a failure
     # it asks again for one key at a time.
-    start, fnox = _gateway_unit_command("exec", tmp_path)
-    options = start[start.index(str(fnox)) + 1 : start.index("--") + 1]
+    options = _gateway_fnox_options(tmp_path)
+    assert "--non-interactive" in options
     only = options.index("--only") + 1
     order = options[only].split(",")
     assert sorted(order) == names
@@ -2696,32 +2697,40 @@ def test_gateway_validate_keys_refuses_an_unusable_key(tmp_path: Path) -> None:
         env = {**inherited, **keys}
         return subprocess.run(command, env=env, capture_output=True, check=False).returncode == 0
 
-    assert accepts(check_all, good)
-    encrypted = (
-        "-----BEGIN AGE ENCRYPTED FILE-----\nSYNTHETIC\n-----END AGE ENCRYPTED FILE-----",
-        "AGE-SECRET-KEY-SYNTHETIC",
-        # This is the form in which fnox stores an age ciphertext.
-        base64.b64encode(b"age-encryption.org/v1\n-> X25519 SYNTHETIC").decode(),
+    # The last two contain the start of an age identity, but only inside a longer word.
+    usable = (good[order[0]], "STORAGE-SECRET-KEY-SYNTHETIC", "PAGE-PLUGIN-SYNTHETIC")
+    identities = ("AGE-SECRET-KEY-SYNTHETIC", "AGE-SECRET-KEY-PQ-SYNTHETIC", "AGE-PLUGIN-SYNTHETIC")
+    # `fnox set` stores a ciphertext in this form, `fnox reencrypt` in the batch form below.
+    stored = base64.b64encode(b"age-encryption.org/v1\n-> X25519 SYNTHETIC").decode()
+    blocks = ("AGE ENCRYPTED FILE", "OPENSSH PRIVATE KEY", "RSA PRIVATE KEY")
+    unusable = (
+        *("", "  ", "\t\r\n", stored, f"fnox-age-batch-v1:{stored}:SYNTHETIC"),
+        *identities,
+        *(f"# created: SYNTHETIC\n{identity}\n" for identity in identities),
+        *(f"-----BEGIN {block}-----\nSYNTHETIC\n-----END {block}-----\n" for block in blocks),
     )
     for name, check in zip(order, check_one, strict=True):
-        assert accepts(check, {name: good[name]})
+        for value in usable:
+            assert accepts(check_all, {**good, name: value}), f"{name}: {value} was refused"
+            assert accepts(check, {name: value}), f"{name}: {value} was refused"
         others = {key: value for key, value in good.items() if key != name}
-        for bad in ({}, *({name: value} for value in ("", "  ", "\t\r\n", *encrypted))):
+        for bad in ({}, *({name: value} for value in unusable)):
             assert not accepts(check_all, {**others, **bad}), f"{name}: {bad} was accepted"
             assert not accepts(check, bad), f"{name}: {bad} was accepted"
 
 
 @pytest.mark.parametrize(
-    ("fnox_end", "yq", "refused"),
+    ("fnox_end", "yq", "code", "refused"),
     [
-        ('exec "$@"', "exit 0", []),
-        ('exec "$@"', 'case "$*" in *GEMINI_API_KEY*) exit 1 ;; esac', ["GEMINI_API_KEY"]),
-        ("exit 1", "exit 0", list(VALIDATE_RUNTIME_ENV)[1:]),
+        ('exec "$@"', "exit 0", 0, []),
+        ('exec "$@"', 'case "$*" in *GEMINI_API_KEY*) exit 1 ;; esac', 1, ["GEMINI_API_KEY"]),
+        ('exec "$@"', 'case "$*" in *OPENAI_API_KEY*GEMINI_API_KEY*) exit 7 ;; esac', 7, []),
+        ("exit 1", "exit 0", 1, list(VALIDATE_RUNTIME_ENV)[1:]),
     ],
-    ids=["valid", "one bad key", "malformed TOML"],
+    ids=["valid", "one bad key", "each key passes alone", "malformed TOML"],
 )
 def test_gateway_validate_keys_hides_the_output_of_fnox(
-    tmp_path: Path, fnox_end: str, yq: str, refused: list[str]
+    tmp_path: Path, fnox_end: str, yq: str, code: int, refused: list[str]
 ) -> None:
     # On malformed TOML, fnox 1.53.0 exits with 1 and quotes the lines around the error. If it
     # cannot decrypt a key, it only prints a warning and starts the command without that key.
@@ -2730,11 +2739,41 @@ def test_gateway_validate_keys_hides_the_output_of_fnox(
     fnox = f'{noise}\nwhile [ "$1" != "--" ]; do shift || exit 2; done\nshift\n{fnox_end}'
     stubs = {"fnox": fnox, "yq": f"{noise}\n{yq}"}
     res = _run_just_with_stubs("gateway-validate-keys", tmp_path, stubs, {})
-    assert (res.returncode, res.stdout) == (int(bool(refused)), ""), res.stderr
+    assert (res.returncode, res.stdout) == (code, ""), res.stderr
     assert "SYNTHETIC_CIPHERTEXT" not in res.stderr
-    reason = "is missing, blank, encrypted, or unreadable"
+    reason = "is missing, blank, an age ciphertext or identity, or unreadable"
     assert [line.split()[0] for line in res.stderr.splitlines() if reason in line] == refused
-    assert ("Their output is hidden" in res.stderr) is bool(refused)
+    assert ("Their output is hidden" in res.stderr) is bool(code)
+
+
+def test_gateway_fnox_options_never_ask_for_a_passphrase(tmp_path: Path) -> None:
+    fnox = shutil.which("fnox")
+    assert fnox is not None, "fnox CLI is required"
+    options = _gateway_fnox_options(tmp_path)
+    identity, config = tmp_path / "age.txt", tmp_path / "fnox.toml"
+    identity.write_text("-----BEGIN AGE ENCRYPTED FILE-----\nSYNTHETIC\n", encoding="utf-8")
+    names = options[options.index("--only") + 1].split(",")
+    config.write_text(
+        f"[providers.age]\ntype = 'age'\nrecipients = ['SYNTHETIC']\nkey_file = '{identity}'\n"
+        "[profiles.banked_api.secrets]\n"
+        + "".join(f"{name} = {{ provider = 'age', value = 'SYNTHETIC' }}\n" for name in names),
+        encoding="utf-8",
+    )
+    env = {name: value for name, value in os.environ.items() if not name.startswith("FNOX_")}
+    # A new session has no terminal. An fnox that asks anyway reports that it could not read the
+    # passphrase, instead of waiting for an answer.
+    res = subprocess.run(
+        [fnox, "-c", str(config), *options, "true"],
+        cwd=REPO_ROOT,
+        env={**env, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        check=False,
+        start_new_session=True,
+    )
+    assert "passphrase-protected and no terminal is available to prompt" in res.stderr
+    assert "could not read passphrase" not in res.stderr
 
 
 def test_systemd_gateway_unit_contract() -> None:
@@ -2790,7 +2829,7 @@ def test_systemd_gateway_unit_contract() -> None:
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-keys {fnox} {yq}",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 {fnox} "
-        f"--no-defaults --profile banked_api exec --only {keys} "
+        f"--no-defaults --non-interactive --profile banked_api exec --only {keys} "
         f"-- {binary} -f {config}",
         f"ExecStopPost=-/usr/bin/rm -f {binary} {config}",
         "Restart=on-failure",
@@ -2810,6 +2849,12 @@ def _gateway_unit_command(word: str, tmp_path: Path) -> tuple[list[str], Path]:
     path = Path(next(arg for arg in argv[2:] if "=" not in arg))
     path.parent.mkdir(parents=True)
     return argv, path
+
+
+def _gateway_fnox_options(tmp_path: Path) -> list[str]:
+    """Return the options that the unit gives fnox, up to and including `--`."""
+    argv, fnox = _gateway_unit_command("exec", tmp_path)
+    return argv[argv.index(str(fnox)) + 1 : argv.index("--") + 1]
 
 
 @pytest.mark.parametrize(
