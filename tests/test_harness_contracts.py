@@ -2618,6 +2618,46 @@ def test_gateway_validate_runtime_keeps_the_exit_code(tmp_path: Path) -> None:
     assert (calls / "args").exists()
 
 
+def test_gateway_validate_keys_refuses_a_missing_or_blank_key(tmp_path: Path) -> None:
+    names = sorted(VALIDATE_RUNTIME_ENV.keys() - {"PATH"})
+    stubs = {
+        "fnox": f"printf '%s\\n' \"$@\" > '{tmp_path}/fnox-args'\n"
+        f"env | cut -d= -f1 > '{tmp_path}/fnox-names'\n"
+        'while [ "$1" != "--" ]; do shift || exit 2; done\nshift\nexec "$@"',
+        "yq": f"printf '%s\\0' \"$@\" > '{tmp_path}/yq-args'\nexit 7",
+    }
+    hostile = {**HOSTILE_EVAL_ENV, **dict.fromkeys(names, "inherited")}
+    res = _run_just_with_stubs("gateway-validate-keys", tmp_path, stubs, hostile)
+    assert res.returncode == 7, "The recipe must return the exit code of yq"
+    # A key from the caller's shell would hide one that is missing in fnox.
+    fnox_names = set((tmp_path / "fnox-names").read_text(encoding="utf-8").splitlines())
+    assert fnox_names - SHELL_OWN_NAMES == {"PATH", "HOME"}
+    # The check must ask fnox for the keys exactly as the start of the gateway does.
+    start, fnox = _gateway_unit_command("exec", tmp_path)
+    fnox_args = (tmp_path / "fnox-args").read_text(encoding="utf-8").splitlines()
+    options = start[start.index(str(fnox)) + 1 : start.index("--") + 1]
+    assert fnox_args[: len(options)] == options
+
+    yq = shutil.which("yq")
+    assert yq is not None, "yq CLI must be installed"
+    yq_args = (tmp_path / "yq-args").read_text(encoding="utf-8").split("\0")[:-1]
+    inherited = {name: value for name, value in os.environ.items() if name not in names}
+    good = dict.fromkeys(names, "SYNTHETIC_KEY_MARKER")
+
+    def check(keys: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        env = {**inherited, **keys}
+        return subprocess.run([yq, *yq_args], env=env, text=True, capture_output=True, check=False)
+
+    assert check(good).returncode == 0
+    for name in names:
+        others = {key: value for key, value in good.items() if key != name}
+        for keys in (others, *({**others, name: blank} for blank in ("", "  ", "\t\r\n"))):
+            res = check(keys)
+            assert res.returncode == 1, f"{name}={keys.get(name)!r} was accepted"
+            assert f"{name} is missing or blank" in res.stderr
+            assert "SYNTHETIC_KEY_MARKER" not in res.stdout + res.stderr
+
+
 def test_systemd_gateway_unit_contract() -> None:
     tracked = {p for p in _git_tracked_files() if p.startswith("configs/systemd/")}
     assert tracked == {GATEWAY_UNIT}
@@ -2668,6 +2708,8 @@ def test_systemd_gateway_unit_contract() -> None:
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-runtime {binary} {config} {yq}",
+        f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
+        f"gateway-validate-keys {fnox} {yq}",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 {fnox} "
         f"--no-defaults --profile banked_api exec --only {keys} "
         f"-- {binary} -f {config}",
@@ -2677,23 +2719,34 @@ def test_systemd_gateway_unit_contract() -> None:
     ]
 
 
-def _gateway_unit_command(tool: str, tmp_path: Path) -> tuple[list[str], Path]:
-    """Return the unit command that runs `tool`, using tmp_path for %h and %t, and its path."""
+def _gateway_unit_command(word: str, tmp_path: Path) -> tuple[list[str], Path]:
+    """Return the unit command that has `word`, using tmp_path for %h and %t, and its program."""
     lines = (REPO_ROOT / GATEWAY_UNIT).read_text(encoding="utf-8").splitlines()
     commands = [line.partition("=")[2].split() for line in lines if line.startswith("ExecStart")]
-    matches = [command for command in commands if any(arg.endswith(f"/{tool}") for arg in command)]
-    assert len(matches) == 1, f"The unit must run {tool} exactly once"
+    matches = [command for command in commands if word in command]
+    assert len(matches) == 1, f"The unit must have exactly one command with {word}"
     home, runtime = str(tmp_path / "home"), str(tmp_path / "run")
     argv = [arg.replace("%h", home).replace("%t", runtime) for arg in matches[0]]
-    path = Path(next(arg for arg in argv if arg.endswith(f"/{tool}")))
+    assert argv[:2] == ["/usr/bin/env", "-i"]
+    path = Path(next(arg for arg in argv[2:] if "=" not in arg))
     path.parent.mkdir(parents=True)
     return argv, path
 
 
-def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("recipe", "reason"),
+    [
+        ("gateway-validate-runtime", "binary is a link, missing, or not a regular file: {}"),
+        ("gateway-validate-keys", "{}"),
+    ],
+    ids=["runtime", "keys"],
+)
+def test_systemd_unit_validation_ignores_an_inherited_dry_run(
+    tmp_path: Path, recipe: str, reason: str
+) -> None:
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
-    argv, unit_just = _gateway_unit_command("just", tmp_path)
+    argv, unit_just = _gateway_unit_command(recipe, tmp_path)
     # A mise shim needs the caller's environment, so ask just for the path of its real binary.
     probe = tmp_path / "probe.just"
     probe.write_text("path := just_executable()\n", encoding="utf-8")
@@ -2706,17 +2759,17 @@ def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) ->
         )
     )
     (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
-    # The staged files do not exist, so the recipe must fail. A dry run would print it and exit 0.
+    # The recipe's first argument, the staged gateway or fnox, does not exist, so the recipe must
+    # fail and name it. A dry run would print the recipe and exit 0.
     res = subprocess.run(
         argv, env={"JUST_DRY_RUN": "true"}, text=True, capture_output=True, check=False
     )
     assert res.returncode != 0, "An inherited JUST_DRY_RUN skipped the runtime validation"
-    missing = tmp_path / "run" / "sota-agentgateway" / "agentgateway"
-    assert f"binary is a link, missing, or not a regular file: {missing}" in res.stderr
+    assert reason.format(argv[argv.index(recipe) + 1]) in res.stderr
 
 
 def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path) -> None:
-    argv, fnox = _gateway_unit_command("fnox", tmp_path)
+    argv, fnox = _gateway_unit_command("exec", tmp_path)
     gateway = tmp_path / "run" / "sota-agentgateway" / "agentgateway"
     gateway.parent.mkdir(parents=True)
     fnox_env = {
@@ -3519,6 +3572,26 @@ def test_ci_model_checks_match_the_frontier_models() -> None:
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert workflow.count('--argjson h "$SPEC_MODELS"') == 1
     assert workflow.count("'($a + $b + $c + $d + $e + $f + $g + $h) | unique'") == 1
+
+
+def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> None:
+    query = '[.providers[].config.maxRetries] | all_c(tag == "!!int")'
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
+    check = f"yq -e '{query}' {BANKED_EVAL} >/dev/null"
+    assert [line.strip() for line in workflow.splitlines()].count(check) == 1
+    yq = shutil.which("yq")
+    assert yq is not None, "yq CLI must be installed"
+    text = (REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8")
+    before, cap, after = text.partition("maxRetries: 0\n")
+    assert cap, f"{BANKED_EVAL} must cap the retries with a plain 0"
+    copy = tmp_path / "eval.yaml"
+    for value in ("0", "0e0", "0E0", "0.0", '"0"', "false", "null"):
+        copy.write_text(f"{before}maxRetries: {value}\n{after}", encoding="utf-8")
+        res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
+        assert (res.returncode == 0) is (value == "0"), f"CI and maxRetries: {value}"
+        config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
+        assert _exact_type_equal(config["maxRetries"], 0) is (value == "0"), value
 
 
 def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:

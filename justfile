@@ -184,6 +184,21 @@ gateway-validate-runtime bin config yq_bin="yq":
       OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
+# Refuses a missing or blank gateway key, because `agentgateway --validate-only` accepts a blank one. Reads the keys
+# with the same fnox command as configs/systemd/sota-agentgateway.service and prints only the name of a bad key.
+# It does not show that a provider accepts a key. `just doctor` leaves it out, because it needs the real keys.
+[positional-arguments]
+gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exec env -i PATH="$PATH" HOME="$HOME" "$1" --no-defaults --profile banked_api exec \
+      --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n '
+        (strenv(OMNIROUTE_MASTER_API_KEY) | test("[[:graph:]]")) or error("OMNIROUTE_MASTER_API_KEY is missing or blank"),
+        (strenv(OPENAI_API_KEY) | test("[[:graph:]]")) or error("OPENAI_API_KEY is missing or blank"),
+        (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"),
+        (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")
+      ' >/dev/null
+
 # Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
 # provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo.
 # This recipe puts no shell and no `env` after fnox. The promptfoo launcher may start through a shell itself, but

@@ -309,9 +309,10 @@ jobs:
           jq -en --argjson got "$CODEX_FILES" '$got == ["configs/codex/adversarial.config.toml","configs/codex/config.template.toml","configs/codex/deep.config.toml","configs/codex/fast.config.toml","configs/codex/standard.config.toml"]' >/dev/null
           git ls-files configs/systemd | jq -R . | jq -se 'sort == ["configs/systemd/sota-agentgateway.service"]' >/dev/null
           # The unit calls mise binaries by exact path, so each path must name the version pinned in the manifest.
+          # The check of the keys before the start uses the same three again, so each path appears twice.
           jq -Rse --argjson manifest "$MANIFEST_JSON" '
             [scan("/mise/installs/([^/\\s]+)/([^/\\s]+)/([^/\\s]+)")] | sort
-              == ($manifest.layers.L0.pins | [["fnox", .fnox, "fnox"], ["just", .just, "just"], ["yq", .yq, "yq"]])' configs/systemd/sota-agentgateway.service >/dev/null
+              == ($manifest.layers.L0.pins | [["fnox", .fnox, "fnox"], ["just", .just, "just"], ["yq", .yq, "yq"]] | . + . | sort)' configs/systemd/sota-agentgateway.service >/dev/null
           for p in fast standard deep adversarial; do
             PROFILE_JSON="$(yq -o=json "configs/codex/$p.config.toml")"
             CODEX_MODELS="$(jq -ec --arg p "$p" --argjson want "$EXPECTED_EFFORT" --argjson models "$CODEX_MODELS" '
@@ -325,6 +326,8 @@ jobs:
           # Routes and eval providers must be complete <provider>/<model> pairs approved in the manifest.
           APPROVED_PAIRS="$(jq -ec '.frontier_models | [["openai", .openai_primary], ["anthropic", .anthropic_primary], ["anthropic", .anthropic_companion], ["gemini", .google_primary], ["gemini", .google_long_horizon], ["gemini", .google_fast]] | sort' <<<"$MANIFEST_JSON")"
           jq -en --argjson routed "$ROUTED_PAIRS" --argjson approved "$APPROVED_PAIRS" '$routed == $approved' >/dev/null
+          # jq reads 0e0 as 0, so the check below can't refuse it. The YAML tag still shows the difference.
+          yq -e '[.providers[].config.maxRetries] | all_c(tag == "!!int")' configs/evals/promptfooconfig.banked.yaml >/dev/null
           BANKED_MODELS="$(yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -ec --argjson routed "$ROUTED_PAIRS" '
             [.providers[]
               | if (keys == ["config","id"]) and (.config == {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}", maxRetries: 0}) and (.config.maxRetries | tojson == "0")
