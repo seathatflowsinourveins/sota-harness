@@ -67,18 +67,25 @@ def _reviewed_config(rel: str, reviewed: str) -> str:
     return str(CONFIGS / rel)
 
 
-def _load_yaml(rel: str) -> dict[str, Any]:
-    return yaml.safe_load((CONFIGS / rel).read_text(encoding="utf-8"))
-
-
 def _require(passed: bool, message: str) -> None:
     """Fail without showing the compared values, because one of them could be a secret."""
     if not passed:
         pytest.fail(message, pytrace=False)
 
 
+def _load(rel: str) -> Any:
+    """Parse a YAML or JSON config, and hide a parser error, because it shows a part of the file."""
+    parse = json.loads if rel.endswith(".json") else yaml.safe_load
+    problem = ""
+    try:
+        return parse((CONFIGS / rel).read_text(encoding="utf-8"))
+    except (ValueError, yaml.YAMLError) as exc:
+        problem = type(exc).__name__
+    pytest.fail(f"{rel} can't be parsed: {problem}", pytrace=False)
+
+
 def _answer_validator(name: str) -> Validator:
-    schema = _load_yaml(f"agents/{name}.yaml")["output_schema"]
+    schema = _load(f"agents/{name}.yaml")["output_schema"]
     Draft202012Validator.check_schema(schema)
     # Without a registry of its own, jsonschema would download a remote `$ref`.
     return Draft202012Validator(schema, registry=Registry())
@@ -252,15 +259,19 @@ def test_l3_review_triager_spec_uses_the_banked_gateway() -> None:
 @pytest.mark.parametrize("name", AGENT_ANSWERS)
 def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     """After a 500, the SDK must not ask again. The request must carry the schema of the spec."""
-    spec = _load_yaml(f"agents/{name}.yaml")
+    spec = _load(f"agents/{name}.yaml")
     provider = {
         "name": "banked-gateway",
         "base_url": "http://127.0.0.1:20128/v1",
         "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
     }
+    model = {
+        "name": "openai-chat:gemini/gemini-4-hydrogen",
+        "provider": {"OpenAICompatible": provider},
+    }
     _require(
-        spec["model"]["provider"] == {"OpenAICompatible": provider},
-        f"{name}: the provider is not the banked gateway with a key from the environment",
+        spec["model"] == model,
+        f"{name}: the model is not the reviewed one with a key from the environment",
     )
     # Compared as JSON text, because Python treats False == 0 and True == 1.
     limits = json.dumps([spec["retries"], spec["model_settings"]], sort_keys=True)
@@ -314,7 +325,7 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
     def broken_rules(candidate: object) -> set[object]:
         return {error.validator for error in validator.iter_errors(candidate)}
 
-    assert set(_load_yaml(f"agents/{name}.yaml")["output_schema"]["properties"]) == set(answer)
+    assert set(_load(f"agents/{name}.yaml")["output_schema"]["properties"]) == set(answer)
     assert broken_rules(answer) == set()
     assert broken_rules(answer | {"extra": ""}) == {"additionalProperties"}
     assert not [value for value in JSON_VALUES if validator.is_valid(value)]
@@ -326,7 +337,7 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
 
 
 def test_l3_triager_accepts_only_the_severities_of_the_review_contract() -> None:
-    schema = _load_yaml("agents/review-triager.yaml")["output_schema"]
+    schema = _load("agents/review-triager.yaml")["output_schema"]
     review = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
     severities = re.findall(r"^- \*\*`(P\d)`:\*\*", review, re.MULTILINE)
     assert schema["properties"]["severity"]["enum"] == severities == ["P0", "P1", "P2"]
@@ -484,77 +495,111 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
 
     The loopback address is in the port list of the Compose file.
     """
-    collector = _load_yaml("observability/otel-collector.yaml")
-    compose = _load_yaml("observability/compose.yaml")
-    service, mlflow = compose["services"]["otel-collector"], compose["services"]["mlflow"]
-    # An extension could open one more port. So could the collector's own metrics, which are off.
-    assert set(collector) == {"receivers", "exporters", "service"}
-    assert collector["service"] == {
-        "telemetry": {"metrics": {"level": "none"}},
-        "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
+    collector = {
+        "receivers": {
+            "otlp": {
+                "protocols": {
+                    "grpc": {"endpoint": "otel-collector:4317"},
+                    "http": {"endpoint": "otel-collector:4318"},
+                }
+            }
+        },
+        "exporters": {
+            "otlp_http/mlflow": {
+                "endpoint": "http://mlflow:5000",
+                "headers": {"x-mlflow-experiment-id": "0"},
+            }
+        },
+        "service": {
+            "telemetry": {"metrics": {"level": "none"}},
+            "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
+        },
     }
-    assert set(collector["receivers"]) == {"otlp"}
-    assert collector["receivers"]["otlp"]["protocols"] == {
-        "grpc": {"endpoint": "otel-collector:4317"},
-        "http": {"endpoint": "otel-collector:4318"},
-    }
-    # The whole exporter, because `traces_endpoint` or `proxy_url` would send the traces elsewhere.
-    exporter = {"endpoint": "http://mlflow:5000", "headers": {"x-mlflow-experiment-id": "0"}}
+    # The whole file, because many other keys can open a port or send data elsewhere.
     _require(
-        collector["exporters"] == {"otlp_http/mlflow": exporter},
-        "The collector has another exporter, or other settings for MLflow",
+        _load("observability/otel-collector.yaml") == collector,
+        "otel-collector.yaml has another listener, exporter or setting than the reviewed ones",
     )
-    assert service["hostname"] == "otel-collector"
-    assert service["ports"] == [
+    compose = _load("observability/compose.yaml")
+    service, mlflow = compose["services"]["otel-collector"], compose["services"]["mlflow"]
+    ports = [
         {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
         {"host_ip": "127.0.0.1", "published": "4318", "target": 4318},
     ]
-    assert service["volumes"] == ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    _require(service["ports"] == ports, "The collector is not published on 127.0.0.1 only")
     # The first two can expose the collector without a port, the others can override its file.
     overrides = {"network_mode", "networks", "command", "entrypoint", "environment", "env_file"}
-    assert sorted(overrides & set(service)) == [] and "networks" not in set(compose)
-    assert mlflow["hostname"] == "mlflow"
-    assert {"--host=mlflow", "--port=5000"} <= set(mlflow["command"])
+    _require(
+        overrides.isdisjoint(service) and "networks" not in compose,
+        "The collector has a network, a command or an environment of its own",
+    )
+    _require(
+        service["volumes"] == ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+        and (service["hostname"], mlflow["hostname"]) == ("otel-collector", "mlflow")
+        and {"--host=mlflow", "--port=5000"} <= set(mlflow["command"]),
+        "The collector does not use the checked file, or a hostname or the MLflow port differs",
+    )
 
 
 def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
     """A keyword search can miss a write. The grants in `init.sql` are the real protection."""
-    path = CONFIGS / "observability/grafana/dashboards/l10-overview.json"
-    dashboard = json.loads(path.read_text(encoding="utf-8"))
-    [source] = _load_yaml("observability/grafana/datasource.yaml")["datasources"]
-    assert (source["uid"], source["user"]) == ("l10-postgres", "grafana_ro")
-    # The grants apply only to this database.
-    assert (source["url"], source["jsonData"]["database"]) == ("postgres:5432", "l10")
-    assert dashboard["editable"] is False
+    dashboard = _load("observability/grafana/dashboards/l10-overview.json")
+    [source] = _load("observability/grafana/datasource.yaml")["datasources"]
+    # The grants apply only to this user in this database.
+    _require(
+        (source["uid"], source["user"], source["url"], source["jsonData"]["database"])
+        == ("l10-postgres", "grafana_ro", "postgres:5432", "l10"),
+        "The datasource is not grafana_ro in the database l10",
+    )
+    _require(dashboard["editable"] is False, "The dashboard must not be editable")
     # Variables and annotations can run SQL outside a panel.
-    assert dashboard["templating"]["list"] == dashboard["annotations"]["list"] == []
+    _require(
+        dashboard["templating"]["list"] == dashboard["annotations"]["list"] == [],
+        "The dashboard has a variable or an annotation",
+    )
     targets = [target for found in _find(dashboard, "targets") for target in found]
-    assert targets and all({"datasource", "rawSql"} <= set(target) for target in targets)
-    for reference in _find(dashboard, "datasource"):
-        assert reference == {"type": source["type"], "uid": source["uid"]}
+    _require(
+        bool(targets) and all({"datasource", "rawSql"} <= set(target) for target in targets),
+        "A panel query has no datasource or no rawSql",
+    )
+    reference = {"type": source["type"], "uid": source["uid"]}
+    _require(
+        all(found == reference for found in _find(dashboard, "datasource")),
+        "The dashboard uses another datasource",
+    )
     writes = r"\b(ALTER|CREATE|DELETE|DROP|GRANT|INSERT|INTO|REVOKE|TRUNCATE|UPDATE)\b"
-    for query in _find(dashboard, "rawSql"):
-        assert query.startswith("SELECT ") and ";" not in query, query
-        assert re.search(writes, query, re.IGNORECASE) is None, query
+    for number, query in enumerate(_find(dashboard, "rawSql"), 1):
+        _require(
+            query.startswith("SELECT ")
+            and ";" not in query
+            and re.search(writes, query, re.IGNORECASE) is None,
+            f"Query {number} of the dashboard is not one SELECT, or it has a write keyword",
+        )
 
 
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
-    text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
-    # A password can stay behind in a comment. This finds one that is called a password, or that
-    # has the format of the generator.
-    comment_line = re.compile(r"[ \t]*--.*\n")
-    lines = text.splitlines(keepends=True)
-    for number, line in enumerate(lines, 1):
-        suspect = re.search(r"password|[0-9a-f]{32}", line, re.IGNORECASE)
+    data = (CONFIGS / "observability/postgres/init.sql").read_bytes()
+    _require(data.isascii(), "init.sql has a character that is not ASCII")
+    code = ""
+    for number, line in enumerate(data.decode("ascii").splitlines(), 1):
+        if not line.lstrip().startswith("--"):
+            code += line + "\n"
+            continue
+        # A password can stay behind in a comment. This finds one that is called a password, or
+        # that has the format of the generator.
         _require(
-            not (comment_line.fullmatch(line) and suspect),
+            re.search(r"password|[0-9a-f]{32}", line, re.IGNORECASE) is None,
             f"The comment in init.sql:{number} could contain a password",
         )
-    code = "".join(line for line in lines if not comment_line.fullmatch(line))
-    _require("/*" not in code, "A block comment in init.sql could switch off statements")
-    statements = [" ".join(statement.split()) for statement in code.split(";")]
-    words = r"grafana_ro|\b(grant|password|revoke|role|user)\b"
+    # Every statement, because many others could give the reader more rights. A comment that does
+    # not have its own line changes a statement.
     reviewed = [
+        r"\set ON_ERROR_STOP on \set reader_password `cat /run/secrets/l10_reader_password` BEGIN",
+        "SET LOCAL l10.reader_password = :'reader_password'",
+        "DO $$ BEGIN IF current_setting('l10.reader_password') !~ '^[0-9a-f]{64}$' THEN "
+        "RAISE EXCEPTION 'l10_reader_password must be the output of: openssl rand -hex 32'",
+        "END IF",
+        "END $$",
         "REVOKE ALL ON DATABASE l10 FROM PUBLIC",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         "REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), "
@@ -562,6 +607,7 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "lo_truncate(integer, integer), lo_truncate64(integer, bigint), lo_unlink(oid) FROM PUBLIC",
         "REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC",
         "CREATE ROLE l10_owner NOLOGIN",
+        "CREATE SCHEMA l10 AUTHORIZATION l10_owner",
         "CREATE ROLE grafana_ro LOGIN NOINHERIT CONNECTION LIMIT 10 PASSWORD :'reader_password'",
         "GRANT CONNECT ON DATABASE l10 TO grafana_ro",
         "GRANT USAGE ON SCHEMA l10 TO grafana_ro",
@@ -571,29 +617,26 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "ALTER ROLE grafana_ro SET temp_file_limit = '1GB'",
         "ALTER ROLE grafana_ro SET default_transaction_read_only = on",
         "ALTER ROLE grafana_ro SET statement_timeout = '30s'",
+        "COMMIT",
+        "",
     ]
+    statements = [" ".join(statement.split()) for statement in code.split(";")]
+    _require(statements == reviewed, "The statements in init.sql are not the reviewed ones")
+    compose = _load("observability/compose.yaml")
+    postgres = compose["services"]["postgres"]
     _require(
-        [s for s in statements if re.search(words, s, re.IGNORECASE)] == reviewed,
-        "The statements in init.sql about roles, passwords or privileges are not the reviewed ones",
-    )
-    quoted = [
-        "reader_password",
-        "l10.reader_password",
-        "^[0-9a-f]{64}$",
-        "l10_reader_password must be the output of: openssl rand -hex 32",
-        "reader_password",
-        "1GB",
-        "30s",
-    ]
-    _require(
-        re.findall(r"'([^']*)'", code) == quoted,
-        "init.sql has a new text in single quotes, which could be a password",
-    )
-    compose = _load_yaml("observability/compose.yaml")
-    _require(
-        re.findall(r"^\\set reader_password (.+)$", code, re.MULTILINE)
-        == ["`cat /run/secrets/l10_reader_password`"]
-        and "l10_reader_password" in compose["services"]["postgres"]["secrets"]
+        "l10_reader_password" in postgres["secrets"]
         and compose["secrets"]["l10_reader_password"] == {"environment": "L10_READER_PASSWORD"},
-        "The password must come from the Compose secret, and that one from the environment",
+        "The password file must be a Compose secret from the environment",
+    )
+    # With POSTGRES_HOST_AUTH_METHOD, the server could accept a login without a password.
+    environment = {
+        "POSTGRES_DB": "l10",
+        "POSTGRES_PASSWORD_FILE": "/run/secrets/l10_admin_password",
+    }
+    _require(postgres["environment"] == environment, "PostgreSQL has another environment")
+    [source] = _load("observability/grafana/datasource.yaml")["datasources"]
+    _require(
+        source["secureJsonData"] == {"password": "$__file{/run/secrets/l10_reader_password}"},
+        "Grafana must read the password from the Compose secret",
     )
