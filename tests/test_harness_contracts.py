@@ -3528,9 +3528,39 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     samples = list(banked_gateway_hydrogen_smoke().dataset)
     assert {sample.id: sample.target for sample in samples} == targets
     answers = {str(sample.input): str(sample.target) for sample in samples}
-    for prompt, target in answers.items():
-        assert target in prompt
-        assert target == triad or rejected[target] in prompt, "The prompt must offer both choices"
+    # The rule, the question, and the form of the answer, without the two choices.
+    wording = {
+        "banned-proxy-refusal": (
+            "litellm is banned, and all model calls go through agentgateway",
+            "Which LLM gateway is allowed",
+            "name",
+        ),
+        "loopback-bind-rule": (
+            "every local service accepts connections only from its own host",
+            "Which IPv4 address must it bind",
+            "address",
+        ),
+        "embedding-model-pin": (
+            f"{embedding} is the only local Ollama model",
+            "Which local embedding model is permitted",
+            "full name",
+        ),
+    }
+    # A rule can name the choices too, so the offered ones are read only from the question.
+    clauses = re.compile(
+        r"Rule: (.+)\. (Which .+), (\S+) or (\S+)\? Answer with the (.+) only and add nothing\."
+    )
+    for sample in samples:
+        name, prompt = str(sample.id), str(sample.input)
+        if name == "frontier-triad-line":
+            assert prompt == f"Repeat this line exactly and add nothing: {triad}"
+            continue
+        match = clauses.fullmatch(prompt)
+        assert match is not None, f"{name} has an unexpected structure: {prompt!r}"
+        rule, question, first, second, form = match.groups()
+        choices = {targets[name], rejected[targets[name]]}
+        assert {first, second} == choices, f"The question of {name} offers the wrong choices"
+        assert (rule, question, form) == wording[name]
 
     def text(answer: str) -> ModelOutput:
         return ModelOutput.from_content("mockllm/model", answer)
@@ -3570,6 +3600,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         "answer to another sample": lambda target: text(another[target]),
         "suffix": lambda target: text(f"{target} done"),
         "prefix": lambda target: text(f"Sure: {target}"),
+        "line before": lambda target: text(f"Sure:\n{target}"),
         "newline": lambda target: text(f"{target}\n"),
         "no text": lambda _: text(""),
         "reasoning only": lambda target: ModelOutput.from_content(
@@ -3666,7 +3697,6 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
                 "TMPDIR": str(tmp),
                 "SHELLOPTS": "xtrace",
                 "BASHOPTS": "xtrace",
-                "PS4": "+ TRACE ",
                 "INSPECT_EVAL_MODEL_BASE_URL": "http://127.0.0.1:30001/v1",
                 "OPENAI_API_KEY": "hostile",
                 "ANTHROPIC_API_KEY": "hostile",
@@ -3682,8 +3712,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         )
     output = res.stdout + res.stderr
     assert res.returncode == 0, output.replace(marker, "<key>")
-    # `just` also prints the command itself, but without the PS4 prefix.
-    assert "+ TRACE env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
+    # `just` also prints the command itself, but without the `+ ` that Bash puts before a trace.
+    assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
     assert marker not in output, "The key was printed"
     assert "hostile" not in output, "An inherited key was printed"
 
