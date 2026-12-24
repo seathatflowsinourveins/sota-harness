@@ -3,8 +3,9 @@
 ///
 /// It checks that the written rules hold together. It does not read GitHub, a worktree, or a host,
 /// so it can't show that a real merge or cutover followed them. It models one pull request and one
-/// cutover. It leaves out replacement pull requests, the model slug of a reviewer, and an owner who
-/// withdraws the freeze-lift comment.
+/// cutover. It leaves out replacement pull requests, the model slug of a reviewer, commits that
+/// reach `main` after a review, and an owner who takes back the freeze-lift comment after the
+/// cutover has begun.
 module harness_invariants {
   // The actions use these two limits, and the contract tests compare them with
   // ORCA_FLEET_MANIFEST.toml. The invariants and the tests below don't use them, so a changed limit
@@ -24,7 +25,17 @@ module harness_invariants {
   /// Tripped keeps the head on which the breaker triggered.
   type Breaker = Armed | Tripped(int)
   /// A number stands for a commit SHA. `head` is the commit that the reviewer read.
-  type Review = { reviewer: Family, coldStart: bool, head: int, p0: int, p1: int }
+  /// `freshBase`: the base was a freshly fetched `refs/remotes/origin/main`, not a local `main`,
+  /// which can be behind. `verdictLine`: the posted verdict starts with the line of REVIEW.md.
+  type Review = {
+    reviewer: Family,
+    coldStart: bool,
+    freshBase: bool,
+    verdictLine: bool,
+    head: int,
+    p0: int,
+    p1: int,
+  }
   type PullRequest = {
     status: PrStatus,
     authors: Set[Family],
@@ -40,12 +51,30 @@ module harness_invariants {
 
   /// A Stopped bot can still restart by itself. A Disabled one can't.
   type Bot = Running | Stopped | Disabled
-  type Cutover = { freezeLifted: bool, oldMaster: Bot, newMaster: Bot, l11CutOver: bool }
 
-  /// What ADR-0010 asks of a comment on noesis#622 before it counts as the freeze-lift comment.
-  type CommentCondition = ExactFirstLine | DateCounts | OwnerWroteUnedited | AgentAccountInUse
-  pure val FREEZE_LIFT_CONDITIONS =
-    Set(ExactFirstLine, DateCounts, OwnerWroteUnedited, AgentAccountInUse)
+  /// A comment on noesis#622, with everything that ADR-0010 asks about it. Any GitHub user can post
+  /// one. `isMinimized` is GitHub's name for a hidden comment.
+  type Comment = {
+    exactFirstLine: bool,
+    dateCounts: bool,
+    ownerWroteIt: bool,
+    edited: bool,
+    isMinimized: bool,
+    withdrawn: bool,
+    agentAccountInUse: bool,
+  }
+  type Cutover = { comments: Set[Comment], oldMaster: Bot, newMaster: Bot, l11CutOver: bool }
+
+  /// The only comment that lifts the freeze.
+  pure val FREEZE_LIFT_COMMENT: Comment = {
+    exactFirstLine: true,
+    dateCounts: true,
+    ownerWroteIt: true,
+    edited: false,
+    isMinimized: false,
+    withdrawn: false,
+    agentAccountInUse: true,
+  }
 
   var pr: PullRequest
   var worktree: Worktree
@@ -62,18 +91,20 @@ module harness_invariants {
       breaker: Armed,
     },
     worktree' = { exists: true, clean: true, allCommitsSaved: true },
-    cutover' = { freezeLifted: false, oldMaster: Running, newMaster: Disabled, l11CutOver: false },
+    cutover' = { comments: Set(), oldMaster: Running, newMaster: Disabled, l11CutOver: false },
   }
 
   // ---------------------------------------------------------------------------------------------
   // Pull request: opposite-family review and fix circuit breaker (REVIEW.md)
   // ---------------------------------------------------------------------------------------------
 
-  /// A review counts only for the exact head, from a cold start, and from a family that wrote
-  /// nothing in the pull request.
+  /// A review counts only for the exact head, against a fresh base, from a cold start, with its
+  /// verdict line, and from a family that wrote nothing in the pull request.
   pure def counts(p: PullRequest, r: Review): bool = and {
     r.head == p.head,
+    r.freshBase,
     r.coldStart,
+    r.verdictLine,
     SAME_FAMILY_WAIVER_PERMITTED or not(p.authors.contains(r.reviewer)),
   }
 
@@ -112,9 +143,19 @@ module harness_invariants {
     cutover' = cutover,
   }
 
-  /// A review of the current head from a cold start.
+  /// A review that follows REVIEW.md, except that its reviewer may be of an author's family.
+  def properReview(reviewer: Family, p0: int, p1: int): Review = {
+    reviewer: reviewer,
+    coldStart: true,
+    freshBase: true,
+    verdictLine: true,
+    head: pr.head,
+    p0: p0,
+    p1: p1,
+  }
+
   action review(reviewer: Family, p0: int, p1: int): bool =
-    postReview({ reviewer: reviewer, coldStart: true, head: pr.head, p0: p0, p1: p1 })
+    postReview(properReview(reviewer, p0, p1))
 
   /// Commits everything in the worktree and pushes it. The push is a fix round if the head failed.
   action push(author: Family): bool = all {
@@ -195,15 +236,36 @@ module harness_invariants {
     cutover' = changed,
   }
 
-  /// Any GitHub user can comment on noesis#622, so a comment may meet only some of the conditions.
-  action commentOnFreeze(met: Set[CommentCondition]): bool =
+  /// One comment has to meet every condition. Several that each meet some of them lift nothing.
+  pure def freezeLifted(c: Cutover): bool = c.comments.exists(comment => and {
+    comment.exactFirstLine,
+    comment.dateCounts,
+    comment.ownerWroteIt,
+    not(comment.edited),
+    not(comment.isMinimized),
+    not(comment.withdrawn),
+    comment.agentAccountInUse,
+  })
+
+  action commentOnFreeze(comment: Comment): bool =
+    setCutover({ ...cutover, comments: cutover.comments.union(Set(comment)) })
+
+  /// The owner hides every comment, or withdraws it in a later one. ADR-0010 doesn't say what
+  /// follows once the cutover has begun, so the model allows this only before.
+  action takeBackComments(hide: bool): bool = all {
+    cutover.oldMaster == Running,
+    cutover.newMaster == Disabled,
+    not(cutover.l11CutOver),
     setCutover({
       ...cutover,
-      freezeLifted: cutover.freezeLifted or met == FREEZE_LIFT_CONDITIONS,
-    })
+      comments: cutover.comments.map(comment =>
+        if (hide) { ...comment, isMinimized: true } else { ...comment, withdrawn: true }
+      ),
+    }),
+  }
 
   action stopOldMaster = all {
-    cutover.freezeLifted,
+    freezeLifted(cutover),
     cutover.oldMaster == Running,
     setCutover({ ...cutover, oldMaster: Stopped }),
   }
@@ -219,7 +281,7 @@ module harness_invariants {
   }
 
   action startNewMaster = all {
-    cutover.freezeLifted, // Follows from the next line, but the rule names it.
+    freezeLifted(cutover), // Follows from the next line, but the rule names it.
     cutover.oldMaster == Disabled,
     cutover.newMaster == Disabled,
     setCutover({ ...cutover, newMaster: Running }),
@@ -241,7 +303,7 @@ module harness_invariants {
   }
 
   action cutOverL11 = all {
-    cutover.freezeLifted, // As in startNewMaster.
+    freezeLifted(cutover), // As in startNewMaster.
     cutover.oldMaster == Disabled,
     setCutover({ ...cutover, l11CutOver: true }),
   }
@@ -257,33 +319,61 @@ module harness_invariants {
   // Every step that can happen
   // ---------------------------------------------------------------------------------------------
 
+  /// Any review of any head so far. Quint tries every combination of these choices when the review
+  /// can't be posted. That is slow, so the status comes first.
+  action anyReview = all {
+    pr.status == Open,
+    {
+      nondet reviewer = FAMILIES.oneOf()
+      nondet coldStart = Set(true, false).oneOf()
+      nondet freshBase = Set(true, false).oneOf()
+      nondet verdictLine = Set(true, false).oneOf()
+      nondet reviewedHead = 1.to(pr.head).oneOf()
+      nondet p0 = 0.to(1).oneOf()
+      nondet p1 = 0.to(1).oneOf()
+      postReview({
+        reviewer: reviewer,
+        coldStart: coldStart,
+        freshBase: freshBase,
+        verdictLine: verdictLine,
+        head: reviewedHead,
+        p0: p0,
+        p1: p1,
+      })
+    },
+  }
+
   action pullRequestStep = {
     nondet result = Set(Green, Red).oneOf()
     nondet author = FAMILIES.oneOf()
-    nondet reviewer = FAMILIES.oneOf()
-    nondet coldStart = Set(true, false).oneOf()
-    nondet reviewedHead = 1.to(pr.head).oneOf()
-    nondet p0 = 0.to(1).oneOf()
-    nondet p1 = 0.to(1).oneOf()
     any {
       finishCi(result),
-      postReview({ reviewer: reviewer, coldStart: coldStart, head: reviewedHead, p0: p0, p1: p1 }),
+      anyReview,
       push(author),
       merge,
       close,
     }
   }
 
-  /// The usual course of a pull request. The step above already allows all of it, but random runs
-  /// would then rarely reach a merge or the breaker.
+  /// The usual course of a pull request, and reviews of the current head that miss one condition.
+  /// The step above already allows all of it, but random runs would then rarely reach a merge or
+  /// the breaker, or try to merge with only such a review.
   action usualPullRequestStep = {
     nondet result = Set(Green, Red).oneOf()
     nondet author = pr.authors.oneOf()
     nondet reviewer = FAMILIES.exclude(pr.authors).oneOf()
     nondet p1 = 0.to(1).oneOf()
+    val proper = properReview(reviewer, 0, p1)
+    nondet nearMiss = Set(
+      { ...proper, reviewer: author },
+      { ...proper, coldStart: false },
+      { ...proper, freshBase: false },
+      { ...proper, verdictLine: false },
+    ).oneOf()
     any {
       finishCi(result),
-      review(reviewer, 0, p1),
+      postReview(proper),
+      postReview(nearMiss),
       all { headFailed(pr), push(author) },
       merge,
     }
@@ -296,11 +386,24 @@ module harness_invariants {
     destroyWorktree,
   }
 
+  /// Comments that miss exactly one condition.
+  pure val NEAR_MISS_COMMENTS = Set(
+    { ...FREEZE_LIFT_COMMENT, exactFirstLine: false },
+    { ...FREEZE_LIFT_COMMENT, dateCounts: false },
+    { ...FREEZE_LIFT_COMMENT, ownerWroteIt: false },
+    { ...FREEZE_LIFT_COMMENT, edited: true },
+    { ...FREEZE_LIFT_COMMENT, isMinimized: true },
+    { ...FREEZE_LIFT_COMMENT, withdrawn: true },
+    { ...FREEZE_LIFT_COMMENT, agentAccountInUse: false },
+  )
+
   action cutoverStep = {
-    nondet met = FREEZE_LIFT_CONDITIONS.powerset().oneOf()
+    nondet nearMiss = NEAR_MISS_COMMENTS.oneOf()
+    nondet hide = Set(true, false).oneOf()
     any {
-      commentOnFreeze(met),
-      commentOnFreeze(FREEZE_LIFT_CONDITIONS),
+      commentOnFreeze(nearMiss),
+      commentOnFreeze(FREEZE_LIFT_COMMENT),
+      takeBackComments(hide),
       stopOldMaster,
       disableOldMaster,
       oldMasterRestartsByItself,
@@ -321,13 +424,16 @@ module harness_invariants {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Invariants. They restate the rules without the limits and helpers that the actions use.
+  // Invariants. They restate the rules without the limits and conditions that the actions use.
   // ---------------------------------------------------------------------------------------------
 
-  /// Cold-start reviews of exactly the current head by a family that wrote nothing in the PR.
+  /// Cold-start reviews of exactly the current head against a fresh base, with a verdict line, by a
+  /// family that wrote nothing in the PR.
   val validReviews = pr.reviews.filter(r => and {
     r.head == pr.head,
+    r.freshBase,
     r.coldStart,
+    r.verdictLine,
     not(pr.authors.contains(r.reviewer)),
   })
 
@@ -362,7 +468,7 @@ module harness_invariants {
 
   val atMostOneMaster = activeMasters <= 1
 
-  val nothingChangesDuringFreeze = not(cutover.freezeLifted) implies and {
+  val nothingChangesDuringFreeze = not(cutover.comments.contains(FREEZE_LIFT_COMMENT)) implies and {
     cutover.oldMaster == Running,
     cutover.newMaster == Disabled,
     not(cutover.l11CutOver),
@@ -385,15 +491,19 @@ module harness_invariants {
 
   // ---------------------------------------------------------------------------------------------
   // States that random runs must reach, because an invariant proves nothing about a state that no
-  // run reaches. `quint run` prints how many runs reached each one. It only warns about a missed
-  // one, so the tests below reach all of them too.
+  // run reaches. `quint run` only warns about a missed one, so the gate also looks for each of them
+  // with `quint run --observation`, which fails if no run reaches it. Several `--observation` flags
+  // in one command need only one of them reached, so each one has its own command.
   // ---------------------------------------------------------------------------------------------
 
   observation pullRequestMerged = pr.status == Merged
   observation secondFixRound = pr.fixRounds == 2
   observation breakerTripped = pr.breaker != Armed
+  observation unsavedWorkLeft =
+    pr.status != Open and not(worktree.clean) and not(worktree.allCommitsSaved)
   observation worktreeDestroyed = not(worktree.exists)
   observation newMasterRuns = cutover.newMaster == Running
+  observation newMasterCanRestart = cutover.newMaster == Stopped
   observation cutoverDone = cutover.l11CutOver
 
   // ---------------------------------------------------------------------------------------------
@@ -419,8 +529,28 @@ module harness_invariants {
 
   run warmStartReviewIsRejectedTest =
     init.then(finishCi(Green))
-      .then(postReview({ reviewer: OpenAI, coldStart: false, head: pr.head, p0: 0, p1: 0 }))
-      .then(merge.fail())
+      .then(postReview({ ...properReview(OpenAI, 0, 0), coldStart: false })).then(merge.fail())
+
+  run staleBaseReviewIsRejectedTest =
+    init.then(finishCi(Green))
+      .then(postReview({ ...properReview(OpenAI, 0, 0), freshBase: false })).then(merge.fail())
+
+  /// No action merges like this. It shows that the invariant would notice.
+  run invariantRefusesStaleBaseMergeTest =
+    init.then(all {
+      pr' = {
+        ...pr,
+        status: Merged,
+        ci: Green,
+        reviews: Set({ ...properReview(OpenAI, 0, 0), freshBase: false }),
+      },
+      worktree' = worktree,
+      cutover' = cutover,
+    }).expect(not(mergeNeedsOppositeFamilyReview))
+
+  run reviewWithoutVerdictLineIsRejectedTest =
+    init.then(finishCi(Green))
+      .then(postReview({ ...properReview(OpenAI, 0, 0), verdictLine: false })).then(merge.fail())
 
   run p0BlocksMergeTest =
     init.then(finishCi(Green)).then(review(OpenAI, 1, 0)).then(merge.fail())
@@ -484,7 +614,7 @@ module harness_invariants {
     init.then(close).then(editFiles).then(commitWithoutPush).then(saveToOtherBranch)
       .then(destroyWorktree).expect(not(worktree.exists) and allInvariants)
 
-  run liftFreeze = init.then(commentOnFreeze(FREEZE_LIFT_CONDITIONS))
+  run liftFreeze = init.then(commentOnFreeze(FREEZE_LIFT_COMMENT))
 
   run cutoverTest =
     liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster).then(cutOverL11)
@@ -495,19 +625,47 @@ module harness_invariants {
 
   // One test for each condition that a comment can miss.
   run commentWithOtherWordingLiftsNothingTest =
-    init.then(commentOnFreeze(FREEZE_LIFT_CONDITIONS.exclude(Set(ExactFirstLine))))
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, exactFirstLine: false }))
       .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
 
   run commentBeforeTheDateLiftsNothingTest =
-    init.then(commentOnFreeze(FREEZE_LIFT_CONDITIONS.exclude(Set(DateCounts))))
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, dateCounts: false }))
       .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
 
   run commentByAnotherAuthorLiftsNothingTest =
-    init.then(commentOnFreeze(FREEZE_LIFT_CONDITIONS.exclude(Set(OwnerWroteUnedited))))
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, ownerWroteIt: false }))
+      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+
+  run editedCommentLiftsNothingTest =
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, edited: true }))
+      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+
+  run hiddenCommentLiftsNothingTest =
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, isMinimized: true }))
+      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+
+  /// No action stops the old MASTER like this. It shows that the invariant would notice.
+  run invariantRefusesHiddenCommentTest =
+    init.then(setCutover({
+      ...cutover,
+      comments: Set({ ...FREEZE_LIFT_COMMENT, isMinimized: true }),
+      oldMaster: Stopped,
+    })).expect(not(nothingChangesDuringFreeze))
+
+  run withdrawnCommentLiftsNothingTest =
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, withdrawn: true }))
       .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
 
   run commentBeforeTheAgentAccountLiftsNothingTest =
-    init.then(commentOnFreeze(FREEZE_LIFT_CONDITIONS.exclude(Set(AgentAccountInUse))))
+    init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, agentAccountInUse: false }))
+      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+
+  run hidingTheCommentLaterRestoresTheFreezeTest =
+    liftFreeze.then(takeBackComments(true))
+      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+
+  run withdrawingTheCommentLaterRestoresTheFreezeTest =
+    liftFreeze.then(takeBackComments(false))
       .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
 
   run cutoverWhileOldMasterRunsIsRejectedTest =

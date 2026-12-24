@@ -779,11 +779,25 @@ EXPECTED_BANKED_LLM = {
     ],
 }
 QUINT_SPEC = "specs/harness_invariants.qnt"
+QUINT_RUN = "quint run --backend=typescript --seed=1 --max-samples=1000"
+QUINT_OBSERVATIONS = (
+    "pullRequestMerged",
+    "secondFixRound",
+    "breakerTripped",
+    "unsavedWorkLeft",
+    "worktreeDestroyed",
+    "newMasterRuns",
+    "newMasterCanRestart",
+    "cutoverDone",
+)
 QUINT_COMMANDS = [
     f"quint typecheck {QUINT_SPEC}",
     f"quint test --backend=typescript --seed=1 {QUINT_SPEC}",
-    "quint run --backend=typescript --seed=1 --max-samples=200 --invariant=allInvariants "
-    f"{QUINT_SPEC}",
+    f"{QUINT_RUN} --invariant=allInvariants {QUINT_SPEC}",
+    *(
+        f"{QUINT_RUN} --verbosity=1 --observation={name} {QUINT_SPEC}"
+        for name in QUINT_OBSERVATIONS
+    ),
 ]
 EVAL_BANKED_COMMAND = (
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
@@ -4027,12 +4041,18 @@ def test_quint_spec_is_checked_by_just_and_in_both_ci_jobs() -> None:
         assert steps[0]["run"].splitlines() == QUINT_COMMANDS, f"quint command drift in {name}"
 
 
-def test_quint_spec_has_the_limits_of_the_fleet_manifest(tmp_path: Path) -> None:
+def test_quint_spec_has_the_checked_limits_and_observations(tmp_path: Path) -> None:
     quint = shutil.which("quint")
     assert quint is not None, "quint CLI must be installed"
     out = tmp_path / "typechecked.json"
     subprocess.run([quint, "typecheck", f"--out={out}", QUINT_SPEC], cwd=REPO_ROOT, check=True)
     [module] = json.loads(out.read_text(encoding="utf-8"))["modules"]
+    # `quint run` only warns about an observation that no command names.
+    assert sorted(QUINT_OBSERVATIONS) == sorted(
+        definition["name"]
+        for definition in module["declarations"]
+        if definition.get("qualifier") == "observation"
+    )
     limits = {
         definition["name"]: definition["expr"].get("value")
         for definition in module["declarations"]
@@ -4044,6 +4064,59 @@ def test_quint_spec_has_the_limits_of_the_fleet_manifest(tmp_path: Path) -> None
     review = fleet["review_plane"]
     assert limits["MAX_FIX_ROUNDS"] == review["max_fix_rounds"]
     assert limits["SAME_FAMILY_WAIVER_PERMITTED"] is review["same_family_waiver_permitted"]
+
+
+@pytest.mark.parametrize(
+    ("definition", "line", "option"),
+    [
+        *(
+            ("pure def counts(", line, "--invariant=allInvariants")
+            for line in (
+                "r.head == p.head,",
+                "r.freshBase,",
+                "r.coldStart,",
+                "r.verdictLine,",
+                "SAME_FAMILY_WAIVER_PERMITTED or not(p.authors.contains(r.reviewer)),",
+            )
+        ),
+        *(
+            ("pure def freezeLifted(", line, "--invariant=allInvariants")
+            for line in (
+                "comment.exactFirstLine,",
+                "comment.dateCounts,",
+                "comment.ownerWroteIt,",
+                "not(comment.edited),",
+                "not(comment.isMinimized),",
+                "not(comment.withdrawn),",
+                "comment.agentAccountInUse,",
+            )
+        ),
+        ("action cutoverStep = {", "startNewMaster,", "--observation=newMasterRuns"),
+    ],
+)
+def test_quint_gate_fails_without_a_condition_or_a_step(
+    tmp_path: Path, definition: str, line: str, option: str
+) -> None:
+    text = (REPO_ROOT / QUINT_SPEC).read_text(encoding="utf-8")
+    before, start, rest = text.partition(f"  {definition}")
+    body, end, after = rest.partition("\n  }")
+    assert start and end, f"{definition!r} not found"
+    lines = body.splitlines()
+    assert [text.strip() for text in lines].count(line) == 1, f"{line!r} not found once"
+    body = "\n".join(text for text in lines if text.strip() != line)
+    # The main module has the name of the file.
+    spec = tmp_path / Path(QUINT_SPEC).name
+    spec.write_text(before + start + body + end + after, encoding="utf-8")
+    [command] = [command for command in QUINT_COMMANDS if option in command.split()]
+    quint, *args = command.split()
+    path = shutil.which(quint)
+    assert path is not None, "quint CLI must be installed"
+    res = subprocess.run(
+        [path, *args[:-1], str(spec)], cwd=REPO_ROOT, text=True, capture_output=True, check=False
+    )
+    # A broken copy or a bad argument also exits with 1, but with another error.
+    error = "Invariant violated" if "invariant" in option else "Observation not reached"
+    assert (res.returncode, res.stderr.splitlines()[-1:]) == (1, [f"error: {error}"]), res.stdout
 
 
 def test_manifest_policy_fields_have_the_reviewed_values() -> None:
@@ -4064,7 +4137,9 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
     assert layers["L7"]["quint_ci_scope"] == (
         "harness_invariants_typecheck_tests_and_random_simulation_in_L0_L10_ci"
     )
-    assert f"--backend={layers['L7']['quint_backend']}" in QUINT_COMMANDS[-1].split()
+    # Every command but the type check simulates.
+    for command in QUINT_COMMANDS[1:]:
+        assert f"--backend={layers['L7']['quint_backend']}" in command.split()
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
         "personal_interactive_inspection_only_no_automated_trading_or_feeds"
     )

@@ -14,12 +14,21 @@ lint:
     actionlint
 
 # `--backend=typescript` keeps the simulator inside the pinned quint binary. The default backend, rust, downloads
-# another program on first use and does not check its digest (ADR-0007).
+# another program on first use and does not check its digest (ADR-0007). A run with `--observation` fails if no random
+# run reaches that state. Given several, it needs only one of them, so each state has its own command.
 policy:
     opa test --fail-on-empty policy -v
     quint typecheck specs/harness_invariants.qnt
     quint test --backend=typescript --seed=1 specs/harness_invariants.qnt
-    quint run --backend=typescript --seed=1 --max-samples=200 --invariant=allInvariants specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --invariant=allInvariants specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=pullRequestMerged specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=secondFixRound specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=breakerTripped specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=unsavedWorkLeft specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=worktreeDestroyed specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=newMasterRuns specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=newMasterCanRestart specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=1000 --verbosity=1 --observation=cutoverDone specs/harness_invariants.qnt
 
 security:
     uv lock --check
