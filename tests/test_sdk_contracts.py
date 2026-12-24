@@ -65,23 +65,24 @@ JSON_TYPES: dict[type, str] = {
 }
 # All that an SQL comment may contain if it says "password": words and names without a digit,
 # numbers of up to three digits, and the references below. Everything else is refused, such as a
-# quote, an assigned value, a colon after "password", and most words with a digit.
+# quote, an assigned value, a colon, and a word with a digit.
 PASSWORD_PROSE = re.compile(
     r"""
-    (?: \s | \(? (?:
-        [a-z]+ (?:[-_./'][a-z]+)* (?: (?<!password) : (?=.*password | \ commit\  | \ openssl\  ) )?
-        | [0-9]{1,3} (?:\.[0-9]{1,3})? (?:-[a-z]+)?
-        | commits? (?:\ sha)? \ [0-9a-f]{7,40}
-        | l10 (?:[_.][a-z]+)* | /run/secrets/l10_(?:admin|reader)_password
+    (?: \(? (?:
+        [a-z]+ (?:[-_./'][a-z]+)*
+        | [0-9]{1,3} (?:-(?:bit|byte|character|digit))?
+        | (?: check: \ )? commits? \ [0-9a-f]{7,40} | sha256:[0-9a-f]{64}
+        | l10 (?: [_.] (?: owner | (?:admin|reader)_password ) )?
+        | /run/secrets/l10_(?:admin|reader)_password
         | (?:[a-z]*password)? (?:=\ ?)?
           (?: :'reader_password' | (?P<quote>"?) \$L10_(?:ADMIN|READER)_PASSWORD (?P=quote) )
-        | openssl\ rand\ -hex\ 32 | \^\[0-9a-f\]\{64\}\$ | \$\$
+        | (?: of: \ )? openssl\ rand\ -hex\ 32 | \^\[0-9a-f\]\{64\}\$ | \$\$
         | adr-[0-9]{4} | [0-9]{4}-[0-9]{2}-[0-9]{2} | https://www\.postgresql\.org/[-a-z0-9/.]+
-        | (?:127\.0\.0\.1 | localhost) (?::[0-9]+)?
+        | (?:127\.0\.0\.1 | localhost) (?::[0-9]{1,5})?
         | base64 | md5 | utf-8 | (?:scram-)?sha-?256
-    ) [.,;!?)]* (?=\s|$) )*
+    ) [.,;!?)]* (?:\ |$) )*
     """,
-    re.IGNORECASE | re.VERBOSE | re.DOTALL,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -136,19 +137,21 @@ def _answer_validator(name: str) -> Validator:
 def _gives_a_password_away(comment: str) -> bool:
     """Refuse 64 hexadecimal digits, the format of the generator, and all but prose on a password.
 
-    An image digest with `sha256:` is fine. A password without a digit in a normal sentence, such as
-    "the password is changeme", is not found.
+    A digest after `sha256:` is fine. Two kinds of passwords are not found: one that looks like a
+    word or a short number in a normal sentence, such as "the password is changeme", and one in a
+    sentence of its own that does not say "password".
     """
     if re.search(r"(?<!sha256:)(?<![0-9a-f])[0-9a-f]{64}", comment, re.IGNORECASE):
         return True
-    text = re.sub(r"^[ \t]*--", " ", comment, flags=re.MULTILINE)
+    text = " ".join(re.sub(r"^\s*--", " ", comment, flags=re.MULTILINE).split())
     return "password" in text.lower() and PASSWORD_PROSE.fullmatch(text) is None
 
 
 def _accepted_types(rule: dict[str, Any]) -> set[str]:
     """Return the JSON types that the rule of a field can accept.
 
-    Only `type`, `enum` and `anyOf` count as limits. Without one, a field can accept every type.
+    Only `type`, `enum` and `anyOf` count as limits. A field with none of them can accept every
+    type here, even if another keyword, such as `$ref`, limits it.
     """
     types = set(JSON_TYPES.values())
     if "type" in rule:
@@ -646,8 +649,9 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
 @_hide_values
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
     text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
-    # Comment lines belong together until one ends like a sentence.
-    for comment in re.findall(r"^[ \t]*--.*(?:(?<![.!?])\n[ \t]*--.*)*", text, re.MULTILINE):
+    # A sentence can go on in the next comment line. So lines are joined until one ends with a stop.
+    line = r"[^\S\n]*--.*"
+    for comment in re.findall(rf"^{line}(?:(?<![.!?])\n{line})*", text, re.MULTILINE):
         assert not _gives_a_password_away(comment)
     lines = text.split("\n")
     comments = [line for line in lines if line.lstrip().startswith("--")]
