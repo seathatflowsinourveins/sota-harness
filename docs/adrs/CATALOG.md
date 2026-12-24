@@ -10,7 +10,7 @@
 | [ADR-0004](ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md) | `L3-L4` | accepted | Agentic SDKs and Durable Workflows | `2026-12-23` |
 | [ADR-0005](ADR-0005-L5-protocols-mcp-and-loopback-gateways.md) | `L5` | accepted | Protocols, MCP, and Loopback API-Key Gateways | `2026-12-24` |
 | [ADR-0006](ADR-0006-L6-code-graph-memory-and-skills.md) | `L6` | accepted | Code Graph, Memory, and Declarative Skills | `2026-12-23` |
-| [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md) | `L7` | accepted | Policy, Formal Verification, and Supply Chain | `2026-12-23` |
+| [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md) | `L7` | accepted | Policy, Formal Verification, and Supply Chain | `2026-12-24` |
 | [ADR-0008](ADR-0008-L8-adversarial-review-and-eval-loops.md) | `L8` | accepted | Adversarial Review and Evaluation Loops | `2026-12-23` |
 | [ADR-0009](ADR-0009-L9-observability-and-strict-docs.md) | `L9` | accepted | Observability and Strict Documentation | `2026-12-24` |
 | [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) | `L10-L11` | accepted | Visualization, Live-Trading Boundary, and Clean Cutover | `2026-12-24` |

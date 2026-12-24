@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-23
+date: 2026-12-24
 layer: L7
 ---
 
@@ -20,7 +20,7 @@ Enforcing pure-upstream hygiene requires fast, deterministic enforcement, withou
 
 Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `justfile`:
 
-- **Lint & Types:** `ruff` (`0.17.7`), `ty` (`1.4.0`), `ast-grep` (`0.51.4`).
+- **Lint & Types:** `ruff` (`0.17.7`), `ty` (`1.5.0`), `ast-grep` (`0.51.4`).
 - **Policy & Formal:** `open-policy-agent/opa` (`1.23.3` security patch, Rego v1) runs live in CI via pure `yq`/`jq`/`opa eval` (zero inline Python). OPA `1.23.3` (published `2026-12-16T19:21:58Z`) closes `7` published GHSAs in `<=1.23.2` (listed under Primary-Source Evidence), so it was adopted early under a Lockfiles-7d security-patch exemption. It completed the 7d cooldown on `2026-12-23T19:22:00Z`, and the exemption is removed from `UPSTREAM_MANIFEST.toml`. `quint-co/quint` (`0.35.0`) is pinned in `mise.toml` for `L11` domain state-machine specs and is intentionally not executed in `L0`–`L10` CI.
 - **Supply Chain & Secrets:** `gitleaks` (`8.30.1`), `zizmor` (`1.33.1`, `--offline --strict-collection --persona=pedantic`), `actionlint` (`1.7.12`), `osv-scanner` (`2.7.1`), `trivy` (`0.77.0`), `syft` (`1.58.0` CycloneDX SBOM uploaded via `actions/upload-artifact` with `14`-day retention).
 - **Full dependency scan:** `trivy-action` runs with `TRIVY_INCLUDE_DEV_DEPS`, because every dependency is in a dependency group, which Trivy otherwise skips.
@@ -43,7 +43,7 @@ First checked 2026-12-22 UTC. A row that was added or checked again later gives 
 | [quint-co/quint](https://github.com/quint-co/quint/releases/tag/v0.35.0) | Apache-2.0 | `0.35.0` | Released 2026-11-27. `mise.lock` digests match GitHub's for both platforms. `informalsystems/quint` redirects here. |
 | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/releases/tag/0.51.4) | MIT | `0.51.4` | Released 2026-12-12. `mise.lock` digests match GitHub's for both platforms. |
 | [astral-sh/ruff](https://github.com/astral-sh/ruff/releases/tag/0.17.7) | MIT | `0.17.7` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |
-| [astral-sh/ty](https://github.com/astral-sh/ty/releases/tag/1.4.0) | MIT | `1.4.0` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |
+| [astral-sh/ty](https://github.com/astral-sh/ty/releases/tag/1.5.0) | MIT | `1.5.0` | Checked 2026-12-24. Released 2026-12-17. `mise.lock` digests match GitHub's for both platforms. |
 | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1) | MIT | `8.30.1` | Released 2026-03-21. Upstream is feature complete and will ship security patches only. `mise.lock` digests match GitHub's for both platforms. |
 | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1) | MIT | `1.33.1` | Released 2026-11-22. `mise.lock` digests match GitHub's for both platforms. |
 | [rhysd/actionlint](https://github.com/rhysd/actionlint/releases/tag/v1.7.12) | MIT | `1.7.12` | Released 2026-03-30. `mise.lock` digests match GitHub's for both platforms. |
