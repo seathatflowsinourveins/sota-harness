@@ -2344,8 +2344,8 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     # Commands that start a node. One that starts with flags ends before a search command, because
     # `search`, `def` and `code` have their own, harmless `-k`.
     start_re = re.compile(
-        r"\bxerj[ \t]+(?:service[ \t]+install\b[^`\n]*"
-        r"|[\"']?-(?:(?![ \t](?:search|def|code)[ \t])[^`\n])*)"
+        r"\bxerj[ \t]+(?:service[ \t]+install\b[^`\n;&|]*"
+        r"|[\"']?-(?:(?![ \t](?:search|def|code)[ \t])[^`\n;&|])*)"
     )
     # rc.107 logs its backend only once a `semantic_text` index is created or opened, so only the
     # identity endpoint can confirm the backend before the indexes are rebuilt.
