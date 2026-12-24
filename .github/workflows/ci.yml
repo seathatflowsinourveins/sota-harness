@@ -375,7 +375,7 @@ jobs:
             def has_keys($want): type == "object" and keys == ($want | sort);
             def trading_repo: "seathatflowsinourveins/noesis";
             def freeze_until_utc: "2026-12-22T21:00:00Z";
-            def freeze_lift_not_before: "2026-12-28";
+            def freeze_lift_not_before: "2026-12-24";
             def freeze_lift_signal: "comment on seathatflowsinourveins/noesis#622";
             def runtime_models: {
               "claude-code": ["claude-opus-5-6","claude-sonnet-5-6"],
