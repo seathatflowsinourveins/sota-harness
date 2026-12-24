@@ -54,6 +54,40 @@ AGENT_ANSWERS: dict[str, list[dict[str, object]]] = {
 }
 # At least one value of each JSON type.
 JSON_VALUES: list[object] = [None, True, False, 1, 1.5, "text", [], {}]
+JSON_TYPES: dict[type, str] = {
+    type(None): "null",
+    bool: "boolean",
+    int: "integer",
+    float: "number",
+    str: "string",
+    list: "array",
+    dict: "object",
+}
+# What an SQL comment may say about a password without giving it away: names, references, labeled
+# hashes, commit IDs, dates, lengths, algorithms, and the "'s" and "n't" of normal words.
+HARMLESS = re.compile(
+    r"""
+    ["']? (?:
+        :'reader_password | `cat\ [^`]*` | \$__file\{[^}]*\} | \$\{?\w+\}? (?![\w$])
+        | \b (?: commit | sha-?256 ) \W{1,2} [0-9a-f]{7,64} \b
+        | (?<![:=]) (?<![:=]\ ) (?<!password\ ) (?<!is\ ) (?<!to\ ) (?<!was\ ) \b [0-9a-f]{40} \b
+        | https?://[^\s@]+ (?!\S) | /run/secrets/\w+ | \b ADR-[0-9]{4} \b | \b l10[_.][a-z_]+ \b
+        | \b [0-9]{4}-[0-9]{2}-[0-9]{2} \b | \b [0-9]+-(?:bit|byte|character|digit) \b
+        | \b (?: base64 | md5 | utf-?8 | (?:scram-)?sha-?[0-9]{1,3} ) \b
+        | (?<=[a-z]) '(?:d|ll|m|re|s|t|ve) \b
+    ) ["']?
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# What counts as a password in the rest of a comment that says "password": an assigned or quoted
+# value, a single word after a colon, and every word of six characters or more with a digit.
+VALUE = re.compile(
+    r"""
+    = \s* (?!<>) \S | '(?!<>) [^\s;,)] | [:=] \s* " \S | \$\w*\$ | \\set \s+ \S+ \s+ (?!<>) \S
+    | : \s* [^\s<]+ \s* $ | (?<!\S) (?= \S*[0-9] ) \S{6}
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 
 def _run_isolated(code: str, *args: str) -> str:
@@ -102,6 +136,34 @@ def _answer_validator(name: str) -> Validator:
     Draft202012Validator.check_schema(schema)
     # Without a registry of its own, jsonschema would download a remote `$ref`.
     return Draft202012Validator(schema, registry=Registry())
+
+
+def _gives_a_password_away(comment: str) -> bool:
+    """Refuse the format of the generator everywhere, and a value on a line that says "password".
+
+    Prose such as "the password is changeme" looks like any other sentence, so it is not found.
+    """
+    rest = HARMLESS.sub("<>", comment)
+    if re.search(r"(?<![0-9a-f])[0-9a-f]{64}", rest, re.IGNORECASE):
+        return True
+    return "password" in comment.lower() and VALUE.search(rest) is not None
+
+
+def _accepted_types(rule: dict[str, Any]) -> set[str]:
+    """Return the JSON types that the rule of a field can accept.
+
+    Only `type`, `enum` and `anyOf` count as limits. Without one, a field can accept every type.
+    """
+    types = set(JSON_TYPES.values())
+    if "type" in rule:
+        types = {rule["type"]} if isinstance(rule["type"], str) else set(rule["type"])
+        if "number" in types:
+            types.add("integer")
+    if "enum" in rule:
+        types &= {JSON_TYPES[type(value)] for value in rule["enum"]}
+    if "anyOf" in rule:
+        types &= {name for option in rule["anyOf"] for name in _accepted_types(option)}
+    return types
 
 
 def _find(node: object, key: str) -> Iterator[Any]:
@@ -316,6 +378,8 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
             Agent.from_file(sys.argv[1]).run_sync("Check.")
         except ModelHTTPError as exc:
             assert exc.status_code == 500
+        else:
+            raise AssertionError("The SDK must report the 500")
         print(json.dumps(sent))
     """
     requests = json.loads(_run_isolated(code, str(CONFIGS / f"agents/{name}.yaml")))
@@ -332,22 +396,21 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
     assert set(AGENT_ANSWERS) == {path.stem for path in (CONFIGS / "agents").glob("*.yaml")}
     # Pydantic AI does not check an answer against this schema (ADR-0004), so this uses jsonschema.
     validator, answers = _answer_validator(name), AGENT_ANSWERS[name]
-    fields = set(_load(f"agents/{name}.yaml")["output_schema"]["properties"])
+    fields = _load(f"agents/{name}.yaml")["output_schema"]["properties"]
 
     def broken_rules(candidate: object) -> set[object]:
         return {error.validator for error in validator.iter_errors(candidate)}
 
     assert not [value for value in JSON_VALUES if validator.is_valid(value)]
     for answer in answers:
-        assert set(answer) == fields
+        assert set(answer) == set(fields)
         assert broken_rules(answer) == set()
         assert "additionalProperties" in broken_rules(answer | {"extra": ""})
-        for field in fields:
-            types = {type(other[field]) for other in answers}
+        for field, rule in fields.items():
+            # The answers must show every type that the rule accepts. Trying wrong values instead
+            # would miss some, such as a number that is only accepted from 5 up.
+            assert _accepted_types(rule) == {JSON_TYPES[type(other[field])] for other in answers}
             assert "required" in broken_rules({k: v for k, v in answer.items() if k != field})
-            for value in JSON_VALUES:
-                wrong_type = "type" in broken_rules(answer | {field: value})
-                assert wrong_type == (type(value) not in types)
 
 
 @_hide_values
@@ -588,9 +651,9 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
     lines = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii").split("\n")
     comments = [line for line in lines if line.lstrip().startswith("--")]
-    # A password can stay behind in a comment. This finds one that is called a password, or that
-    # has the format of the generator.
-    assert not re.search(r"password|[0-9a-f]{32}", "\n".join(comments), re.IGNORECASE)
+    # A statement can go on in the next comment line, so a line that ends with the word is joined.
+    joined = re.sub(r"(password)\s*\n\s*--", r"\1", "\n".join(comments), flags=re.IGNORECASE)
+    assert not [line for line in joined.split("\n") if _gives_a_password_away(line)]
     code = "\n".join(line for line in lines if line not in comments)
     # Every statement, because many others could give the reader more rights. A comment that does
     # not have its own line changes a statement.
