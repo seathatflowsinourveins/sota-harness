@@ -56,33 +56,28 @@ AGENT_ANSWERS: dict[str, list[dict[str, object]]] = {
 JSON_VALUES: list[object] = [None, True, False, 1, 1.5, "text", [], {}]
 # "integer" comes first, because every integer is a "number" too.
 JSON_TYPES = ("null", "boolean", "integer", "number", "string", "array", "object")
-# All that an SQL comment may contain if it says "password": words and names without a digit,
-# numbers of up to three digits, and the references below. Everything else is refused, such as a
-# quote, an assigned value, a colon, and a word with a digit.
-PASSWORD_PROSE = re.compile(
+# What an SQL comment may contain besides plain words, each as a whole word: a commit ID with a word
+# that introduces it, an image digest, and known names, numbers, references and algorithms.
+REFERENCE = re.compile(
     r"""
-    (?: \(? (?:
-        [a-z]+ (?:[-_./'][a-z]+)*
-        | [0-9]{1,3} (?:-(?:bit|byte|character|digit))?
-        | (?: check: \ )? commits? \ [0-9a-f]{7,40} | sha256:[0-9a-f]{64}
+    (?<![^\s(]) (?:
+        (?:commits?|revision|sha) :? \ [0-9a-f]{7,40}
+        | (?:by|from|in|see|since) \ [0-9a-f]{40} (?!\ [0-9a-f]{8})
+        | (?:[a-z][-a-z0-9./:]*@)? sha256:[0-9a-f]{64}
         | l10 (?: [_.] (?: owner | (?:admin|reader)_password ) )?
         | /run/secrets/l10_(?:admin|reader)_password
         | (?:[a-z]*password)? (?:=\ ?)?
           (?: :'reader_password' | (?P<quote>"?) \$L10_(?:ADMIN|READER)_PASSWORD (?P=quote) )
         | (?: of: \ )? openssl\ rand\ -hex\ 32 | \^\[0-9a-f\]\{64\}\$ | \$\$
-        | adr-[0-9]{4} | [0-9]{4}-[0-9]{2}-[0-9]{2} | https://www\.postgresql\.org/[-a-z0-9/.]+
-        | (?:127\.0\.0\.1 | localhost) (?::[0-9]{1,5})?
+        | [0-9]{1,3} (?: -(?:bit|byte|character|digit) | st | nd | rd | th )?
+        | [0-9]{1,2}\.[0-9]{1,2} | [0-9]{4}-[0-9]{2}-[0-9]{2} | adr-[0-9]{4}
+        | https://www\.postgresql\.org/[-a-z0-9/.]+ | (?:127\.0\.0\.1|localhost) (?::[0-9]{1,5})?
         | base64 | md5 | utf-8 | (?:scram-)?sha-?256
-    ) [.,;!?)]* (?:\ |$) )*
+    ) (?= [.,;:!?)]* (?:\s|$) )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-# The only long hashes that a comment may contain: a Git commit ID after a word that introduces it,
-# and an image digest.
-KNOWN_HASH = re.compile(
-    r"\b(?:(?:commits?|sha|revision|by|from|in|see|since)[ :(]+[0-9a-f]{40}|sha256:[0-9a-f]{64})\b",
-    re.IGNORECASE,
-)
+PLAIN_WORDS = re.compile(r"(?:\(?[a-z]+(?:[-_./'][a-z]+)*[.,;!?)]*(?: |$))*", re.IGNORECASE)
 
 
 def _run_isolated(code: str, *args: str) -> str:
@@ -133,17 +128,23 @@ def _answer_validator(name: str) -> Validator:
     return Draft202012Validator(schema, registry=Registry())
 
 
-def _gives_a_password_away(comment: str) -> bool:
-    """Refuse 32 hexadecimal digits in a row without a known label, and all but prose on a password.
+def _give_a_password_away(comments: list[str]) -> bool:
+    """Look for a password in the SQL comments of a file, where each item is one or more sentences.
 
-    The generator writes 64 digits, and 32 also find one that is split over two lines. Two kinds of
-    passwords are not found: one that looks like a word or a short number in a normal sentence, such
-    as "the password is changeme", and one in a sentence of its own that does not say "password".
+    No comment may have 32 hexadecimal digits in a row, half of what the generator writes. If one
+    says "password", it may have only plain words and references, and no comment may have another
+    digit. So a password without a digit is not found in a normal sentence, such as "the password
+    is changeme", or in another sentence. A number of up to three digits is not found either.
     """
-    text = " ".join(re.sub(r"^\s*--", " ", comment, flags=re.MULTILINE).split())
-    if re.search(r"[0-9a-f]{32}", KNOWN_HASH.sub("", text), re.IGNORECASE):
+    texts = [" ".join(re.sub(r"^\s*--", " ", c, flags=re.MULTILINE).split()) for c in comments]
+    rest = [REFERENCE.sub("reference", text) for text in texts]
+    if re.search(r"[0-9a-f]{32}", "\n".join(rest), re.IGNORECASE):
         return True
-    return "password" in text.lower() and PASSWORD_PROSE.fullmatch(text) is None
+    found = [other for text, other in zip(texts, rest, strict=True) if "password" in text.lower()]
+    return bool(found) and (
+        re.search("[0-9]", "\n".join(rest)) is not None
+        or not all(PLAIN_WORDS.fullmatch(other) for other in found)
+    )
 
 
 def _type_limits(rule: Any) -> Any:
@@ -657,8 +658,8 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
     text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
     # A sentence can go on in the next comment line. So lines are joined until one ends with a stop.
     line = r"[^\S\n]*--.*"
-    for comment in re.findall(rf"^{line}(?:(?<![.!?])\n{line})*", text, re.MULTILINE):
-        assert not _gives_a_password_away(comment)
+    sentences = re.findall(rf"^{line}(?:(?<![.!?])\n{line})*", text, re.MULTILINE)
+    assert not _give_a_password_away(sentences)
     lines = text.split("\n")
     comments = [line for line in lines if line.lstrip().startswith("--")]
     code = "\n".join(line for line in lines if line not in comments)
