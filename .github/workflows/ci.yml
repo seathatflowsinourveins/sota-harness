@@ -327,7 +327,7 @@ jobs:
           jq -en --argjson routed "$ROUTED_PAIRS" --argjson approved "$APPROVED_PAIRS" '$routed == $approved' >/dev/null
           BANKED_MODELS="$(yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -ec --argjson routed "$ROUTED_PAIRS" '
             [.providers[]
-              | if (keys == ["config","id"]) and (.config == {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}"})
+              | if (keys == ["config","id"]) and (.config == {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}", maxRetries: 0}) and (.config.maxRetries | tojson == "0")
                   and (.id | startswith("openai:chat:"))
                 then (.id | ltrimstr("openai:chat:") | split("/")) as $pair
                   | if any($routed[]; . == $pair) then $pair[1] else error("banked eval pair has no route: \(.id)") end
