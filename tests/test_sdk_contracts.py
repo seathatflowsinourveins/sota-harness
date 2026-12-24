@@ -130,9 +130,10 @@ def _answer_validator(name: str) -> Validator:
 def _give_a_password_away(comments: list[str]) -> bool:
     """Look for a password in the SQL comments of a file, where each item is one or more sentences.
 
-    If one says "password", it may have only plain words and references, and no comment may have a
-    digit outside a reference. Otherwise, no comment may have 32 hexadecimal digits in a row, half
-    of what the generator writes, except in a reference or a commit ID as in "Fixed in 3e74...".
+    Outside a reference, no comment may have 32 hexadecimal digits in a row, half of what the
+    generator writes. If one says "password", it may have only plain words and references, and no
+    comment may have a digit outside a reference. If none does, a commit ID as in "Fixed in 3e74..."
+    counts as a reference too.
 
     So some passwords are not found: one without a digit in a normal sentence, such as "the password
     is changeme", or in another sentence, and one that is itself a reference, such as `l10`, a date,
@@ -141,12 +142,14 @@ def _give_a_password_away(comments: list[str]) -> bool:
     texts = [" ".join(re.sub(r"^\s*--", " ", c, flags=re.MULTILINE).split()) for c in comments]
     rest = [REFERENCE.sub("reference", text) for text in texts]
     found = [other for text, other in zip(texts, rest, strict=True) if "password" in text.lower()]
-    if found:
-        plain = all(PLAIN_WORDS.fullmatch(other) for other in found)
-        return not plain or re.search("[0-9]", "\n".join(rest)) is not None
-    commit = r"\b(?:by|from|in|see|since) \(?[0-9a-f]{40}\b(?!\s[0-9a-f]{8})"
-    hashes = re.sub(commit, "", "\n".join(rest), flags=re.IGNORECASE)
-    return re.search(r"[0-9a-f]{32}", hashes, re.IGNORECASE) is not None
+    joined = "\n".join(rest)
+    if not found:
+        commit = r"\b(?:by|from|in|see|since) \(?[0-9a-f]{40}\b(?!\s[0-9a-f]{8})"
+        joined = re.sub(commit, "", joined, flags=re.IGNORECASE)
+    if re.search(r"[0-9a-f]{32}", joined, re.IGNORECASE):
+        return True
+    plain = all(PLAIN_WORDS.fullmatch(other) for other in found)
+    return bool(found) and (not plain or re.search("[0-9]", joined) is not None)
 
 
 def _type_limits(rule: Any) -> Any:
@@ -157,6 +160,14 @@ def _type_limits(rule: Any) -> Any:
     if "anyOf" in rule:
         limits["anyOf"] = [_type_limits(option) for option in rule["anyOf"]]
     return limits
+
+
+def _enum_values(rule: Any) -> Iterator[Any]:
+    """Yield the values of every `enum` in a rule, but nothing from inside such a value."""
+    if isinstance(rule, dict):
+        yield from rule.get("enum", [])
+        for option in rule.get("anyOf", []):
+            yield from _enum_values(option)
 
 
 def _json_type(value: object) -> str:
@@ -170,7 +181,7 @@ def _accepted_types(rule: Any) -> set[str]:
     type here, even if another keyword, such as `$ref`, limits it.
     """
     validator = Draft202012Validator(_type_limits(rule))
-    values = [*JSON_VALUES, *(value for found in _find(rule, "enum") for value in found)]
+    values = [*JSON_VALUES, *_enum_values(rule)]
     return {_json_type(value) for value in values if validator.is_valid(value)}
 
 
