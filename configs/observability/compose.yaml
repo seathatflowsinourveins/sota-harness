@@ -146,7 +146,7 @@ services:
       - grafana:/var/lib/grafana
       - ./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/l10.yaml:ro
       - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/l10.yaml:ro
-      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards/json:ro
+      - ./grafana/dashboards/l10-overview.json:/etc/grafana/provisioning/dashboards/json/l10-overview.json:ro
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:

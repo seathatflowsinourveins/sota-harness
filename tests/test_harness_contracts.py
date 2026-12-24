@@ -428,7 +428,8 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "grafana:/var/lib/grafana",
                 "./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/l10.yaml:ro",
                 "./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/l10.yaml:ro",
-                "./grafana/dashboards:/etc/grafana/provisioning/dashboards/json:ro",
+                "./grafana/dashboards/l10-overview.json"
+                ":/etc/grafana/provisioning/dashboards/json/l10-overview.json:ro",
             ],
             "depends_on": {"postgres": {"condition": "service_healthy"}},
             "healthcheck": {
@@ -4080,6 +4081,45 @@ def test_ci_model_checks_match_the_frontier_models() -> None:
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert workflow.count('--argjson h "$SPEC_MODELS"') == 1
     assert workflow.count("'($a + $b + $c + $d + $e + $f + $g + $h) | unique'") == 1
+
+
+def test_ci_refuses_wrong_dashboard_panel_values() -> None:
+    def accepted(panels: list[Any]) -> bool:
+        answers = [{"results": {"A": {"frames": [{"data": {"values": v}}]}}} for v in panels]
+        return _run_ci_jq('jq -se --arg v "$PG_PIN" \'', answers, v="18.7")[0]
+
+    # Grafana sends a bigint as a JSON integer, and no rows as an empty list.
+    good: list[Any] = [[["grafana_ro"], ["on"]], [["18.7"]], [[8000000], [1]], []]
+    assert accepted(good)
+    assert not accepted(good[:3])
+    for panel, values in (
+        (0, [["postgres"], ["on"]]),
+        (0, [["grafana_ro"], ["off"]]),
+        (0, [["grafana_ro"], [True]]),
+        (1, [["18.6"]]),
+        (1, [[18.7]]),
+        # jq sorts every string, list, and object after every number, so "0" > 0 is true.
+        (2, [["0"], ["not a number"]]),
+        (2, [["8000000"], ["1"]]),
+        (2, [[8000000], ["1"]]),
+        (2, [["1.5"]]),
+        (2, [[1.5], [1]]),
+        (2, [[0], [1]]),
+        (2, [[8000000], [-1]]),
+        (2, [[None], [1]]),
+        (2, [[True], [1]]),
+        (2, [[[1]], [1]]),
+        (2, [[8000000, 1], [1]]),
+        (2, [[8000000], []]),
+        (2, [[8000000]]),
+        (2, [[8000000], [1], [1]]),
+        (2, [8000000, 1]),
+        (2, []),
+        (2, None),
+        (3, [["l10"], ["t"], [0]]),
+        (3, None),
+    ):
+        assert not accepted([*good[:panel], values, *good[panel + 1 :]]), f"{panel}: {values}"
 
 
 def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> None:

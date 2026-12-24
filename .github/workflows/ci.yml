@@ -508,7 +508,7 @@ jobs:
             cat "$ANSWER" >> "$ANSWERS"
           done <<<"$PANELS"
           PG_PIN="$(yq -r '.layers.L10_L11.pins.postgres' UPSTREAM_MANIFEST.toml)"
-          jq -se --arg v "$PG_PIN" '[.[].results.A.frames[0].data.values] | length == 4 and .[0] == [["grafana_ro"], ["on"]] and .[1] == [[$v]] and (.[2] | length == 2 and all(.[]; .[0] > 0)) and .[3] == []' "$ANSWERS"
+          jq -se --arg v "$PG_PIN" '[.[].results.A.frames[0].data.values] | length == 4 and .[0] == [["grafana_ro"], ["on"]] and .[1] == [[$v]] and (.[2] | length == 2 and all(.[]; length == 1 and (.[0] | type == "number" and . > 0 and floor == .))) and .[3] == []' "$ANSWERS"
           rm -f "$DASHBOARD" "$ANSWER" "$ANSWERS"
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' http://127.0.0.1:3000/)"
           test "$CODE" = 301
