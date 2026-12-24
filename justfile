@@ -13,8 +13,13 @@ lint:
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 
+# `--backend=typescript` keeps the simulator inside the pinned quint binary. The default backend, rust, downloads
+# another program on first use and does not check its digest (ADR-0007).
 policy:
     opa test --fail-on-empty policy -v
+    quint typecheck specs/harness_invariants.qnt
+    quint test --backend=typescript --seed=1 specs/harness_invariants.qnt
+    quint run --backend=typescript --seed=1 --max-samples=200 --invariant=allInvariants specs/harness_invariants.qnt
 
 security:
     uv lock --check

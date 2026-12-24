@@ -22,7 +22,7 @@ They don't depend on each other. Each must exit `0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
-| `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
+| `just check` | Every change | Lint, types, OPA policy, Quint spec, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
 | `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with `agentgateway` and a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 

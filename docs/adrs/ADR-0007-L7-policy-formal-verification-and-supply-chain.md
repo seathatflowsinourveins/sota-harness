@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-23
+date: 2026-12-24
 layer: L7
 ---
 
@@ -12,8 +12,9 @@ Enforcing pure-upstream hygiene requires fast, deterministic enforcement, withou
 
 ## Considered Options
 
-- **Native upstream CLI gates (`ruff`, `ty`, `ast-grep`, `opa`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`) + SHA-pinned GitHub Actions** — Chosen for deterministic enforcement with zero custom Python validators outside `tests/`.
+- **Native upstream CLI gates (`ruff`, `ty`, `ast-grep`, `opa`, `quint`, `gitleaks`, `zizmor`, `actionlint`, `osv-scanner`, `trivy`, `syft`) + SHA-pinned GitHub Actions** — Chosen for deterministic enforcement with zero custom Python validators outside `tests/`.
 - **Custom Python lint/policy orchestrators** — Rejected under zero self-invention.
+- **Quint's default `rust` backend, or `quint verify` with its default checker, Apalache** — Rejected because each downloads another program at run time without checking its digest, so `mise.lock` would not cover it.
 - **Adopting `github/gh-aw` immediately** — Held due to open high-severity security advisory.
 
 ## Decision Outcome
@@ -21,7 +22,14 @@ Enforcing pure-upstream hygiene requires fast, deterministic enforcement, withou
 Enforce every gate natively via SHA-pinned CI (`.github/workflows/ci.yml`) and `justfile`:
 
 - **Lint & Types:** `ruff` (`0.17.7`), `ty` (`1.4.0`), `ast-grep` (`0.51.4`).
-- **Policy & Formal:** `open-policy-agent/opa` (`1.23.3` security patch, Rego v1) runs live in CI via pure `yq`/`jq`/`opa eval` (zero inline Python). OPA `1.23.3` (published `2026-12-16T19:21:58Z`) closes `7` published GHSAs in `<=1.23.2` (listed under Primary-Source Evidence), so it was adopted early under a Lockfiles-7d security-patch exemption. It completed the 7d cooldown on `2026-12-23T19:22:00Z`, and the exemption is removed from `UPSTREAM_MANIFEST.toml`. `quint-co/quint` (`0.35.0`) is pinned in `mise.toml` for `L11` domain state-machine specs and is intentionally not executed in `L0`–`L10` CI.
+- **Policy & Formal:** `open-policy-agent/opa` (`1.23.3` security patch, Rego v1) runs live in CI via pure `yq`/`jq`/`opa eval` (zero inline Python). OPA `1.23.3` (published `2026-12-16T19:21:58Z`) closes `7` published GHSAs in `<=1.23.2` (listed under Primary-Source Evidence), so it was adopted early under a Lockfiles-7d security-patch exemption. It completed the 7d cooldown on `2026-12-23T19:22:00Z`, and the exemption is removed from `UPSTREAM_MANIFEST.toml`.
+- **Formal Specification:** `specs/harness_invariants.qnt` states the governance rules of `L0`–`L10` as a state machine. `quint-co/quint` (`0.35.0`) type-checks it, runs its unit tests, and checks `allInvariants` on `200` random runs, in `just policy` and in both CI jobs. Specs for the `L11` domain belong in `noesis`, not here.
+    - **Review gate** (`REVIEW.md`): a merge needs green CI and a cold-start review with `P0=0` and `P1=0` of exactly the final head, by a family that wrote nothing in the pull request.
+    - **Circuit breaker** (`REVIEW.md`): there are at most `2` fix rounds. If the head then still fails, nothing more is pushed or merged.
+    - **Worktree** ([ADR-0003](ADR-0003-L2-interactive-harnesses-and-orca-fleet.md)): it is removed only after merge or close, when it is clean and all its commits are saved.
+    - **Cutover** ([ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md)): at most one `MASTER` runs. Until the freeze-lift comment nothing changes. The new `MASTER` and the `L11` cutover also wait until the old `MASTER` can no longer restart.
+    - **Backend:** every command that simulates has `--backend=typescript`, which is part of the binary pinned in `mise.lock`.
+    - **Limits:** the random runs are a sample and no proof. The spec checks the rules, not whether a real merge, worktree, or host follows them.
 - **Supply Chain & Secrets:** `gitleaks` (`8.30.1`), `zizmor` (`1.33.1`, `--offline --strict-collection --persona=pedantic`), `actionlint` (`1.7.12`), `osv-scanner` (`2.7.1`), `trivy` (`0.77.0`), `syft` (`1.58.0` CycloneDX SBOM uploaded via `actions/upload-artifact` with `14`-day retention).
 - **Full dependency scan:** `trivy-action` runs with `TRIVY_INCLUDE_DEV_DEPS`, because every dependency is in a dependency group, which Trivy otherwise skips.
 - **Stricter scans:** `gitleaks` runs with `--ignore-gitleaks-allow`, so an inline comment can't hide a secret. `ast-grep scan` skips hidden folders and every file that a `.gitignore`, `.ignore`, or personal ignore pattern matches, so a local run can miss a file that CI scans in its fresh checkout. `ast-grep test` runs the tests of the import rule, which are all in one file in `tests/ast-grep/`. It fails if an ignore pattern hides that file, or if the rules can't be loaded, for example because a global ignore pattern matches the rule file. The import rule refuses a banned name anywhere in an `import` statement, except as an alias, and any name with a non-ASCII letter, in files that `ast-grep` takes for Python, such as `.py` and `.pyi`, but not `.pyw`. It doesn't see `importlib.import_module`, `exec`, or an import in another file type.
@@ -40,7 +48,7 @@ First checked 2026-12-22 UTC. A row that was added or checked again later gives 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
 | [open-policy-agent/opa](https://github.com/open-policy-agent/opa/releases/tag/v1.23.3) | Apache-2.0 | `1.23.3` | Published 2026-12-16T19:21:58Z; completed the 7d cooldown 2026-12-23T19:22:00Z. `linux-x64` `sha256:eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c`; `macos-arm64` `sha256:25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1`. |
-| [quint-co/quint](https://github.com/quint-co/quint/releases/tag/v0.35.0) | Apache-2.0 | `0.35.0` | Released 2026-11-27. `mise.lock` digests match GitHub's for both platforms. `informalsystems/quint` redirects here. |
+| [quint-co/quint](https://github.com/quint-co/quint/releases/tag/v0.35.0) | Apache-2.0 | `0.35.0` | Checked 2026-12-24. Released 2026-11-27T13:39:04Z. `mise.lock` digests match GitHub's for both platforms. `informalsystems/quint` redirects here. No published advisories. By their source, the default backend downloads [`quint_evaluator` `v0.8.0`](https://github.com/quint-co/quint/blob/v0.35.0/quint/src/rust/binaryManager.ts) and `quint verify` downloads [Apalache](https://github.com/quint-co/quint/blob/v0.35.0/quint/src/apalache.ts), and neither checks a digest. |
 | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/releases/tag/0.51.4) | MIT | `0.51.4` | Released 2026-12-12. `mise.lock` digests match GitHub's for both platforms. |
 | [astral-sh/ruff](https://github.com/astral-sh/ruff/releases/tag/0.17.7) | MIT | `0.17.7` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |
 | [astral-sh/ty](https://github.com/astral-sh/ty/releases/tag/1.4.0) | MIT | `1.4.0` | Released 2026-12-10. `mise.lock` digests match GitHub's for both platforms. |

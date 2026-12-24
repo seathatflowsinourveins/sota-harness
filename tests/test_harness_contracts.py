@@ -778,6 +778,13 @@ EXPECTED_BANKED_LLM = {
         )
     ],
 }
+QUINT_SPEC = "specs/harness_invariants.qnt"
+QUINT_COMMANDS = [
+    f"quint typecheck {QUINT_SPEC}",
+    f"quint test --backend=typescript --seed=1 {QUINT_SPEC}",
+    "quint run --backend=typescript --seed=1 --max-samples=200 --invariant=allInvariants "
+    f"{QUINT_SPEC}",
+]
 EVAL_BANKED_COMMAND = (
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
     "BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null "
@@ -3947,8 +3954,9 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
         return found[0]
 
-    linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
-    macos_args = "python opa just yq fnox prek gitleaks"
+    quint = "github:quint-co/quint"
+    linux_args = f"python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek {quint}"
+    macos_args = f"python opa just yq fnox prek gitleaks {quint}"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -4003,6 +4011,41 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
     assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
 
 
+def test_quint_spec_is_checked_by_just_and_in_both_ci_jobs() -> None:
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    recipes = json.loads(dump)["recipes"]
+    opa = "opa test --fail-on-empty policy -v"
+    assert recipes["policy"]["body"] == [[command] for command in [opa, *QUINT_COMMANDS]]
+    assert "policy" in [dependency["recipe"] for dependency in recipes["check"]["dependencies"]]
+    for name, job in _load_yaml_mapping(".github/workflows/ci.yml")["jobs"].items():
+        steps = [step for step in job["steps"] if "quint " in step.get("run", "")]
+        assert len(steps) == 1, f"Expected exactly one quint step in {name}, got {len(steps)}"
+        # Any other key, such as `if` or `continue-on-error`, could switch the check off.
+        assert set(steps[0]) == {"name", "run"}, f"Unexpected keys in the quint step of {name}"
+        assert steps[0]["run"].splitlines() == QUINT_COMMANDS, f"quint command drift in {name}"
+
+
+def test_quint_spec_has_the_limits_of_the_fleet_manifest(tmp_path: Path) -> None:
+    quint = shutil.which("quint")
+    assert quint is not None, "quint CLI must be installed"
+    out = tmp_path / "typechecked.json"
+    subprocess.run([quint, "typecheck", f"--out={out}", QUINT_SPEC], cwd=REPO_ROOT, check=True)
+    [module] = json.loads(out.read_text(encoding="utf-8"))["modules"]
+    limits = {
+        definition["name"]: definition["expr"].get("value")
+        for definition in module["declarations"]
+        if definition.get("qualifier") == "pureval"
+    }
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
+    review = fleet["review_plane"]
+    assert limits["MAX_FIX_ROUNDS"] == review["max_fix_rounds"]
+    assert limits["SAME_FAMILY_WAIVER_PERMITTED"] is review["same_family_waiver_permitted"]
+
+
 def test_manifest_policy_fields_have_the_reviewed_values() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
@@ -4018,6 +4061,10 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
             "workspace_exception_source_build_fallback",
         }
     }
+    assert layers["L7"]["quint_ci_scope"] == (
+        "harness_invariants_typecheck_tests_and_random_simulation_in_L0_L10_ci"
+    )
+    assert f"--backend={layers['L7']['quint_backend']}" in QUINT_COMMANDS[-1].split()
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
         "personal_interactive_inspection_only_no_automated_trading_or_feeds"
     )
