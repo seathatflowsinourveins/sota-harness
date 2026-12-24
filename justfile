@@ -23,6 +23,30 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
+# Scans every commit on every ref for secrets. `gitleaks git` exits with 0 even if git failed or it read only a part, so
+# a shallow clone, an ERR line, or a killed git fails this recipe. The Git options also read merge commits, the first
+# commit, and files that git treats as binary, whatever the local Git settings are. The debug log can show scanned text,
+# so it stays in a private temporary file. CI has its own history scan in ci.yml, which does not use this recipe.
+audit-secrets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A replacement would hide the commit behind it, which is still in the repository.
+    export GIT_NO_REPLACE_OBJECTS=1
+    shallow="$(git rev-parse --is-shallow-repository)"
+    if [[ "$shallow" != false ]]; then echo "audit-secrets needs the full history, not a shallow clone" >&2; exit 1; fi
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    status=0
+    gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color --log-level=debug \
+      --log-opts="--all --root --text --no-textconv --diff-merges=first-parent --no-color --no-show-signature --pretty=medium --date=default" \
+      . >"$log" 2>&1 || status=$?
+    grep -E '^[^ ]+ (INF|WRN|ERR|FTL) ' "$log" || true
+    if [[ "$status" != 0 ]]; then exit "$status"; fi
+    if ! grep -Eq '^[^ ]+ INF [1-9][0-9]* commits scanned' "$log" || grep -Eq '^[^ ]+ (ERR|DBG command aborted) ' "$log"; then
+      echo "gitleaks could not read the full git history" >&2
+      exit 1
+    fi
+
 docs:
     uv run --no-sync zensical build --clean --strict
     rm -rf site
