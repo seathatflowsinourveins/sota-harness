@@ -2160,10 +2160,16 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
     assert gitleaks is not None, "gitleaks CLI is required"
     # Joined at run time: Python folds `"a" + "b"` into one constant in the .pyc file, which
     # `gitleaks dir .` would then report as a leaked key.
-    fake_key = "-".join(("AGE", "SECRET", "KEY", "PQ", "1" + "Q" * 40))
+    age_key = "-".join(("AGE", "SECRET", "KEY", "PQ", "1" + "Q" * 40))
+    # `claude setup-token` prints the first kind, and the second one renews a login.
+    prefixes = ["-".join(("sk", "ant", kind, "")) for kind in ("oat01", "ort01")]
+    access, refresh = (prefix + "aB3-_" * 19 for prefix in prefixes)
     for name, content, code, rules in (
-        ("leak", fake_key, 1, ["age-pq-secret-key"]),
+        ("leak", age_key, 1, ["age-pq-secret-key"]),
+        ("oauth-access", access, 1, ["anthropic-oauth-token"]),
+        ("oauth-refresh", refresh, 1, ["anthropic-oauth-token"]),
         ("clean", "no key here", 0, []),
+        ("oauth-prefixes", " ".join((*prefixes, *(f"{prefix}..." for prefix in prefixes))), 0, []),
     ):
         folder, report = tmp_path / name, tmp_path / f"{name}.json"
         folder.mkdir()
@@ -2181,7 +2187,7 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         # A config error also exits nonzero, so the rule that fired is checked by name.
         found = [finding["RuleID"] for finding in json.loads(report.read_text(encoding="utf-8"))]
         assert found == rules, f"{name}: {found}"
-        assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
+        assert content not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
 
 
 def test_project_claude_settings_and_agents() -> None:
@@ -2326,7 +2332,7 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     staged = "~/.local/share/xerj/xerj.sota-harness.toml"
     expected_stage = f"mkdir -p ~/.local/share/xerj && install -m 0644 {rel} {staged}"
     expected_install = (
-        "xerj service install --name sota-harness --insecure --bind 127.0.0.1 "
+        "xerj service install --name sota-harness --bind 127.0.0.1 "
         f"--port 9210 --config {staged} "
         "--data-dir ~/.local/share/xerj/sota-harness-data"
     )
@@ -2335,6 +2341,12 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     install_re = re.compile(rf"(?:^|`){re.escape(expected_install)}(?:$|`)", re.MULTILINE)
     uninstall_re = re.compile(r"xerj service uninstall --name sota-harness(?![A-Za-z0-9_-])")
     prefix_re = re.compile(r"--prefix sota-harness(?![A-Za-z0-9_-])")
+    # Commands that start a node. One that starts with flags ends before a search command, because
+    # `search`, `def` and `code` have their own, harmless `-k`.
+    start_re = re.compile(
+        r"\bxerj[ \t]+(?:service[ \t]+install\b[^`\n]*"
+        r"|-(?:(?![ \t](?:search|def|code)[ \t])[^`\n])*)"
+    )
     # rc.107 logs its backend only once a `semantic_text` index is created or opened, so only the
     # identity endpoint can confirm the backend before the indexes are rebuilt.
     identity = "GET http://127.0.0.1:9210/v1/embedding/identity"
@@ -2350,6 +2362,11 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
         assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
+        # Without the API key, a website can plant text in the index with a cross-site form POST.
+        for command in start_re.findall(text.replace("\\\n", " ")):
+            assert not re.search(r"(?<!\S)(?:--insecure|-k)(?![\w-])", command), (
+                f"XERJ command without API-key authentication in {doc}: {command}"
+            )
         assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
         assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
