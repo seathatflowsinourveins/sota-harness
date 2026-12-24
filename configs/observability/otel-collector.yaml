@@ -13,6 +13,8 @@ exporters:
     headers:
       # Experiment 0 is the one that MLflow creates itself.
       x-mlflow-experiment-id: "0"
+    # 64 MiB of waiting traces, measured without compression. The default counts 1000 requests, whatever their size.
+    sending_queue: { sizer: bytes, queue_size: 67108864 }
 service:
   telemetry:
     metrics:

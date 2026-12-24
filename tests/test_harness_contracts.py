@@ -293,6 +293,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ],
             "environment": {
                 "MLFLOW_DISABLE_TELEMETRY": "true",
+                "MLFLOW_ENABLE_AI_GATEWAY": "false",
                 "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
             },
             "mem_limit": "2g",
@@ -437,6 +438,12 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
                 "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false",
                 "GF_PLUGINS_PREINSTALL_DISABLED": "true",
+                "GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED": "true",
+                "GF_SECURITY_DISABLE_GRAVATAR": "true",
+                "GF_METRICS_ENABLED": "false",
+                "GF_EXPRESSIONS_ENABLED": "false",
+                "GF_SECURITY_CSRF_ALWAYS_CHECK": "true",
+                "GF_DATAPROXY_ROW_LIMIT": "10000",
                 "GF_SERVER_DOMAIN": "127.0.0.1",
                 "GF_SERVER_ENFORCE_DOMAIN": "true",
             },
@@ -489,6 +496,7 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
         "otlp_http/mlflow": {
             "endpoint": "http://mlflow:5000",
             "headers": {"x-mlflow-experiment-id": "0"},
+            "sending_queue": {"sizer": "bytes", "queue_size": 67108864},
         }
     },
     "service": {
@@ -516,6 +524,8 @@ EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
                 "postgresVersion": 1500,
                 "maxOpenConns": 4,
                 "maxIdleConns": 2,
+                "connMaxLifetime": 300,
+                "responseLimitBytes": 10485760,
             },
             "secureJsonData": {"password": "$__file{/run/secrets/l10_reader_password}"},
         }
@@ -667,6 +677,7 @@ DO $$ BEGIN
 END $$;
 REVOKE ALL ON DATABASE l10 FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE ALL ON DATABASE postgres, template1 FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), """
     "lo_put(oid, bigint, bytea),\n"
     "  lo_open(oid, integer), lowrite(integer, bytea), lo_truncate(integer, integer), "
@@ -680,9 +691,11 @@ GRANT CONNECT ON DATABASE l10 TO grafana_ro;
 GRANT USAGE ON SCHEMA l10 TO grafana_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA l10 TO grafana_ro;
 ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT SELECT ON TABLES TO grafana_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
 ALTER ROLE grafana_ro SET default_transaction_read_only = on;
 ALTER ROLE grafana_ro SET statement_timeout = '30s';
+ALTER ROLE postgres PASSWORD NULL;
 COMMIT;
 """
 )
@@ -692,6 +705,7 @@ EXPECTED_BASE_GATEWAY = {
         "adminAddr": "off",
         "statsAddr": "127.0.0.1:15020",
         "readinessAddr": "127.0.0.1:15021",
+        "logging": {"format": "json"},
     },
     "gateways": {
         "banked-api-loopback": {"port": 20128, "bindAddress": "127.0.0.1", "protocol": "HTTP"}
@@ -1267,7 +1281,13 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     gw = _load_yaml_mapping(rel)
     assert gw.get("binds") is None, f"Legacy binds[] omits bindAddress in {rel}; use gateways[]"
     # An exact key set also rejects a runtime copy that carries a generated config.session.key.
-    assert set(gw["config"]) == {"enableIpv6", "adminAddr", "statsAddr", "readinessAddr"}, rel
+    assert set(gw["config"]) == {
+        "enableIpv6",
+        "adminAddr",
+        "statsAddr",
+        "readinessAddr",
+        "logging",
+    }, rel
     assert gw["config"]["enableIpv6"] is False, rel
     assert gw["gateways"], f"gateways must be non-empty in {rel}"
     # Only the admin port may be off, and it must be. The others need a host and a port.

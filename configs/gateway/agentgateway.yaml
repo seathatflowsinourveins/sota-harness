@@ -7,6 +7,9 @@ config:
   adminAddr: "off"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
+  # JSON escapes line breaks, so a request can't add one to the log. The log still contains URL queries.
+  logging:
+    format: json
 
 gateways:
   banked-api-loopback:
