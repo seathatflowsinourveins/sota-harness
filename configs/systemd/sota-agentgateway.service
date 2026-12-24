@@ -8,6 +8,8 @@ WorkingDirectory=%h/sota-harness
 RuntimeDirectory=sota-agentgateway
 RuntimeDirectoryMode=0700
 UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=NO_PROXY=127.0.0.1
 Environment=no_proxy=127.0.0.1

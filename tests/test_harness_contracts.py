@@ -295,6 +295,9 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "MLFLOW_DISABLE_TELEMETRY": "true",
                 "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
             },
+            "mem_limit": "2g",
+            "cpus": 2,
+            "pids_limit": 512,
             "ports": [{"host_ip": "127.0.0.1", "published": "5001", "target": 5000}],
             "volumes": ["mlflow:/mlflow"],
             "healthcheck": {
@@ -320,6 +323,9 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ),
             "hostname": "otel-collector",
             "read_only": True,
+            "mem_limit": "1g",
+            "cpus": 2,
+            "pids_limit": 200,
             "ports": [
                 {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
                 {"host_ip": "127.0.0.1", "published": "4318", "target": 4318},
@@ -435,6 +441,9 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "GF_SERVER_ENFORCE_DOMAIN": "true",
             },
             "secrets": ["l10_reader_password"],
+            "mem_limit": "2g",
+            "cpus": 2,
+            "pids_limit": 1024,
             "ports": [{"host_ip": "127.0.0.1", "published": "3000", "target": 3000}],
             "volumes": [
                 "grafana:/var/lib/grafana",
@@ -3280,6 +3289,8 @@ def test_systemd_gateway_unit_contract() -> None:
         "RuntimeDirectory=sota-agentgateway",
         "RuntimeDirectoryMode=0700",
         "UMask=0077",
+        "LimitCORE=0",
+        "NoNewPrivileges=yes",
         "Environment=PATH=/usr/local/bin:/usr/bin:/bin",
         "Environment=NO_PROXY=127.0.0.1",
         "Environment=no_proxy=127.0.0.1",
