@@ -156,7 +156,7 @@ jobs:
           BANKED_JSON="$(yq -o=json configs/gateway/agentgateway.banked.yaml)"
           GW_JSON="$(yq -o=json configs/gateway/agentgateway.yaml | jq -c --argjson banked "$BANKED_JSON" '[., $banked]')"
           # Comparing the whole structure also rejects a runtime copy that carries a generated config.session.key.
-          EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"off","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021"},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"policies":{"requestHeaderModifier":{"remove":["authorization","x-api-key","x-goog-api-key"]}},"backends":[{"host":"127.0.0.1:11434"}]}]}'
+          EXPECTED_GATEWAY='{"config":{"enableIpv6":false,"adminAddr":"off","statsAddr":"127.0.0.1:15020","readinessAddr":"127.0.0.1:15021","logging":{"format":"json"}},"gateways":{"banked-api-loopback":{"port":20128,"bindAddress":"127.0.0.1","protocol":"HTTP"}},"routes":[{"name":"health","gateways":["banked-api-loopback"],"matches":[{"path":{"exact":"/healthz"}}],"policies":{"directResponse":{"status":200,"body":"ok"}}},{"name":"ollama-embeddings","gateways":["banked-api-loopback"],"matches":[{"path":{"pathPrefix":"/v1/embeddings"}}],"policies":{"requestHeaderModifier":{"remove":["authorization","x-api-key","x-goog-api-key"]}},"backends":[{"host":"127.0.0.1:11434"}]}]}'
           EXPECTED_BANKED_LLM="$(jq -nc '{gateways: ["banked-api-loopback"], policies: {apiKey: {mode: "strict", keys: [{key: "$OMNIROUTE_MASTER_API_KEY", metadata: {client: "banked-master"}}]}, authorization: {rules: [{allow: "request.method == \"POST\" && request.path in [\"/v1/chat/completions\", \"/v1/messages\", \"/v1/responses\"]"}, {allow: "request.method == \"GET\" && request.path == \"/v1/models\""}, {require: "apiKey.key.unredacted().trim() != \"\""}, {require: "![\"x-api-key\", \"x-goog-api-key\", \"api-key\", \"proxy-authorization\"].exists(name, name in request.headers)"}, {require: "default(llmRequest.background, false) == false"}]}, localRateLimit: [{type: "requests", maxTokens: 60, tokensPerFill: 60, fillInterval: "60s", key: "apiKey.client"}, {type: "tokens", maxTokens: 200000, tokensPerFill: 200000, fillInterval: "1h", key: "apiKey.client + \"/\" + llm.requestModel"}]}, models: [(["openai","gpt-6.3-astra"], ["anthropic","claude-opus-5-6"], ["anthropic","claude-sonnet-5-6"], ["gemini","gemini-4-neon"], ["gemini","gemini-4-carbon"], ["gemini","gemini-4-hydrogen"]) as [$p, $m] | {name: "\($p)/\($m)", provider: $p, params: {apiKey: "$\($p | ascii_upcase)_API_KEY"}, transformation: {model: "llmRequest.model.stripPrefix(\"\($p)/\")"}}]}')"
           EXPECTED_BANKED_TRACING='{"host":"127.0.0.1:4318","protocol":"http","randomSampling":true,"remove":["agentgateway.session","agw.ai.original_model","server.address","url.scheme","gen_ai.response.finish_reasons","gen_ai.response.id","gen_ai.response.model"],"filter":"request.method == \"POST\" && request.pathAndQuery in [\"/v1/chat/completions\", \"/v1/messages\", \"/v1/responses\"] && !has(proxy.error)"}'
           jq -e --argjson base "$EXPECTED_GATEWAY" --argjson tracing "$EXPECTED_BANKED_TRACING" --argjson llm "$EXPECTED_BANKED_LLM" '. == [$base, ($base + {frontendPolicies: {tracing: $tracing}, llm: $llm})]' <<<"$GW_JSON" >/dev/null
@@ -484,6 +484,8 @@ jobs:
           # MLflow has no login, so it must refuse a foreign Host header. Grafana must refuse a password sent to /login.
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')"
           test "$CODE" = 403
+          # MLflow's root file system must be read-only, and its /tmp writable.
+          docker compose exec -T mlflow sh -c 'touch /tmp/ci && ! touch /ci'
           # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.
           PINS="$(yq -o=json '.layers.L9.pins' UPSTREAM_MANIFEST.toml)"
           MLFLOW="$(curl -fsS http://127.0.0.1:5001/version)"
@@ -516,6 +518,20 @@ jobs:
           rm -f "$DASHBOARD" "$ANSWER" "$ANSWERS"
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' http://127.0.0.1:3000/)"
           test "$CODE" = 301
+          # Grafana and MLflow ignore a misspelled setting, so these lines test what six of the settings do. No line tests the
+          # collector's queue, connMaxLifetime, or the two settings that stop downloads.
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/metrics)"
+          test "$CODE" = 404
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: http://example.org' http://127.0.0.1:3000/api/health)"
+          test "$CODE" = 403
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"__expr__"},"type":"math","expression":"1+1"}]}' http://127.0.0.1:3000/api/ds/query)"
+          test "$CODE" = 500
+          curl -fsS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT generate_series(1, 10001)","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0] | (.data.values[0] | length) == 10000 and (.schema.meta.notices | length) == 1'
+          curl -fsS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT repeat(chr(120), 1000000) FROM generate_series(1, 20)","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0] | (.data.values[0] | length) == 11 and (.schema.meta.notices | length) == 1'
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/gateway/mlflow/v1/models)"
+          test "$CODE" = 501
           POSTGRES="$(docker compose exec -T postgres postgres --version)"
           yq -o=json '.layers.L10_L11.pins' UPSTREAM_MANIFEST.toml | jq -e --arg v "$POSTGRES" '$v == "postgres (PostgreSQL) \(.postgres)"'
           # Live regression checks against the exact healthcheck SQL extracted from compose.yaml (all rolled back).
@@ -523,6 +539,29 @@ jobs:
           PG_HC_SQL="${PG_HC_CMD#*psql -U postgres -d l10 -qAtc \"}"
           PG_HC_SQL="${PG_HC_SQL%\" | grep -qx t}"
           test "$(docker compose exec -T postgres psql -U postgres -d l10 -v ON_ERROR_STOP=1 -qAt <<<"BEGIN; $PG_HC_SQL; ROLLBACK;")" = t
+          # The health check doesn't test what init.sql does for the superuser, the other databases, and new functions.
+          PG_INIT_SQL="SELECT p.rolpassword IS NULL
+            AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datallowconn AND d.datname <> 'l10'
+            AND has_database_privilege('grafana_ro'::name, d.oid, 'CONNECT, CREATE, TEMP'))
+            AND EXISTS (SELECT FROM pg_default_acl d WHERE d.defaclrole = 'l10_owner'::regrole
+            AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
+            AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) x WHERE d.defaclrole = 'l10_owner'::regrole
+            AND d.defaclobjtype = 'f' AND x.grantee IN (0, 'grafana_ro'::regrole))
+            FROM pg_authid p WHERE p.rolname = 'postgres'"
+          test "$(docker compose exec -T postgres psql -U postgres -d l10 -v ON_ERROR_STOP=1 -qAt <<<"$PG_INIT_SQL")" = t
+          for MUTATION in \
+            "ALTER ROLE postgres PASSWORD 'x'" \
+            "GRANT CONNECT ON DATABASE template1 TO PUBLIC" \
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner GRANT EXECUTE ON FUNCTIONS TO PUBLIC" \
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT EXECUTE ON FUNCTIONS TO PUBLIC" \
+            "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT EXECUTE ON FUNCTIONS TO grafana_ro"
+          do
+            OUT="$(docker compose exec -T postgres psql -U postgres -d l10 -v ON_ERROR_STOP=1 -qAt <<<"BEGIN; $MUTATION; $PG_INIT_SQL; ROLLBACK;")"
+            test "$OUT" = f
+          done
+          # The password from the first start must not work any more.
+          if OUT="$(docker compose exec -T -e PGPASSWORD="$L10_ADMIN_PASSWORD" postgres psql -h postgres -U postgres -d l10 -c 'SELECT 1' 2>&1)"; then exit 1; fi
+          grep -q 'password authentication failed for user "postgres"' <<<"$OUT"
           for MUTATION in \
             "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner GRANT INSERT ON TABLES TO grafana_ro" \
             "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT UPDATE ON TABLES TO PUBLIC" \

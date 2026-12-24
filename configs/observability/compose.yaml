@@ -15,6 +15,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     image: ghcr.io/mlflow/mlflow:v3.18.1@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607
     hostname: mlflow
+    read_only: true
     command:
       - mlflow
       - server
@@ -27,6 +28,8 @@ services:
       - --allowed-hosts=127.0.0.1:5001,localhost:5001,mlflow:5000
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"
+      # The AI gateway stores provider keys and calls providers. Nothing here uses it.
+      MLFLOW_ENABLE_AI_GATEWAY: "false"
       # Background jobs would add nine processes, and nothing here uses them.
       MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
     mem_limit: 2g
@@ -34,7 +37,10 @@ services:
     pids_limit: 512
     ports:
       - { host_ip: 127.0.0.1, published: "5001", target: 5000 }
-    volumes: ["mlflow:/mlflow"]
+    volumes:
+      - mlflow:/mlflow
+      # With a read-only root, MLflow doesn't start without this /tmp. It is in memory and counts toward mem_limit.
+      - { type: tmpfs, target: /tmp, tmpfs: { size: 256m } }
     healthcheck:
       test: [CMD, python, -c, "import urllib.request as r; r.urlopen('http://mlflow:5000/health', timeout=3)"]
       interval: 5s
@@ -142,6 +148,16 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # Grafana checks plugins with its built-in key, and downloads neither keys nor avatars.
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      # Nothing here reads /metrics, and no panel uses expressions.
+      GF_METRICS_ENABLED: "false"
+      GF_EXPRESSIONS_ENABLED: "false"
+      # Otherwise Grafana's CSRF check skips every visitor without a login cookie, and nobody has one.
+      GF_SECURITY_CSRF_ALWAYS_CHECK: "true"
+      # Rows per query. Grafana cuts off a longer answer and adds a warning.
+      GF_DATAPROXY_ROW_LIMIT: "10000"
       # Grafana shows data now, so it must refuse a foreign Host header (DNS rebinding).
       GF_SERVER_DOMAIN: 127.0.0.1
       GF_SERVER_ENFORCE_DOMAIN: "true"
