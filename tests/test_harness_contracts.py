@@ -293,6 +293,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ],
             "environment": {
                 "MLFLOW_DISABLE_TELEMETRY": "true",
+                "MLFLOW_ENABLE_AI_GATEWAY": "false",
                 "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
             },
             "mem_limit": "2g",
@@ -437,6 +438,12 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
                 "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false",
                 "GF_PLUGINS_PREINSTALL_DISABLED": "true",
+                "GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED": "true",
+                "GF_SECURITY_DISABLE_GRAVATAR": "true",
+                "GF_METRICS_ENABLED": "false",
+                "GF_EXPRESSIONS_ENABLED": "false",
+                "GF_SECURITY_CSRF_ALWAYS_CHECK": "true",
+                "GF_DATAPROXY_ROW_LIMIT": "10000",
                 "GF_SERVER_DOMAIN": "127.0.0.1",
                 "GF_SERVER_ENFORCE_DOMAIN": "true",
             },
@@ -489,6 +496,7 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
         "otlp_http/mlflow": {
             "endpoint": "http://mlflow:5000",
             "headers": {"x-mlflow-experiment-id": "0"},
+            "sending_queue": {"sizer": "bytes", "queue_size": 67108864},
         }
     },
     "service": {
@@ -516,6 +524,8 @@ EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
                 "postgresVersion": 1500,
                 "maxOpenConns": 4,
                 "maxIdleConns": 2,
+                "connMaxLifetime": 300,
+                "responseLimitBytes": 10485760,
             },
             "secureJsonData": {"password": "$__file{/run/secrets/l10_reader_password}"},
         }
