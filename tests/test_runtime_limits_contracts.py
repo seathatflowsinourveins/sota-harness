@@ -10,7 +10,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = REPO_ROOT / "configs/observability/compose.yaml"
 GATEWAY_UNIT = REPO_ROOT / "configs/systemd/sota-agentgateway.service"
-UNIT_HARDENING = {"LimitCORE": ["0"], "NoNewPrivileges": ["yes"]}
+# 1 and not 0: Linux ignores 0 when kernel.core_pattern pipes the dump to a program, but it refuses
+# to dump at exactly 1. A core file needs at least one page, so 1 byte stops that too. A pattern
+# that starts with "@" sends the dump to a socket, and there no limit applies.
+UNIT_HARDENING = {"LimitCORE": ["1"], "NoNewPrivileges": ["yes"]}
 
 
 def _limit_errors(service: dict[str, Any]) -> list[str]:
@@ -28,13 +31,16 @@ def _limit_errors(service: dict[str, Any]) -> list[str]:
 
 
 def _unit_hardening(text: str) -> dict[str, list[str]]:
-    """Return every value of the hardening directives in [Service], because the last one wins."""
+    """Return every value of the hardening directives in [Service], because the last one wins.
+
+    systemd ignores spaces around the name and the value.
+    """
     values: dict[str, list[str]] = {name: [] for name in UNIT_HARDENING}
     section = ""
-    for line in text.splitlines():
+    for line in map(str.strip, text.splitlines()):
         if line.startswith("["):
             section = line
-        name, _, value = line.partition("=")
+        name, value = (part.strip() for part in line.partition("=")[::2])
         if section == "[Service]" and name in values:
             values[name].append(value)
     return values
@@ -67,17 +73,19 @@ def test_a_missing_or_unlimited_value_is_refused(change: dict[str, Any], error: 
     assert _limit_errors(limits | change) == [error]
 
 
-def test_gateway_unit_has_no_core_dumps_and_no_new_privileges() -> None:
+def test_gateway_unit_sets_the_hardening_directives() -> None:
     assert _unit_hardening(GATEWAY_UNIT.read_text(encoding="utf-8")) == UNIT_HARDENING
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "[Service]\nLimitCORE=0\n",
+        "[Service]\nLimitCORE=1\n",
+        "[Service]\nLimitCORE=0\nNoNewPrivileges=yes\n",
         "[Service]\nLimitCORE=infinity\nNoNewPrivileges=yes\n",
-        "[Service]\nLimitCORE=0\nNoNewPrivileges=yes\nNoNewPrivileges=no\n",
-        "[Unit]\nLimitCORE=0\nNoNewPrivileges=yes\n[Service]\nType=simple\n",
+        "[Service]\nLimitCORE=1\nNoNewPrivileges=yes\nNoNewPrivileges=no\n",
+        "[Service]\nLimitCORE=1\nNoNewPrivileges=yes\n LimitCORE = infinity\n",
+        "[Unit]\nLimitCORE=1\nNoNewPrivileges=yes\n[Service]\nType=simple\n",
     ],
 )
 def test_a_weaker_gateway_unit_is_refused(text: str) -> None:

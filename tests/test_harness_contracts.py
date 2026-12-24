@@ -3289,7 +3289,7 @@ def test_systemd_gateway_unit_contract() -> None:
         "RuntimeDirectory=sota-agentgateway",
         "RuntimeDirectoryMode=0700",
         "UMask=0077",
-        "LimitCORE=0",
+        "LimitCORE=1",
         "NoNewPrivileges=yes",
         "Environment=PATH=/usr/local/bin:/usr/bin:/bin",
         "Environment=NO_PROXY=127.0.0.1",
