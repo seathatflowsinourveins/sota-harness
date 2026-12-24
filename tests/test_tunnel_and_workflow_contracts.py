@@ -5,7 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -37,15 +36,13 @@ def _check_tunnel(plist: dict[str, Any]) -> None:
 
 
 def _check_dbos(config: dict[str, Any]) -> None:
-    assert set(config) == {"name", "language", "system_database_url"}
-    assert config["name"] == "sota-harness"
-    assert config["language"] == "python"
-    url = config["system_database_url"]
-    assert url.startswith("sqlite:///")
-    # A host or a login would be in the netloc. SQLite can also read options from the query.
-    parts = urlsplit(url)
-    assert parts.path.strip("/")
-    assert (parts.netloc, parts.query, parts.fragment) == ("", "", "")
+    assert config["system_database_url"].startswith("sqlite:///")
+    # The prefix alone would also accept `:memory:`, which keeps nothing, or a path in /tmp.
+    assert config == {
+        "name": "sota-harness",
+        "language": "python",
+        "system_database_url": "sqlite:///dbos.sqlite",
+    }
 
 
 def test_tunnel_template_has_only_the_reviewed_keys_and_a_private_error_log() -> None:
@@ -65,7 +62,9 @@ def test_tunnel_template_has_only_the_reviewed_keys_and_a_private_error_log() ->
         {"ThrottleInterval": "10"},
     ],
 )
-def test_a_changed_tunnel_template_is_refused(change: dict[str, Any]) -> None:
+def test_an_extra_key_or_wrong_value_in_the_tunnel_template_is_refused(
+    change: dict[str, Any],
+) -> None:
     plist = plistlib.loads(TUNNEL_TEMPLATE.read_bytes())
     with pytest.raises(AssertionError):
         _check_tunnel(plist | change)
@@ -79,7 +78,7 @@ def test_tunnel_template_passes_plutil() -> None:
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-def test_dbos_config_uses_only_a_local_sqlite_database() -> None:
+def test_dbos_config_uses_only_the_reviewed_sqlite_file() -> None:
     _check_dbos(yaml.safe_load(DBOS_CONFIG.read_text(encoding="utf-8")))
 
 
@@ -93,6 +92,8 @@ def test_dbos_config_uses_only_a_local_sqlite_database() -> None:
         {"system_database_url": "sqlite://db.example.com/dbos.sqlite"},
         {"system_database_url": "sqlite:///dbos.sqlite?uri=true"},
         {"system_database_url": "sqlite:///"},
+        {"system_database_url": "sqlite:///:memory:"},
+        {"system_database_url": "sqlite:////tmp/dbos.sqlite"},
     ],
 )
 def test_a_changed_dbos_config_is_refused(change: dict[str, Any]) -> None:
