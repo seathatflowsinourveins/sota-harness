@@ -54,15 +54,8 @@ AGENT_ANSWERS: dict[str, list[dict[str, object]]] = {
 }
 # At least one value of each JSON type.
 JSON_VALUES: list[object] = [None, True, False, 1, 1.5, "text", [], {}]
-JSON_TYPES: dict[type, str] = {
-    type(None): "null",
-    bool: "boolean",
-    int: "integer",
-    float: "number",
-    str: "string",
-    list: "array",
-    dict: "object",
-}
+# "integer" comes first, because every integer is a "number" too.
+JSON_TYPES = ("null", "boolean", "integer", "number", "string", "array", "object")
 # All that an SQL comment may contain if it says "password": words and names without a digit,
 # numbers of up to three digits, and the references below. Everything else is refused, such as a
 # quote, an assigned value, a colon, and a word with a digit.
@@ -83,6 +76,12 @@ PASSWORD_PROSE = re.compile(
     ) [.,;!?)]* (?:\ |$) )*
     """,
     re.IGNORECASE | re.VERBOSE,
+)
+# The only long hashes that a comment may contain: a Git commit ID after a word that introduces it,
+# and an image digest.
+KNOWN_HASH = re.compile(
+    r"\b(?:(?:commits?|sha|revision|by|from|in|see|since)[ :(]+[0-9a-f]{40}|sha256:[0-9a-f]{64})\b",
+    re.IGNORECASE,
 )
 
 
@@ -135,34 +134,41 @@ def _answer_validator(name: str) -> Validator:
 
 
 def _gives_a_password_away(comment: str) -> bool:
-    """Refuse 64 hexadecimal digits, the format of the generator, and all but prose on a password.
+    """Refuse 32 hexadecimal digits in a row without a known label, and all but prose on a password.
 
-    A digest after `sha256:` is fine. Two kinds of passwords are not found: one that looks like a
-    word or a short number in a normal sentence, such as "the password is changeme", and one in a
-    sentence of its own that does not say "password".
+    The generator writes 64 digits, and 32 also find one that is split over two lines. Two kinds of
+    passwords are not found: one that looks like a word or a short number in a normal sentence, such
+    as "the password is changeme", and one in a sentence of its own that does not say "password".
     """
-    if re.search(r"(?<!sha256:)(?<![0-9a-f])[0-9a-f]{64}", comment, re.IGNORECASE):
-        return True
     text = " ".join(re.sub(r"^\s*--", " ", comment, flags=re.MULTILINE).split())
+    if re.search(r"[0-9a-f]{32}", KNOWN_HASH.sub("", text), re.IGNORECASE):
+        return True
     return "password" in text.lower() and PASSWORD_PROSE.fullmatch(text) is None
 
 
-def _accepted_types(rule: dict[str, Any]) -> set[str]:
+def _type_limits(rule: Any) -> Any:
+    """Keep only what limits the type of a field, because `minimum: 5` would hide a number."""
+    if not isinstance(rule, dict):
+        return rule
+    limits = {key: rule[key] for key in ("type", "enum") if key in rule}
+    if "anyOf" in rule:
+        limits["anyOf"] = [_type_limits(option) for option in rule["anyOf"]]
+    return limits
+
+
+def _json_type(value: object) -> str:
+    return next(n for n in JSON_TYPES if Draft202012Validator({"type": n}).is_valid(value))
+
+
+def _accepted_types(rule: Any) -> set[str]:
     """Return the JSON types that the rule of a field can accept.
 
     Only `type`, `enum` and `anyOf` count as limits. A field with none of them can accept every
     type here, even if another keyword, such as `$ref`, limits it.
     """
-    types = set(JSON_TYPES.values())
-    if "type" in rule:
-        types = {rule["type"]} if isinstance(rule["type"], str) else set(rule["type"])
-        if "number" in types:
-            types.add("integer")
-    if "enum" in rule:
-        types &= {JSON_TYPES[type(value)] for value in rule["enum"]}
-    if "anyOf" in rule:
-        types &= {name for option in rule["anyOf"] for name in _accepted_types(option)}
-    return types
+    validator = Draft202012Validator(_type_limits(rule))
+    values = [*JSON_VALUES, *(value for found in _find(rule, "enum") for value in found)]
+    return {_json_type(value) for value in values if validator.is_valid(value)}
 
 
 def _find(node: object, key: str) -> Iterator[Any]:
@@ -408,7 +414,7 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
         for field, rule in fields.items():
             # The answers must show every type that the rule accepts. Trying wrong values instead
             # would miss some, such as a number that is only accepted from 5 up.
-            assert _accepted_types(rule) == {JSON_TYPES[type(other[field])] for other in answers}
+            assert _accepted_types(rule) == {_json_type(other[field]) for other in answers}
             assert "required" in broken_rules({k: v for k, v in answer.items() if k != field})
 
 
