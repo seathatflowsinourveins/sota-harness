@@ -1,0 +1,12 @@
+apiVersion: 1
+providers:
+  - name: l10
+    orgId: 1
+    type: file
+    allowUiUpdates: false
+    # If the JSON file is missing, Grafana keeps the dashboard but no longer treats it as provisioned.
+    disableDeletion: true
+    editable: false # Grafana 13.4.1 reads this key but ignores it. allowUiUpdates and the JSON file decide.
+    updateIntervalSeconds: 30 # With 10 or less, Grafana waits for file events, which may not reach a bind mount.
+    options:
+      path: /etc/grafana/provisioning/dashboards/json

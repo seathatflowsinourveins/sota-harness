@@ -192,6 +192,8 @@ COMPOSE = "configs/observability/compose.yaml"
 COLLECTOR = "configs/observability/otel-collector.yaml"
 POSTGRES_INIT = "configs/observability/postgres/init.sql"
 GRAFANA_DATASOURCE = "configs/observability/grafana/datasource.yaml"
+GRAFANA_DASHBOARDS = "configs/observability/grafana/dashboards.yaml"
+GRAFANA_OVERVIEW = "configs/observability/grafana/dashboards/l10-overview.json"
 # network_mode, networks, extends, and "<<" are missing on purpose: with them, a service could
 # listen on the host although it has no ports in the file.
 COMPOSE_SERVICE_KEYS = {
@@ -425,6 +427,8 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "volumes": [
                 "grafana:/var/lib/grafana",
                 "./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/l10.yaml:ro",
+                "./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/l10.yaml:ro",
+                "./grafana/dashboards:/etc/grafana/provisioning/dashboards/json:ro",
             ],
             "depends_on": {"postgres": {"condition": "service_healthy"}},
             "healthcheck": {
@@ -493,6 +497,140 @@ EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
             },
             "secureJsonData": {"password": "$__file{/run/secrets/l10_reader_password}"},
         }
+    ],
+}
+EXPECTED_GRAFANA_DASHBOARDS: dict[str, Any] = {
+    "apiVersion": 1,
+    "providers": [
+        {
+            "name": "l10",
+            "orgId": 1,
+            "type": "file",
+            "allowUiUpdates": False,
+            "disableDeletion": True,
+            "editable": False,
+            "updateIntervalSeconds": 30,
+            "options": {"path": "/etc/grafana/provisioning/dashboards/json"},
+        }
+    ],
+}
+L10_DATASOURCE_REF = {"type": "grafana-postgresql-datasource", "uid": "l10-postgres"}
+EXPECTED_GRAFANA_OVERVIEW: dict[str, Any] = {
+    "uid": "sota-l10-overview",
+    "title": "SOTA L10 PostgreSQL Read-Only Overview",
+    "description": (
+        "State of the l10 database, read as grafana_ro. Row counts are PostgreSQL's estimates."
+    ),
+    "tags": ["l10", "postgresql", "read-only"],
+    "editable": False,
+    "schemaVersion": 42,
+    "time": {"from": "now-1h", "to": "now"},
+    "annotations": {"list": []},
+    "templating": {"list": []},
+    "panels": [
+        {
+            "id": 1,
+            "type": "table",
+            "title": "Active role and read-only default",
+            "datasource": L10_DATASOURCE_REF,
+            "gridPos": {"h": 5, "w": 12, "x": 0, "y": 0},
+            "fieldConfig": {"defaults": {}, "overrides": []},
+            "options": {"showHeader": True},
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": L10_DATASOURCE_REF,
+                    "editorMode": "code",
+                    "format": "table",
+                    "rawQuery": True,
+                    "rawSql": (
+                        "SELECT current_user::text AS role, "
+                        "current_setting('default_transaction_read_only') AS read_only"
+                    ),
+                }
+            ],
+        },
+        {
+            "id": 2,
+            "type": "stat",
+            "title": "PostgreSQL version",
+            "datasource": L10_DATASOURCE_REF,
+            "gridPos": {"h": 5, "w": 12, "x": 12, "y": 0},
+            "fieldConfig": {"defaults": {}, "overrides": []},
+            "options": {
+                "colorMode": "none",
+                "graphMode": "none",
+                "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/.*/", "values": False},
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": L10_DATASOURCE_REF,
+                    "editorMode": "code",
+                    "format": "table",
+                    "rawQuery": True,
+                    "rawSql": "SELECT current_setting('server_version') AS version",
+                }
+            ],
+        },
+        {
+            "id": 3,
+            "type": "stat",
+            "title": "Database size and connections",
+            "datasource": L10_DATASOURCE_REF,
+            "gridPos": {"h": 5, "w": 24, "x": 0, "y": 5},
+            "fieldConfig": {
+                "defaults": {},
+                "overrides": [
+                    {
+                        "matcher": {"id": "byName", "options": "size_bytes"},
+                        "properties": [{"id": "unit", "value": "bytes"}],
+                    }
+                ],
+            },
+            "options": {
+                "colorMode": "none",
+                "graphMode": "none",
+                "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": L10_DATASOURCE_REF,
+                    "editorMode": "code",
+                    "format": "table",
+                    "rawQuery": True,
+                    "rawSql": (
+                        "SELECT pg_database_size(current_database()) AS size_bytes, "
+                        "(SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database()) AS connections"
+                    ),
+                }
+            ],
+        },
+        {
+            "id": 4,
+            "type": "table",
+            "title": "Tables in schema l10 (estimated rows)",
+            "description": "Shows no data as long as the schema has no tables.",
+            "datasource": L10_DATASOURCE_REF,
+            "gridPos": {"h": 10, "w": 24, "x": 0, "y": 10},
+            "fieldConfig": {"defaults": {}, "overrides": []},
+            "options": {"showHeader": True},
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": L10_DATASOURCE_REF,
+                    "editorMode": "code",
+                    "format": "table",
+                    "rawQuery": True,
+                    "rawSql": (
+                        "SELECT schemaname, relname, n_live_tup FROM pg_stat_user_tables "
+                        "WHERE schemaname = 'l10' ORDER BY relname"
+                    ),
+                }
+            ],
+        },
     ],
 }
 EXPECTED_POSTGRES_INIT_BODY = (
@@ -2315,7 +2453,17 @@ def test_banked_gateway_and_eval_contract() -> None:
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
         ("configs/agents/", set(AGENT_SPECS)),
         ("configs/workflows/", {DBOS_CONFIG}),
-        ("configs/observability/", {COMPOSE, COLLECTOR, POSTGRES_INIT, GRAFANA_DATASOURCE}),
+        (
+            "configs/observability/",
+            {
+                COMPOSE,
+                COLLECTOR,
+                POSTGRES_INIT,
+                GRAFANA_DATASOURCE,
+                GRAFANA_DASHBOARDS,
+                GRAFANA_OVERVIEW,
+            },
+        ),
     ):
         tracked = {p for p in _git_tracked_files() if p.startswith(folder)}
         assert tracked == expected, f"Unexpected tracked files: {sorted(tracked ^ expected)}"
@@ -2405,6 +2553,19 @@ def test_observability_stack_has_the_reviewed_values() -> None:
         pytest.fail(f"Unexpected structure in {COLLECTOR}", pytrace=False)
     if not _exact_type_equal(load(GRAFANA_DATASOURCE), EXPECTED_GRAFANA_DATASOURCE):
         pytest.fail(f"Unexpected structure in {GRAFANA_DATASOURCE}", pytrace=False)
+    if not _exact_type_equal(load(GRAFANA_DASHBOARDS), EXPECTED_GRAFANA_DASHBOARDS):
+        pytest.fail(f"Unexpected structure in {GRAFANA_DASHBOARDS}", pytrace=False)
+    overview = (REPO_ROOT / GRAFANA_OVERVIEW).read_text(encoding="utf-8")
+    # Grafana replaces $ expressions in both files, in the JSON as dashboard variables and macros.
+    for rel, text in (
+        (GRAFANA_DASHBOARDS, (REPO_ROOT / GRAFANA_DASHBOARDS).read_text(encoding="utf-8")),
+        (GRAFANA_OVERVIEW, overview),
+    ):
+        assert "$" not in text, f"No $ allowed in {rel}"
+    if not _exact_type_equal(
+        _loads_json_strict(overview, GRAFANA_OVERVIEW), EXPECTED_GRAFANA_OVERVIEW
+    ):
+        pytest.fail(f"Unexpected structure in {GRAFANA_OVERVIEW}", pytrace=False)
     init_body = re.sub(
         r"^--.*\n", "", (REPO_ROOT / POSTGRES_INIT).read_text(encoding="utf-8"), flags=re.MULTILINE
     )

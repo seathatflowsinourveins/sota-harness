@@ -176,7 +176,7 @@ jobs:
           # eval-promptfoo calls no model, so it must give promptfoo no key at all.
           EVAL_PROMPTFOO="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share"
           just --dump --dump-format json | jq -e --arg want "$EVAL_PROMPTFOO" '.recipes["eval-promptfoo"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
-          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/grafana/datasource.yaml","configs/observability/otel-collector.yaml","configs/observability/postgres/init.sql","configs/workflows/dbos-config.yaml"]' >/dev/null
+          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/grafana/dashboards.yaml","configs/observability/grafana/dashboards/l10-overview.json","configs/observability/grafana/datasource.yaml","configs/observability/otel-collector.yaml","configs/observability/postgres/init.sql","configs/workflows/dbos-config.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           # Published container ports are listeners on the host too. The contract tests compare every value in the file.
@@ -490,6 +490,26 @@ jobs:
           # The visitor's query proves that Grafana and PostgreSQL got the same password.
           curl -sS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
             | jq -e '.results.A.frames[0].data.values == [["grafana_ro"]]'
+          # Grafana can be healthy shortly before it has loaded the dashboard, so this request is repeated until then.
+          # Grafana must serve the reviewed file, and only adds an id and a version to it.
+          DASHBOARD="$(mktemp)"
+          CODE="$(curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o "$DASHBOARD" -w '%{http_code}' http://127.0.0.1:3000/api/dashboards/uid/sota-l10-overview)"
+          test "$CODE" = 200
+          jq -e '.meta.provisioned == true and .meta.canSave == false and .dashboard.editable == false' "$DASHBOARD"
+          jq -e --slurpfile file configs/observability/grafana/dashboards/l10-overview.json '(.dashboard | del(.id, .version)) == $file[0]' "$DASHBOARD"
+          # Runs the queries of every panel as a visitor, exactly as the dashboard contains them. The schema is still empty.
+          PANELS="$(jq -ce '.dashboard.panels[] | {from: "now-1h", to: "now", queries: .targets}' "$DASHBOARD")"
+          ANSWER="$(mktemp)"
+          ANSWERS="$(mktemp)"
+          while IFS= read -r PANEL; do
+            CODE="$(curl -sS -o "$ANSWER" -w '%{http_code}' --json "$PANEL" http://127.0.0.1:3000/api/ds/query)"
+            test "$CODE" = 200 || { cat "$ANSWER" >&2; exit 1; }
+            jq -e --argjson p "$PANEL" '(.results | keys) == [$p.queries[].refId] and [.. | objects | keys[] | select(startswith("error"))] == []' "$ANSWER"
+            cat "$ANSWER" >> "$ANSWERS"
+          done <<<"$PANELS"
+          PG_PIN="$(yq -r '.layers.L10_L11.pins.postgres' UPSTREAM_MANIFEST.toml)"
+          jq -se --arg v "$PG_PIN" '[.[].results.A.frames[0].data.values] | length == 4 and .[0] == [["grafana_ro"], ["on"]] and .[1] == [[$v]] and (.[2] | length == 2 and all(.[]; .[0] > 0)) and .[3] == []' "$ANSWERS"
+          rm -f "$DASHBOARD" "$ANSWER" "$ANSWERS"
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' http://127.0.0.1:3000/)"
           test "$CODE" = 301
           POSTGRES="$(docker compose exec -T postgres postgres --version)"
