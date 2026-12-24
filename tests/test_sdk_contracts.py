@@ -667,6 +667,7 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "END $$",
         "REVOKE ALL ON DATABASE l10 FROM PUBLIC",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+        "REVOKE ALL ON DATABASE postgres, template1 FROM PUBLIC",
         "REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), "
         "lo_put(oid, bigint, bytea), lo_open(oid, integer), lowrite(integer, bytea), "
         "lo_truncate(integer, integer), lo_truncate64(integer, bigint), lo_unlink(oid) FROM PUBLIC",
@@ -679,9 +680,11 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "GRANT SELECT ON ALL TABLES IN SCHEMA l10 TO grafana_ro",
         "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 "
         "GRANT SELECT ON TABLES TO grafana_ro",
+        "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
         "ALTER ROLE grafana_ro SET temp_file_limit = '1GB'",
         "ALTER ROLE grafana_ro SET default_transaction_read_only = on",
         "ALTER ROLE grafana_ro SET statement_timeout = '30s'",
+        "ALTER ROLE postgres PASSWORD NULL",
         "COMMIT",
         "",
     ]
