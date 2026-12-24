@@ -18,22 +18,22 @@ tests:
         value: "litellm"
       - type: not-contains
         value: "langchain"
-  # The gateway routes the whole Frontier Triad and names no banned framework.
+  # The gateway routes the whole Frontier Triad (Promptfoo loads YAML as JSON) and names no banned framework.
   - vars:
       prompt: file://../gateway/agentgateway.banked.yaml
     assert:
-      - type: contains
-        value: "anthropic/claude-opus-5-6"
-      - type: contains
-        value: "anthropic/claude-sonnet-5-6"
-      - type: contains
-        value: "openai/gpt-6.3-astra"
-      - type: contains
-        value: "gemini/gemini-4-neon"
-      - type: contains
-        value: "gemini/gemini-4-carbon"
-      - type: contains
-        value: "gemini/gemini-4-hydrogen"
+      - type: regex
+        value: '"name":[ \t]*"anthropic/claude-opus-5-6"'
+      - type: regex
+        value: '"name":[ \t]*"anthropic/claude-sonnet-5-6"'
+      - type: regex
+        value: '"name":[ \t]*"openai/gpt-6\.3-astra"'
+      - type: regex
+        value: '"name":[ \t]*"gemini/gemini-4-neon"'
+      - type: regex
+        value: '"name":[ \t]*"gemini/gemini-4-carbon"'
+      - type: regex
+        value: '"name":[ \t]*"gemini/gemini-4-hydrogen"'
       - type: not-contains
         value: "litellm"
       - type: not-contains
@@ -42,16 +42,16 @@ tests:
         value: "autogen"
       - type: not-contains
         value: "crewai"
-  # The fleet has the two lanes, no broker port, and no key of the removed personal lane.
+  # The fleet has the two active lanes, no broker port, and no key of the removed personal lane.
   - vars:
       prompt: file://../fleet/ORCA_FLEET_MANIFEST.toml
     assert:
-      - type: contains
-        value: 'harness_l0_l10 = "seathatflowsinourveins/sota-harness"'
-      - type: contains
-        value: 'trading_l11 = "seathatflowsinourveins/noesis"'
-      - type: contains
-        value: "mac_broker_ports = 0"
+      - type: regex
+        value: '(?:^|\n)harness_l0_l10 = "seathatflowsinourveins/sota-harness"[ \t]*(?:\r?\n|$)'
+      - type: regex
+        value: '(?:^|\n)trading_l11 = "seathatflowsinourveins/noesis"[ \t]*(?:\r?\n|$)'
+      - type: regex
+        value: '(?:^|\n)mac_broker_ports = 0[ \t]*(?:\r?\n|$)'
       - type: not-contains
         value: "personal"
       - type: not-contains

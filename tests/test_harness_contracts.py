@@ -1731,7 +1731,8 @@ def test_configs_parse_and_stay_loopback_only() -> None:
             assert case["assert"], f"{rel} must define assertions"
             for assertion in case["assert"]:
                 assert set(assertion) == {"type", "value"}, rel
-                assert assertion["type"] in {"contains", "not-contains"}, rel
+                assert assertion["type"] in {"contains", "not-contains", "regex"}, rel
+                assert isinstance(assertion["value"], str), rel
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:

@@ -320,7 +320,7 @@ jobs:
               then $models + [.model] else error("invalid codex profile: \($p)") end' <<<"$PROFILE_JSON")"
           done
           # targets, defaultTest, and model-graded assertions would call models that nothing here checks.
-          EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | length > 0 and all(.[]; (keys == ["assert","vars"]) and (.assert | length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains")))))'
+          EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | length > 0 and all(.[]; (keys == ["assert","vars"]) and (.assert | length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains" or .type == "regex") and (.value | type == "string")))))'
           yq -o=json configs/evals/promptfooconfig.yaml | jq -e "$EVAL_SHAPE_JQ and (.providers == [{id: \"echo\"}])" >/dev/null
           yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -e "$EVAL_SHAPE_JQ" >/dev/null
           # Routes and eval providers must be complete <provider>/<model> pairs approved in the manifest.
