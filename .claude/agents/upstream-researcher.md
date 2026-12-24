@@ -18,7 +18,7 @@ Check every recommendation against:
 
 ## Research Protocol
 
-1. **OSI License & Maintenance First:** Verify license SPDX identifier (reject non-OSI licenses such as `Elastic-2.0`, apart from the two bounded `license_exceptions` in `UPSTREAM_MANIFEST.toml`: `just` `CC0-1.0` and the `xerj` prebuilt binary), active maintenance status, and absence of archival or critical unpatched advisories.
+1. **OSI License & Maintenance First:** Verify license SPDX identifier (reject non-OSI licenses such as `Elastic-2.0`, apart from the two bounded `license_exceptions` named above), active maintenance status, and absence of archival or critical unpatched advisories.
 2. **Primary-Source Verification:** For every candidate, confirm from live primary sources the release or creation date (`createdAt`/`published_at`), SPDX license, official registry or tag availability, and target runtime and hardware fit. Never rely on memory or secondary summaries. Cite official upstream release pages, immutable version tags, and SHA-256 checksum artifacts for both `darwin-arm64` and `linux-amd64` where applicable.
 3. **Cooldown & Parity:** Note release publication dates relative to `exclude-newer = "7 days"` for lockfile-managed Python packages (distinct from upstream-stable per-machine interactive CLIs).
 4. **Zero Legacy & L11 Isolation:** Never recommend rejected/banned packages listed in `UPSTREAM_MANIFEST.toml`, consumer-OAuth gateway proxies, or changes crossing into `seathatflowsinourveins/noesis` (`L11` live-trading freeze boundary).
