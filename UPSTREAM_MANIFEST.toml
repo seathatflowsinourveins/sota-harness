@@ -107,7 +107,7 @@ candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp"
 name = "Observability & Strict Docs"
 adr = "ADR-0009"
 winners = ["opentelemetry-python", "open-telemetry/opentelemetry-collector-releases", "mlflow/mlflow", "grafana/grafana", "zensical/zensical", "lycheeverse/lychee-action"]
-pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.18.1", mlflow_skinny = "3.18.1", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.6", otel_collector = "0.167.0", grafana = "13.4.1" }
+pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.18.1", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.6", otel_collector = "0.167.0", grafana = "13.4.1" }
 grafana_security_patch_exemption = { version = "13.4.1", published_utc = "2026-12-22T14:37:00Z", cooldown_complete_utc = "2026-12-29T14:37:00Z", cves_fixed = ["CVE-2026-110329", "CVE-2026-111006", "CVE-2026-119063", "CVE-2026-130388", "CVE-2026-130389", "CVE-2026-130404", "CVE-2026-142621"] }
 rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards", "podman", "podman-compose", "kubernetes-sigs/kind", "grafana/alloy", "jaegertracing/jaeger", "grafana/docker-otel-lgtm", "langfuse/langfuse", "Arize-ai/phoenix", "wjdp/htmltest", "raviqqe/muffet", "raviqqe/muffy", "JustinBeckwith/linkinator"]
 

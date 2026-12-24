@@ -13,7 +13,7 @@ services:
     logging: { driver: local }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    image: ghcr.io/mlflow/mlflow:v3.18.1@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607
+    image: ghcr.io/mlflow/mlflow:v3.19.0@sha256:a4d5f76fe30e96644497b5d9ec8956364b73f4a5e6164806df1536926437a056
     hostname: mlflow
     command:
       - mlflow
