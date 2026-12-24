@@ -18,14 +18,14 @@ uv sync --locked --all-groups
 
 ## 2. Run the gates
 
-They don't depend on each other. Each must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
+The first three don't depend on each other. Run `just eval-banked` and `just eval-inspect` only after `just check` has passed, because both use the gateway's real client key. For example, `just check` refuses a `promptfooconfig.banked.yaml` that would send the key to another address. Each gate must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
 | `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
 | `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with `agentgateway` and a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
-| `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A wrong answer or a failed request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
+| `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A failed assertion or request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
 | `just eval-inspect` | Changes to `tests/eval_inspect_banked.py` | A real model answers every sample exactly through the running banked gateway. Only a reported `accuracy` of `1.0` is a pass (ADR-0008): the recipe exits `0` even after wrong answers or failed requests | The same gateway and `fnox` profile, and the synced `uv` environment |
 
 The last two don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
