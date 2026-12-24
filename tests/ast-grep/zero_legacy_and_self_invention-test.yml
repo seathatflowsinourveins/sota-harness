@@ -43,3 +43,82 @@ invalid:
   - import streamlit
   - import dash
   - import ccxt
+---
+id: ban-wildcard-bind
+valid:
+  # Loopback, also with a port, in brackets, or written out.
+  - 'host: 127.0.0.1'
+  - 'host: "127.0.0.1:20128"'
+  - "host: '127.0.0.1'"
+  - 'host: ::1'
+  - 'host: "::1"'
+  - "host: '::1'"
+  - 'hosts: ["127.0.0.1", "::1"]'
+  - 'listen: "[::1]:20128"'
+  - 'url: http://[::1]:20128/v1'
+  - 'host: 0:0:0:0:0:0:0:1'
+  - 'host: "::0:1"'
+  - 'command: serve --host ::1 --port 20128'
+  # Other addresses that contain `::`.
+  - 'net: 10.0.0.0/8'
+  - "run: |\n  NO_PROXY=127.0.0.1,10.0.0.0/8 serve"
+  - 'net: fe80::/10'
+  - 'net: "2001:db8::"'
+  - 'host: "::ffff:127.0.0.1"'
+  # `::` that is no address.
+  - 'type: std::vector'
+  - 'std::vector: type'
+  - '"std::vector": "::std::vector"'
+  - "query: \"SELECT 'x'::text, now()::date\""
+  - 'test: "tests/test_a.py::test_b"'
+  - 'run: echo "::add-mask::x"'
+  - 'classifier: "Programming Language :: Python :: 3"'
+  - 'title: "Teil :: Übersicht"'
+  - '- License :: OSI Approved'
+  - "run: |\n  sed 's/::/_/g' names.txt"
+  - "query: |\n  SELECT 'x'::regrole\n  FROM t"
+  - 'time: "00:00:00"'
+  - 'mac: "00:00:00:00:00:00"'
+  # Comments are no binds.
+  - "# never 0.0.0.0 or ::\nhost: 127.0.0.1  # not 0.0.0.0, [::]:20128, or ::"
+invalid:
+  # The three kinds of scalar on one line.
+  - 'host: 0.0.0.0'
+  - 'host: "0.0.0.0"'
+  - "host: '0.0.0.0'"
+  - 'listen: 0.0.0.0:20128'
+  - 'ports: ["0.0.0.0:20128:20128"]'
+  - 'host: "::"'
+  - "host: '::'"
+  - 'hosts: ["127.0.0.1", "::"]'
+  - 'listen: "[::]:20128"'
+  - "listen: '[::]:20128'"
+  - 'url: http://[::]:20128/v1'
+  # Other spellings of the same address.
+  - 'host: ::0'
+  - 'host: 0::'
+  - 'host: "0::0"'
+  - 'host: 0:0:0:0:0:0:0:0'
+  - 'listen: "[0000:0000:0000:0000:0000:0000:0000:0000]:20128"'
+  - 'listen: :::20128'
+  - 'net: "::/0"'
+  # Inside a command, a default value, or JSON.
+  - 'command: serve --host=0.0.0.0'
+  - 'command: "serve --host :: --port 20128"'
+  - 'command: "uvicorn --host :: app:main"'
+  - 'command: "uvicorn --host=:: app:main"'
+  - 'command: "HOST=:: serve"'
+  - 'command: "jupyter lab --ServerApp.ip :: notebooks"'
+  - 'args: ["--host=::"]'
+  - 'host: "${BIND_HOST:-::}"'
+  - 'env: "{\"host\": \"::\"}"'
+  - "command: |\n  serve --host 0.0.0.0"
+  - "command: >-\n  serve\n  --host ::\n  --port 20128"
+  - "config: |\n  listen [::]:20128;"
+  # Unquoted, `::` is broken YAML or a key, but its author meant a bind.
+  - 'host: ::'
+  - 'listen: [::]:20128'
+  - 'hosts: [::, 127.0.0.1]'
+  - '- ::'
+  - '- --host=::'
+  - 'command: serve --host :: --port 20128'

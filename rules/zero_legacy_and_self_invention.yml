@@ -20,12 +20,32 @@ rule:
 id: ban-wildcard-bind
 language: yaml
 severity: error
-message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
+message: "Wildcard bind (0.0.0.0 or ::) rejected; bind strictly to 127.0.0.1 or ::1."
+utils:
+  # Not the end of another address, as in `10.0.0.0/8`.
+  ipv4-wildcard:
+    regex: '(?:^|[^0-9])0+\.0\.0\.0'
+  # Every spelling of the IPv6 address with only zeros, such as `::`, `0::0`, or `[::]:20128`. The characters around it
+  # must end an address, so `::1`, `fe80::/10`, `std::vector`, and `'x'::text` don't match. A separator that is quoted
+  # on its own, as in `awk -F '::'`, looks the same as an address and is rejected too.
+  ipv6-wildcard:
+    any:
+      - regex: '(?:^|[\s"''=,;@(\[-])(?:(?:0{1,4}:){7}0{1,4}|(?:0{1,4}(?::0{1,4}){0,6})?::(?:0{1,4}(?::0{1,4}){0,6})?)(?:$|[\r\n"''\\,;/)\]}%]|[ \t]+(?:$|[^\s\p{L}\p{N}(]))'
+      # Between two words, `::` is a separator, as in `License :: OSI Approved`, unless `=` or an option comes before it.
+      - regex: '(?:=|(?:^|\s)--?[A-Za-z][\w.-]*[ \t]+)(?:(?:0{1,4}:){7}0{1,4}|(?:0{1,4}(?::0{1,4}){0,6})?::(?:0{1,4}(?::0{1,4}){0,6})?)\s'
+      - regex: '(?:^|[\s"''=,;@/(\[-]):::[0-9]'
+  # YAML reads the second colon of an unquoted `::` as the end of a key, so the scalar keeps only the first one.
+  unquoted-ipv6-wildcard:
+    kind: plain_scalar
+    regex: '(?:^|["''=,;@(\[-]|(?:^|\s)--?[A-Za-z][\w.-]*[ \t]+)(?:0{1,4}(?::0{1,4}){0,6})?:$'
 rule:
   any:
-    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
-    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
-    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    - all:
+        - any: [{ kind: plain_scalar }, { kind: double_quote_scalar }, { kind: single_quote_scalar }, { kind: block_scalar }]
+        - any: [{ matches: ipv4-wildcard }, { matches: ipv6-wildcard }]
+    - matches: unquoted-ipv6-wildcard
 ignores:
   - .github/**
   - rules/**
+  # Its invalid cases are wildcard binds on purpose.
+  - tests/ast-grep/zero_legacy_and_self_invention-test.yml
