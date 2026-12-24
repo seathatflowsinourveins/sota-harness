@@ -13,6 +13,8 @@ DO $$ BEGIN
 END $$;
 REVOKE ALL ON DATABASE l10 FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- By default, every role can connect to these two databases too. Grants don't limit the superuser.
+REVOKE ALL ON DATABASE postgres, template1 FROM PUBLIC;
 -- Table grants don't cover these two: large objects can be stored by any role, and DO blocks run PL/pgSQL code.
 REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), lo_put(oid, bigint, bytea),
   lo_open(oid, integer), lowrite(integer, bytea), lo_truncate(integer, integer), lo_truncate64(integer, bigint),
@@ -27,8 +29,14 @@ GRANT USAGE ON SCHEMA l10 TO grafana_ro;
 -- The first grant covers tables that exist now, the second one only tables that l10_owner creates later.
 GRANT SELECT ON ALL TABLES IN SCHEMA l10 TO grafana_ro;
 ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT SELECT ON TABLES TO grafana_ro;
+-- By default, every role can run a new function. With IN SCHEMA, this statement would have no effect.
+ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
--- Defaults only: a visitor can switch these two off again. The grants above are the protection.
+-- Defaults only: a visitor can store other ones for grafana_ro, change its secret, and use DROP OWNED to remove its
+-- SELECT on tables that l10_owner creates later. That can lock Grafana out, but gives no right to change data.
+-- ADR-0009 has the commands that restore the role.
 ALTER ROLE grafana_ro SET default_transaction_read_only = on;
 ALTER ROLE grafana_ro SET statement_timeout = '30s';
+-- No TCP login as the superuser after this. The image trusts the Unix socket, which the health check uses.
+ALTER ROLE postgres PASSWORD NULL;
 COMMIT;
