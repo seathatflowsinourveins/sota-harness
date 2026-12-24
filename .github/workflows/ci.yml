@@ -181,8 +181,9 @@ jobs:
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           # Published container ports are listeners on the host too. The contract tests compare every value in the file.
           COMPOSE_JSON="$(yq -o=json configs/observability/compose.yaml)"
-          # Only postgres may publish no port. The key list also refuses network_mode, networks, and extends;
-          # yq resolves YAML merge keys ("<<") before jq runs, while the strict Python loader rejects "<<" directly.
+          # Only postgres may publish no port. The key list also refuses network_mode, networks, and extends.
+          # yq 4.55.1 expands alias-based YAML merges and drops inline "<<" mappings before jq runs;
+          # the strict Python loader in tests/test_harness_contracts.py rejects both forms directly.
           COMPOSE_PORTS="$(jq -ec '
             ["cap_drop","command","cpus","depends_on","environment","healthcheck","hostname","image","logging","mem_limit","pids_limit","ports","read_only","restart","secrets","security_opt","user","volumes"] as $known
             | (keys - ["name","secrets","services","volumes"]) as $top
@@ -502,6 +503,7 @@ jobs:
             "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner GRANT INSERT ON TABLES TO grafana_ro" \
             "ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT UPDATE ON TABLES TO PUBLIC" \
             "SET LOCAL ROLE l10_owner; CREATE TABLE l10._probe (x int); RESET ROLE; GRANT UPDATE (x) ON l10._probe TO grafana_ro" \
+            "CREATE SCHEMA pgxtoast; CREATE TABLE pgxtoast._probe (x int); GRANT INSERT ON pgxtoast._probe TO grafana_ro" \
             "ALTER ROLE l10_owner LOGIN" \
             "ALTER ROLE grafana_ro IN DATABASE l10 SET default_transaction_read_only = off"
           do
