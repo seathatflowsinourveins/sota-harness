@@ -361,7 +361,11 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
         ("core.abbrev", "4"),
     ):
         _git(repo, "config", name, value)
-    assert _audit(repo) == (0, f"No leaks in the history of 2 commits in {repo}\n")
+    (repo / "tmp").mkdir()
+    for folder in (str(tmp_path), ".", "tmp/"):
+        expected = (0, f"No leaks in the history of 2 commits in {repo}\n")
+        assert _audit(repo, TMPDIR=folder) == expected, folder
+    assert not [*tmp_path.rglob("audit-secrets.*")], "The recipe must remove its temporary file"
 
 
 def _broken_ref(repo: Path) -> Path:
@@ -462,7 +466,10 @@ def test_audit_secrets_never_fetches_a_missing_object(variable: str, tmp_path: P
     find_missing = ("rev-list", "--all", "--objects", "--missing=print")
     missing = [line for line in _git(partial, *find_missing).splitlines() if line[0] == "?"]
     assert len(missing) == 2
-    # Either variable is enough for a current git. Some versions before 2.45 ignore the first one.
+    # Either variable is enough, but git before 2.45 can ignore the first one.
+    version = [int(number) for number in re.findall(r"[0-9]+", _git(partial, "version"))]
+    if variable == "GIT_ALLOW_PROTOCOL" and version[:2] < [2, 45]:
+        pytest.skip("This git can ignore GIT_NO_LAZY_FETCH")
     git = shutil.which("git")
     assert git is not None, "git CLI is required"
     stub = tmp_path / "bin" / "git"
@@ -474,8 +481,11 @@ def test_audit_secrets_never_fetches_a_missing_object(variable: str, tmp_path: P
     assert [line for line in _git(partial, *find_missing).splitlines() if line[0] == "?"] == missing
 
 
-# `git log` loses its reader, or never runs. Another git command ends well, and nothing is reported.
-@pytest.mark.parametrize("ending", ['"{git}" "$@" | head -n 40', ":"])
+# `git log` loses its reader, fails, or never runs. Another git command ends well, and nothing is
+# reported.
+@pytest.mark.parametrize(
+    "ending", ['"{git}" "$@" | head -n 40', '"{git}" "$@" --no-such-option 2>/dev/null', ":"]
+)
 def test_audit_secrets_fails_if_git_dies_without_a_message(ending: str, tmp_path: Path) -> None:
     repo = _new_repo(tmp_path / "repo")
     for number in range(3):

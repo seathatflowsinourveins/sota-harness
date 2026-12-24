@@ -59,6 +59,8 @@ audit-secrets:
     commits="$(git rev-list --all --count)"
     if [[ "$commits" == 0 ]]; then echo "audit-secrets found no commits" >&2; exit 1; fi
     events="$(mktemp "${TMPDIR:-/tmp}/audit-secrets.XXXXXX")"
+    # Git writes its event log only to an absolute path, and TMPDIR can be a relative one.
+    if [[ "$events" != /* ]]; then events="$PWD/$events"; fi
     trap 'rm -f "$events"' EXIT
     status=0
     output="$(GIT_TRACE2_EVENT="$events" gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml \
