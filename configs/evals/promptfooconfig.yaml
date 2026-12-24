@@ -1,5 +1,6 @@
 # Declarative Promptfoo offline evaluation (echo provider, no model calls).
-description: "sota-harness offline echo fixture smoke check"
+# A `file://` prompt echoes that tracked config, so its assertions check the real file.
+description: "sota-harness offline echo checks of the model routes and the lane boundary"
 
 providers:
   - id: echo
@@ -17,3 +18,53 @@ tests:
         value: "litellm"
       - type: not-contains
         value: "langchain"
+  # The gateway routes the whole Frontier Triad and names no banned framework.
+  - vars:
+      prompt: file://../gateway/agentgateway.banked.yaml
+    assert:
+      - type: contains
+        value: "anthropic/claude-opus-5-6"
+      - type: contains
+        value: "anthropic/claude-sonnet-5-6"
+      - type: contains
+        value: "openai/gpt-6.3-astra"
+      - type: contains
+        value: "gemini/gemini-4-neon"
+      - type: contains
+        value: "gemini/gemini-4-carbon"
+      - type: contains
+        value: "gemini/gemini-4-hydrogen"
+      - type: not-contains
+        value: "litellm"
+      - type: not-contains
+        value: "langchain"
+      - type: not-contains
+        value: "autogen"
+      - type: not-contains
+        value: "crewai"
+  # The fleet has the two lanes, no broker port, and no key of the removed personal lane.
+  - vars:
+      prompt: file://../fleet/ORCA_FLEET_MANIFEST.toml
+    assert:
+      - type: contains
+        value: 'harness_l0_l10 = "seathatflowsinourveins/sota-harness"'
+      - type: contains
+        value: 'trading_l11 = "seathatflowsinourveins/noesis"'
+      - type: contains
+        value: "mac_broker_ports = 0"
+      - type: not-contains
+        value: "personal"
+      - type: not-contains
+        value: "4001"
+      - type: not-contains
+        value: "4002"
+      - type: not-contains
+        value: "7496"
+      - type: not-contains
+        value: "7497"
+      - type: not-contains
+        value: "8796"
+      - type: not-contains
+        value: "8798"
+      - type: not-contains
+        value: "9223"

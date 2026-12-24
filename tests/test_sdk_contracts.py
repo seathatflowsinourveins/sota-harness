@@ -56,6 +56,31 @@ def test_l3_pydantic_ai_typed_output_round_trip() -> None:
     """)
 
 
+def _check_agent_spec(path: str, *output_fields: str) -> None:
+    """Load a spec without and with its key, then run it on `TestModel`, which calls no model."""
+    code = """
+        import os, sys
+        from pydantic_ai import Agent
+        from pydantic_ai.exceptions import UserError
+        from pydantic_ai.models.test import TestModel
+
+        os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+        try:
+            Agent.from_file(sys.argv[1])
+        except UserError as exc:
+            assert "OMNIROUTE_MASTER_API_KEY" in str(exc)
+        else:
+            raise AssertionError("The spec must read the key from the environment")
+        os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
+        agent = Agent.from_file(sys.argv[1])
+        route = (agent.model.model_name, str(agent.model.base_url))
+        assert route == ("gemini/gemini-4-hydrogen", "http://127.0.0.1:20128/v1/")
+        with agent.override(model=TestModel()):
+            assert set(agent.run_sync("Check.").output) == set(sys.argv[2:])
+    """
+    _run_isolated(code, path, *output_fields)
+
+
 def test_l3_agent_spec_uses_the_banked_gateway() -> None:
     reviewed = """
         # Pydantic AI agent spec (ADR-0004). The key is read from the environment: `api_key` accepts
@@ -85,27 +110,45 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
           max_retries: 0
         retries: 1
     """
-    code = """
-        import os, sys
-        from pydantic_ai import Agent
-        from pydantic_ai.exceptions import UserError
-        from pydantic_ai.models.test import TestModel
+    path = _reviewed_config("agents/claim-checker.yaml", reviewed)
+    _check_agent_spec(path, "supported", "quote")
 
-        os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
-        try:
-            Agent.from_file(sys.argv[1])
-        except UserError as exc:
-            assert "OMNIROUTE_MASTER_API_KEY" in str(exc)
-        else:
-            raise AssertionError("The spec must read the key from the environment")
-        os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
-        agent = Agent.from_file(sys.argv[1])
-        route = (agent.model.model_name, str(agent.model.base_url))
-        assert route == ("gemini/gemini-4-hydrogen", "http://127.0.0.1:20128/v1/")
-        with agent.override(model=TestModel()):
-            assert set(agent.run_sync("Check.").output) == {"supported", "quote"}
+
+def test_l3_pin_verifier_spec_uses_the_banked_gateway() -> None:
+    reviewed = """
+        # Pydantic AI agent spec (ADR-0004). The key is read from the environment: `api_key` accepts
+        # no literal value.
+        name: pin-verifier
+        model:
+          name: openai-chat:gemini/gemini-4-hydrogen
+          provider:
+            OpenAICompatible:
+              name: banked-gateway
+              base_url: http://127.0.0.1:20128/v1
+              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+        instructions: >-
+          You get a package, a version, and the text of its primary sources, such as the release
+          page and the license file. Copy the release time of that version and the SPDX identifier
+          of its license, or leave a field empty if the text does not give it. Approve the pin
+          only if the text gives both and the license is OSI-approved. Name the deciding fact as
+          the reason. Take facts about the package only from the given text.
+        output_schema:
+          type: object
+          additionalProperties: false
+          required: [released_at, spdx_license, approved, reason]
+          properties:
+            released_at: { type: string }
+            spdx_license: { type: string }
+            approved: { type: boolean }
+            reason: { type: string }
+        model_settings:
+          timeout: 300
+          # By default, the client repeats a request up to twice after errors such as 429 or 500.
+          max_retries: 0
+        retries: 1
     """
-    _run_isolated(code, _reviewed_config("agents/claim-checker.yaml", reviewed))
+    path = _reviewed_config("agents/pin-verifier.yaml", reviewed)
+    _check_agent_spec(path, "released_at", "spdx_license", "approved", "reason")
 
 
 def test_l4_documented_dbos_commands_use_only_the_config(tmp_path: Path) -> None:
