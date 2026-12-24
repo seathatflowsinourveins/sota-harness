@@ -2,10 +2,20 @@
 /// REVIEW.md, the worktree rule of ADR-0003, and the MASTER and freeze rules of ADR-0010.
 ///
 /// It checks that the written rules hold together. It does not read GitHub, a worktree, or a host,
-/// so it can't show that a real merge or cutover followed them. It models one pull request and one
-/// cutover. It leaves out replacement pull requests, the model slug of a reviewer, commits that
-/// reach `main` after a review, and an owner who takes back the freeze-lift comment after the
-/// cutover has begun.
+/// so it can't show that a real merge or cutover followed them. A `bool` such as `cleanCheckout` or
+/// `oldDelegatesStopped` stands for something that a person or an agent has to check, and the model
+/// takes it as given. The invariants say what must never happen, not that a required step, such as
+/// removing a clean worktree, is ever taken.
+///
+/// It models one pull request with its worktree, and one move of the MASTER. It leaves out:
+/// - Pull request: one that replaces a closed one and inherits its findings and fix rounds, commits
+///   that reach `main` after a review, a second CI run of the same commit, the merge mode, and what
+///   the owner decides after the breaker has triggered.
+/// - Worktree: a remote branch that is deleted after it saved the work, and the owner's review of a
+///   worktree that was kept.
+/// - Cutover: an owner who takes back the freeze-lift comment after the old MASTER has stopped,
+///   what happens to the open items, the cap of 13 bots, the setup of the new host, the MySQL
+///   Retirement Gate, and the checklist for the time after the freeze.
 module harness_invariants {
   // The actions use these two limits, and the contract tests compare them with
   // ORCA_FLEET_MANIFEST.toml. The invariants and the tests below don't use them, so a changed limit
@@ -21,15 +31,25 @@ module harness_invariants {
   pure val FAMILIES = Set(Anthropic, OpenAI, Google)
 
   type PrStatus = Open | Merged | Closed
+  /// One result for all required jobs: Green if every one passed, Red if any failed.
   type CiResult = Pending | Green | Red
   /// Tripped keeps the head on which the breaker triggered.
   type Breaker = Armed | Tripped(int)
-  /// A number stands for a commit SHA. `head` is the commit that the reviewer read.
-  /// `freshBase`: the base was a freshly fetched `refs/remotes/origin/main`, not a local `main`,
-  /// which can be behind. `verdictLine`: the posted verdict starts with the line of REVIEW.md.
+  /// A number stands for a commit SHA. `head` is the commit that the reviewer read. The rest are
+  /// facts about the review itself. The author's worktree doesn't show them: the reviewer can use
+  /// another checkout, and the worktree can change between the review and the merge.
+  /// - `approvedModel`: the model may review. `gemini-helium` may not.
+  /// - `cleanCheckout`: the reviewer read exactly `head`, without uncommitted changes.
+  /// - `readOnly`: the review changed nothing.
+  /// - `freshBase`: the base was a freshly fetched `refs/remotes/origin/main`, not a local `main`,
+  ///   which can be behind.
+  /// - `verdictLine`: the posted verdict starts with the line of REVIEW.md.
   type Review = {
     reviewer: Family,
+    approvedModel: bool,
     coldStart: bool,
+    cleanCheckout: bool,
+    readOnly: bool,
     freshBase: bool,
     verdictLine: bool,
     head: int,
@@ -46,10 +66,13 @@ module harness_invariants {
     breaker: Breaker,
   }
 
-  /// `allCommitsSaved`: every commit is merged or pushed. A removed worktree keeps its last values.
+  /// `clean`: no uncommitted work. Ignored results count as work, but caches, virtual environments,
+  /// and build output don't. `allCommitsSaved`: each commit is in the merged pull request's final
+  /// head, or in a branch or pull request head on the remote. A removed worktree keeps its last
+  /// values.
   type Worktree = { exists: bool, clean: bool, allCommitsSaved: bool }
 
-  /// A Stopped bot can still restart by itself. A Disabled one can't.
+  /// A Stopped bot can still restart by itself. A Disabled one can't, not even after a reboot.
   type Bot = Running | Stopped | Disabled
 
   /// A comment on noesis#622, with everything that ADR-0010 asks about it. Any GitHub user can post
@@ -63,7 +86,18 @@ module harness_invariants {
     withdrawn: bool,
     agentAccountInUse: bool,
   }
-  type Cutover = { comments: Set[Comment], oldMaster: Bot, newMaster: Bot, l11CutOver: bool }
+  /// `openItemsAssigned`: the owner has decided who finishes the open items of the old bots.
+  /// `oldDelegatesStopped`: it is confirmed that no other bot still acts for the old MASTER.
+  /// `l11CutOver`: ADR-0010 names only the freeze-lift comment as its condition. The model is
+  /// stricter and also asks for everything that has to be true of the old MASTER.
+  type Cutover = {
+    comments: Set[Comment],
+    openItemsAssigned: bool,
+    oldMaster: Bot,
+    oldDelegatesStopped: bool,
+    newMaster: Bot,
+    l11CutOver: bool,
+  }
 
   /// The only comment that lifts the freeze.
   pure val FREEZE_LIFT_COMMENT: Comment = {
@@ -91,20 +125,31 @@ module harness_invariants {
       breaker: Armed,
     },
     worktree' = { exists: true, clean: true, allCommitsSaved: true },
-    cutover' = { comments: Set(), oldMaster: Running, newMaster: Disabled, l11CutOver: false },
+    cutover' = {
+      comments: Set(),
+      openItemsAssigned: false,
+      oldMaster: Running,
+      oldDelegatesStopped: false,
+      newMaster: Disabled,
+      l11CutOver: false,
+    },
   }
 
   // ---------------------------------------------------------------------------------------------
   // Pull request: opposite-family review and fix circuit breaker (REVIEW.md)
   // ---------------------------------------------------------------------------------------------
 
-  /// A review counts only for the exact head, against a fresh base, from a cold start, with its
-  /// verdict line, and from a family that wrote nothing in the pull request.
+  /// A review counts only if it read the exact head from a clean checkout, changed nothing, used a
+  /// fresh base and a cold start, has its verdict line, and is by an approved model of a family
+  /// that wrote nothing in the pull request.
   pure def counts(p: PullRequest, r: Review): bool = and {
     r.head == p.head,
+    r.cleanCheckout,
+    r.readOnly,
     r.freshBase,
     r.coldStart,
     r.verdictLine,
+    r.approvedModel,
     SAME_FAMILY_WAIVER_PERMITTED or not(p.authors.contains(r.reviewer)),
   }
 
@@ -146,7 +191,10 @@ module harness_invariants {
   /// A review that follows REVIEW.md, except that its reviewer may be of an author's family.
   def properReview(reviewer: Family, p0: int, p1: int): Review = {
     reviewer: reviewer,
+    approvedModel: true,
     coldStart: true,
+    cleanCheckout: true,
+    readOnly: true,
     freshBase: true,
     verdictLine: true,
     head: pr.head,
@@ -227,7 +275,9 @@ module harness_invariants {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Cutover: one MASTER at a time, and nothing before the freeze-lift comment (ADR-0010)
+  // Cutover: one MASTER at a time, and nothing before the freeze-lift comment (ADR-0010). The new
+  // MASTER starts only after the owner has assigned the open items, the old MASTER can't restart,
+  // and no other bot still acts for it.
   // ---------------------------------------------------------------------------------------------
 
   action setCutover(changed: Cutover): bool = all {
@@ -251,7 +301,7 @@ module harness_invariants {
     setCutover({ ...cutover, comments: cutover.comments.union(Set(comment)) })
 
   /// The owner hides every comment, or withdraws it in a later one. ADR-0010 doesn't say what
-  /// follows once the cutover has begun, so the model allows this only before.
+  /// follows once the old MASTER has stopped, so the model allows this only while it runs.
   action takeBackComments(hide: bool): bool = all {
     cutover.oldMaster == Running,
     cutover.newMaster == Disabled,
@@ -264,8 +314,15 @@ module harness_invariants {
     }),
   }
 
+  action assignOpenItems = all {
+    freezeLifted(cutover),
+    not(cutover.openItemsAssigned),
+    setCutover({ ...cutover, openItemsAssigned: true }),
+  }
+
   action stopOldMaster = all {
     freezeLifted(cutover),
+    cutover.openItemsAssigned,
     cutover.oldMaster == Running,
     setCutover({ ...cutover, oldMaster: Stopped }),
   }
@@ -280,9 +337,19 @@ module harness_invariants {
     setCutover({ ...cutover, oldMaster: Running }),
   }
 
-  action startNewMaster = all {
-    freezeLifted(cutover), // Follows from the next line, but the rule names it.
+  /// Disabling the old MASTER doesn't stop the bots that act for it, so this is a step of its own.
+  /// It comes after, because an old MASTER that can restart can also use them again.
+  action confirmOldDelegatesStopped = all {
     cutover.oldMaster == Disabled,
+    not(cutover.oldDelegatesStopped),
+    setCutover({ ...cutover, oldDelegatesStopped: true }),
+  }
+
+  action startNewMaster = all {
+    // The first two follow from the third, but the rule names them.
+    freezeLifted(cutover),
+    cutover.oldMaster == Disabled,
+    cutover.oldDelegatesStopped,
     cutover.newMaster == Disabled,
     setCutover({ ...cutover, newMaster: Running }),
   }
@@ -303,16 +370,26 @@ module harness_invariants {
   }
 
   action cutOverL11 = all {
-    freezeLifted(cutover), // As in startNewMaster.
+    // As in startNewMaster.
+    freezeLifted(cutover),
     cutover.oldMaster == Disabled,
+    cutover.oldDelegatesStopped,
     setCutover({ ...cutover, l11CutOver: true }),
   }
 
-  /// The old MASTER starts again, which also takes back the L11 cutover.
+  /// The old MASTER starts again, which also takes back the L11 cutover. ADR-0010 doesn't describe
+  /// another cutover after that. The model takes it from the first step, because other bots can act
+  /// for the old MASTER again and there can be new open items.
   action rollBack = all {
     cutover.oldMaster == Disabled,
     cutover.newMaster == Disabled,
-    setCutover({ ...cutover, oldMaster: Running, l11CutOver: false }),
+    setCutover({
+      ...cutover,
+      openItemsAssigned: false,
+      oldMaster: Running,
+      oldDelegatesStopped: false,
+      l11CutOver: false,
+    }),
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -325,7 +402,10 @@ module harness_invariants {
     pr.status == Open,
     {
       nondet reviewer = FAMILIES.oneOf()
+      nondet approvedModel = Set(true, false).oneOf()
       nondet coldStart = Set(true, false).oneOf()
+      nondet cleanCheckout = Set(true, false).oneOf()
+      nondet readOnly = Set(true, false).oneOf()
       nondet freshBase = Set(true, false).oneOf()
       nondet verdictLine = Set(true, false).oneOf()
       nondet reviewedHead = 1.to(pr.head).oneOf()
@@ -333,7 +413,10 @@ module harness_invariants {
       nondet p1 = 0.to(1).oneOf()
       postReview({
         reviewer: reviewer,
+        approvedModel: approvedModel,
         coldStart: coldStart,
+        cleanCheckout: cleanCheckout,
+        readOnly: readOnly,
         freshBase: freshBase,
         verdictLine: verdictLine,
         head: reviewedHead,
@@ -366,7 +449,10 @@ module harness_invariants {
     val proper = properReview(reviewer, 0, p1)
     nondet nearMiss = Set(
       { ...proper, reviewer: author },
+      { ...proper, approvedModel: false },
       { ...proper, coldStart: false },
+      { ...proper, cleanCheckout: false },
+      { ...proper, readOnly: false },
       { ...proper, freshBase: false },
       { ...proper, verdictLine: false },
     ).oneOf()
@@ -397,29 +483,36 @@ module harness_invariants {
     { ...FREEZE_LIFT_COMMENT, agentAccountInUse: false },
   )
 
-  action cutoverStep = {
+  action commentStep = {
     nondet nearMiss = NEAR_MISS_COMMENTS.oneOf()
     nondet hide = Set(true, false).oneOf()
     any {
       commentOnFreeze(nearMiss),
       commentOnFreeze(FREEZE_LIFT_COMMENT),
       takeBackComments(hide),
-      stopOldMaster,
-      disableOldMaster,
-      oldMasterRestartsByItself,
-      startNewMaster,
-      stopNewMaster,
-      disableNewMaster,
-      newMasterRestartsByItself,
-      cutOverL11,
-      rollBack,
     }
+  }
+
+  /// Apart from the comments, so that random runs get far enough to start the new MASTER.
+  action cutoverStep = any {
+    assignOpenItems,
+    stopOldMaster,
+    disableOldMaster,
+    oldMasterRestartsByItself,
+    confirmOldDelegatesStopped,
+    startNewMaster,
+    stopNewMaster,
+    disableNewMaster,
+    newMasterRestartsByItself,
+    cutOverL11,
+    rollBack,
   }
 
   action step = any {
     pullRequestStep,
     usualPullRequestStep,
     worktreeStep,
+    commentStep,
     cutoverStep,
   }
 
@@ -427,13 +520,16 @@ module harness_invariants {
   // Invariants. They restate the rules without the limits and conditions that the actions use.
   // ---------------------------------------------------------------------------------------------
 
-  /// Cold-start reviews of exactly the current head against a fresh base, with a verdict line, by a
-  /// family that wrote nothing in the PR.
+  /// Cold-start, read-only reviews of a clean checkout of exactly the current head, against a fresh
+  /// base, with a verdict line, by an approved model of a family that wrote nothing in the PR.
   val validReviews = pr.reviews.filter(r => and {
     r.head == pr.head,
+    r.cleanCheckout,
+    r.readOnly,
     r.freshBase,
     r.coldStart,
     r.verdictLine,
+    r.approvedModel,
     not(pr.authors.contains(r.reviewer)),
   })
 
@@ -470,13 +566,21 @@ module harness_invariants {
 
   val nothingChangesDuringFreeze = not(cutover.comments.contains(FREEZE_LIFT_COMMENT)) implies and {
     cutover.oldMaster == Running,
+    not(cutover.oldDelegatesStopped),
     cutover.newMaster == Disabled,
     not(cutover.l11CutOver),
   }
 
-  /// A new MASTER that is only stopped can restart, so the old one must stay disabled for it too.
-  val cutoverNeedsOldMasterDisabled =
-    (cutover.l11CutOver or cutover.newMaster != Disabled) implies cutover.oldMaster == Disabled
+  /// The steps of ADR-0010 in their order. A new MASTER that is only stopped can restart, so for it
+  /// too the old one must stay disabled and the bots that acted for the old one stopped.
+  val cutoverKeepsItsOrder = and {
+    cutover.oldMaster != Running implies cutover.openItemsAssigned,
+    cutover.oldDelegatesStopped implies cutover.oldMaster == Disabled,
+    (cutover.l11CutOver or cutover.newMaster != Disabled) implies and {
+      cutover.oldMaster == Disabled,
+      cutover.oldDelegatesStopped,
+    },
+  }
 
   val allInvariants = and {
     mergeNeedsOppositeFamilyReview,
@@ -486,7 +590,7 @@ module harness_invariants {
     destroyLosesNoWork,
     atMostOneMaster,
     nothingChangesDuringFreeze,
-    cutoverNeedsOldMasterDisabled,
+    cutoverKeepsItsOrder,
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -527,30 +631,69 @@ module harness_invariants {
   run reviewByLaterAuthorIsRejectedTest =
     init.then(push(Google)).then(finishCi(Green)).then(review(Google, 0, 0)).then(merge.fail())
 
+  /// This is what REVIEW.md says about `gemini-helium`.
+  run reviewByModelWithoutApprovalIsRejectedTest =
+    init.then(finishCi(Green))
+      .then(postReview({ ...properReview(Google, 0, 0), approvedModel: false })).then(merge.fail())
+
   run warmStartReviewIsRejectedTest =
     init.then(finishCi(Green))
       .then(postReview({ ...properReview(OpenAI, 0, 0), coldStart: false })).then(merge.fail())
+
+  /// The author's worktree is clean here. Only the reviewer's checkout isn't.
+  run dirtyCheckoutReviewIsRejectedTest =
+    init.then(finishCi(Green))
+      .then(postReview({ ...properReview(OpenAI, 0, 0), cleanCheckout: false }))
+      .expect(worktree.clean).then(merge.fail())
+
+  run reviewThatChangedSomethingIsRejectedTest =
+    init.then(finishCi(Green))
+      .then(postReview({ ...properReview(OpenAI, 0, 0), readOnly: false })).then(merge.fail())
+
+  /// Later edits by the author don't change what the reviewer read, and the merge leaves them out.
+  run editsAfterTheReviewDoNotBlockMergeTest =
+    init.then(finishCi(Green)).then(review(OpenAI, 0, 0)).then(editFiles).then(merge)
+      .expect(pr.status == Merged and not(worktree.clean) and allInvariants)
 
   run staleBaseReviewIsRejectedTest =
     init.then(finishCi(Green))
       .then(postReview({ ...properReview(OpenAI, 0, 0), freshBase: false })).then(merge.fail())
 
-  /// No action merges like this. It shows that the invariant would notice.
-  run invariantRefusesStaleBaseMergeTest =
-    init.then(all {
-      pr' = {
-        ...pr,
-        status: Merged,
-        ci: Green,
-        reviews: Set({ ...properReview(OpenAI, 0, 0), freshBase: false }),
-      },
-      worktree' = worktree,
-      cutover' = cutover,
-    }).expect(not(mergeNeedsOppositeFamilyReview))
-
   run reviewWithoutVerdictLineIsRejectedTest =
     init.then(finishCi(Green))
       .then(postReview({ ...properReview(OpenAI, 0, 0), verdictLine: false })).then(merge.fail())
+
+  /// Merges with this one review, whatever it says. No step does this.
+  action mergeUnchecked(r: Review): bool = all {
+    pr' = { ...pr, status: Merged, ci: Green, reviews: Set(r) },
+    worktree' = worktree,
+    cutover' = cutover,
+  }
+
+  /// The invariants notice each condition by itself, and accept the review that meets them all.
+  run invariantRefusesMergeWithoutProperReviewTest =
+    init.then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), head: 0 }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), cleanCheckout: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), readOnly: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), freshBase: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), coldStart: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), verdictLine: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked({ ...properReview(OpenAI, 0, 0), approvedModel: false }))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked(properReview(Anthropic, 0, 0)))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked(properReview(OpenAI, 1, 0)))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked(properReview(OpenAI, 0, 1)))
+      .expect(not(allInvariants))
+      .then(mergeUnchecked(properReview(OpenAI, 0, 0)))
+      .expect(allInvariants)
 
   run p0BlocksMergeTest =
     init.then(finishCi(Green)).then(review(OpenAI, 1, 0)).then(merge.fail())
@@ -614,79 +757,125 @@ module harness_invariants {
     init.then(close).then(editFiles).then(commitWithoutPush).then(saveToOtherBranch)
       .then(destroyWorktree).expect(not(worktree.exists) and allInvariants)
 
+  /// The steps of the cutover. None may be possible without the freeze-lift comment.
+  action anyCutoverStep = any {
+    assignOpenItems,
+    stopOldMaster,
+    disableOldMaster,
+    confirmOldDelegatesStopped,
+    startNewMaster,
+    cutOverL11,
+  }
+
   run liftFreeze = init.then(commentOnFreeze(FREEZE_LIFT_COMMENT))
 
+  run disableOldMasterAfterFreeze =
+    liftFreeze.then(assignOpenItems).then(stopOldMaster).then(disableOldMaster)
+
+  run prepareNewMaster = disableOldMasterAfterFreeze.then(confirmOldDelegatesStopped)
+
   run cutoverTest =
-    liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster).then(cutOverL11)
+    prepareNewMaster.then(startNewMaster).then(cutOverL11)
       .expect(cutover.newMaster == Running and cutover.l11CutOver and allInvariants)
 
-  run nothingStartsDuringFreezeTest =
-    init.then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+  run nothingStartsDuringFreezeTest = init.then(anyCutoverStep.fail())
 
   // One test for each condition that a comment can miss.
   run commentWithOtherWordingLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, exactFirstLine: false }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
   run commentBeforeTheDateLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, dateCounts: false }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
   run commentByAnotherAuthorLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, ownerWroteIt: false }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
   run editedCommentLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, edited: true }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
   run hiddenCommentLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, isMinimized: true }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
-  /// No action stops the old MASTER like this. It shows that the invariant would notice.
+  /// No action stops the old MASTER like this. It shows that the invariants would notice.
   run invariantRefusesHiddenCommentTest =
     init.then(setCutover({
       ...cutover,
       comments: Set({ ...FREEZE_LIFT_COMMENT, isMinimized: true }),
+      openItemsAssigned: true,
       oldMaster: Stopped,
-    })).expect(not(nothingChangesDuringFreeze))
+    })).expect(not(allInvariants))
 
   run withdrawnCommentLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, withdrawn: true }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
   run commentBeforeTheAgentAccountLiftsNothingTest =
     init.then(commentOnFreeze({ ...FREEZE_LIFT_COMMENT, agentAccountInUse: false }))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+      .then(anyCutoverStep.fail())
 
+  // The items are assigned here, so only the freeze still keeps the old MASTER from being stopped.
   run hidingTheCommentLaterRestoresTheFreezeTest =
-    liftFreeze.then(takeBackComments(true))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+    liftFreeze.then(assignOpenItems).then(takeBackComments(true)).then(anyCutoverStep.fail())
 
   run withdrawingTheCommentLaterRestoresTheFreezeTest =
-    liftFreeze.then(takeBackComments(false))
-      .then(any { stopOldMaster, startNewMaster, cutOverL11 }.fail())
+    liftFreeze.then(assignOpenItems).then(takeBackComments(false)).then(anyCutoverStep.fail())
+
+  run stopBeforeOpenItemsAreAssignedIsRejectedTest = liftFreeze.then(stopOldMaster.fail())
 
   run cutoverWhileOldMasterRunsIsRejectedTest =
-    liftFreeze.then(any { startNewMaster, cutOverL11 }.fail())
+    liftFreeze.then(assignOpenItems)
+      .then(any { confirmOldDelegatesStopped, startNewMaster, cutOverL11 }.fail())
 
   run cutoverWhileOldMasterCanRestartIsRejectedTest =
-    liftFreeze.then(stopOldMaster).then(any { startNewMaster, cutOverL11 }.fail())
+    liftFreeze.then(assignOpenItems).then(stopOldMaster)
+      .then(any { confirmOldDelegatesStopped, startNewMaster, cutOverL11 }.fail())
+
+  /// The old MASTER can't restart here, but another bot may still act for it.
+  run cutoverWithoutDelegateConfirmationIsRejectedTest =
+    disableOldMasterAfterFreeze.expect(cutover.oldMaster == Disabled and allInvariants)
+      .then(any { startNewMaster, cutOverL11 }.fail())
+
+  // No action skips a step like these four. They show that the invariants would notice.
+  run invariantRefusesStopBeforeOpenItemsAreAssignedTest =
+    liftFreeze.then(setCutover({ ...cutover, oldMaster: Stopped }))
+      .expect(not(allInvariants))
+
+  run invariantRefusesNewMasterWithoutDelegateConfirmationTest =
+    disableOldMasterAfterFreeze.then(setCutover({ ...cutover, newMaster: Running }))
+      .expect(not(allInvariants))
+
+  run invariantRefusesL11CutoverWithoutDelegateConfirmationTest =
+    disableOldMasterAfterFreeze.then(setCutover({ ...cutover, l11CutOver: true }))
+      .expect(not(allInvariants))
+
+  run invariantRefusesOldDelegateConfirmationAfterRestartTest =
+    prepareNewMaster.then(setCutover({ ...cutover, oldMaster: Running }))
+      .expect(not(allInvariants))
 
   run secondNewMasterIsRejectedTest =
-    liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster)
-      .then(startNewMaster.fail())
+    prepareNewMaster.then(startNewMaster).then(startNewMaster.fail())
 
   run rollBackTest =
-    liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster).then(cutOverL11)
+    prepareNewMaster.then(startNewMaster).then(cutOverL11)
       .then(stopNewMaster).then(disableNewMaster).then(rollBack)
       .expect(cutover.oldMaster == Running and not(cutover.l11CutOver) and allInvariants)
 
+  run stopAfterRollBackNeedsNewAssignmentTest =
+    prepareNewMaster.then(rollBack).then(stopOldMaster.fail())
+
+  run cutoverAfterRollBackNeedsNewDelegateConfirmationTest =
+    prepareNewMaster.then(rollBack)
+      .then(assignOpenItems).then(stopOldMaster).then(disableOldMaster)
+      .then(any { startNewMaster, cutOverL11 }.fail())
+
   run rollBackWhileNewMasterRunsIsRejectedTest =
-    liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster).then(rollBack.fail())
+    prepareNewMaster.then(startNewMaster).then(rollBack.fail())
 
   run rollBackWhileNewMasterCanRestartIsRejectedTest =
-    liftFreeze.then(stopOldMaster).then(disableOldMaster).then(startNewMaster).then(stopNewMaster)
-      .then(rollBack.fail())
+    prepareNewMaster.then(startNewMaster).then(stopNewMaster).then(rollBack.fail())
 }

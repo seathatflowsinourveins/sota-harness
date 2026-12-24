@@ -4073,9 +4073,12 @@ def test_quint_spec_has_the_checked_limits_and_observations(tmp_path: Path) -> N
             ("pure def counts(", line, "--invariant=allInvariants")
             for line in (
                 "r.head == p.head,",
+                "r.cleanCheckout,",
+                "r.readOnly,",
                 "r.freshBase,",
                 "r.coldStart,",
                 "r.verdictLine,",
+                "r.approvedModel,",
                 "SAME_FAMILY_WAIVER_PERMITTED or not(p.authors.contains(r.reviewer)),",
             )
         ),
@@ -4091,7 +4094,15 @@ def test_quint_spec_has_the_checked_limits_and_observations(tmp_path: Path) -> N
                 "comment.agentAccountInUse,",
             )
         ),
-        ("action cutoverStep = {", "startNewMaster,", "--observation=newMasterRuns"),
+        *(
+            (f"action {action} = all {{", line, "--invariant=allInvariants")
+            for action, line in (
+                ("stopOldMaster", "cutover.openItemsAssigned,"),
+                ("startNewMaster", "cutover.oldDelegatesStopped,"),
+                ("cutOverL11", "cutover.oldDelegatesStopped,"),
+            )
+        ),
+        ("action cutoverStep = any {", "startNewMaster,", "--observation=newMasterRuns"),
     ],
 )
 def test_quint_gate_fails_without_a_condition_or_a_step(
