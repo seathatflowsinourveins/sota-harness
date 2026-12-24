@@ -484,6 +484,8 @@ jobs:
           # MLflow has no login, so it must refuse a foreign Host header. Grafana must refuse a password sent to /login.
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' 'http://127.0.0.1:5001/api/2.0/mlflow/experiments/get?experiment_id=0')"
           test "$CODE" = 403
+          # MLflow's root file system must be read-only, and its /tmp writable.
+          docker compose exec -T mlflow sh -c 'touch /tmp/ci && ! touch /ci'
           # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.
           PINS="$(yq -o=json '.layers.L9.pins' UPSTREAM_MANIFEST.toml)"
           MLFLOW="$(curl -fsS http://127.0.0.1:5001/version)"

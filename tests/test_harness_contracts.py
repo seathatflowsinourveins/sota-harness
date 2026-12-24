@@ -281,6 +281,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607"
             ),
             "hostname": "mlflow",
+            "read_only": True,
             "command": [
                 "mlflow",
                 "server",
@@ -300,7 +301,10 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "cpus": 2,
             "pids_limit": 512,
             "ports": [{"host_ip": "127.0.0.1", "published": "5001", "target": 5000}],
-            "volumes": ["mlflow:/mlflow"],
+            "volumes": [
+                "mlflow:/mlflow",
+                {"type": "tmpfs", "target": "/tmp", "tmpfs": {"size": "256m"}},  # noqa: S108
+            ],
             "healthcheck": {
                 "test": [
                     "CMD",
