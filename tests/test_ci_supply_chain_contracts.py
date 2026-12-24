@@ -6,6 +6,7 @@ They work offline, so they can't tell whether a SHA or digest belongs to the ver
 """
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from test_harness_contracts import COMPOSE, REPO_ROOT, _load_yaml_mapping, _load
 WORKFLOWS = {
     path.name: path.read_text(encoding="utf-8")
     for path in sorted((REPO_ROOT / ".github/workflows").iterdir())
-    if path.suffix in {".yml", ".yaml"}
+    if path.name.endswith((".yml", ".yaml"))
 }
 # Every job of every workflow, so a new file, job, or permission needs a review here first.
 READ_ONLY = {"contents": "read"}
@@ -24,8 +25,9 @@ JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
 }
-# The comment names a full version, because a tag such as `v7` moves from release to release.
-PINNED_USE = re.compile(r"[\w-]+/[\w./-]+@[0-9a-f]{40} +# v\d+\.\d+\.\d+ *", re.ASCII)
+# The comment names a full version, because a tag such as `v7` moves from release to release. The
+# value stands on its own line, so an anchor before it or a flow mapping around it is refused.
+PINNED_USE = re.compile(r"""(["']?)[\w-]+/[\w./-]+@[0-9a-f]{40}\1 +# v\d+\.\d+\.\d+ *""", re.ASCII)
 PINNED_IMAGE = re.compile(r"[\w./:-]+@sha256:[0-9a-f]{64}", re.ASCII)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 HARDENED = {"uses": f"step-security/harden-runner@{SHA}", "with": {"egress-policy": "audit"}}
@@ -37,18 +39,23 @@ def _workflow(text: str) -> dict[Any, Any]:
     return workflow
 
 
+def _entries(node: yaml.Node | None) -> dict[Any, yaml.Node]:
+    return {k.value: v for k, v in node.value} if isinstance(node, yaml.MappingNode) else {}
+
+
+def _steps(node: yaml.Node | None) -> Iterator[yaml.Node]:
+    """Yield every step, also inside `parallel` groups. A group in itself is a RecursionError."""
+    for step in node.value if isinstance(node, yaml.SequenceNode) else []:
+        yield step
+        yield from _steps(_entries(step).get("parallel"))
+
+
 def _uses(text: str) -> list[str]:
-    """Return every `uses` value at any depth with the rest of its line, as YAML drops comments."""
-    found, nodes = [], [yaml.compose(text, Loader=yaml.SafeLoader)]
-    while nodes:
-        node = nodes.pop()
-        if isinstance(node, yaml.SequenceNode):
-            nodes += node.value
-        elif isinstance(node, yaml.MappingNode):
-            nodes += [value for _, value in node.value]
-            starts = [value.start_mark.index for key, value in node.value if key.value == "uses"]
-            found += [text[start:].partition("\n")[0] for start in starts]
-    return found
+    """Return the `uses` of each job and step with the rest of its line, as YAML drops comments."""
+    jobs = _entries(_entries(yaml.compose(text, Loader=yaml.SafeLoader))["jobs"]).values()
+    users = [user for job in jobs for user in (job, *_steps(_entries(job).get("steps")))]
+    starts = [user["uses"].start_mark.index for user in map(_entries, users) if "uses" in user]
+    return [text[start:].partition("\n")[0] for start in starts]
 
 
 def _runs_on_pull_request_target(text: str) -> bool:
@@ -62,7 +69,7 @@ def _starts_hardened(job: dict[str, Any]) -> bool:
     return (
         first.get("uses", "").startswith("step-security/harden-runner@")
         # `if` could skip the step, `continue-on-error` would hide that it failed, and `background`
-        # would start the next step too early.
+        # would start the next step too early. Any other key needs a review here first.
         and first.keys() <= {"name", "uses", "with"}
         # harden-runner accepts no other value.
         and (first.get("with") or {}).get("egress-policy") in {"audit", "block"}
@@ -101,6 +108,8 @@ def test_every_use_is_pinned_to_a_sha_with_its_version(name: str) -> None:
         f"a/b@{SHA}0 # v1.2.3",
         f"a/b@{SHA.upper()} # v1.2.3",
         f"\u0430/b@{SHA} # v1.2.3",
+        f'"a/b@{SHA}"',
+        f'"a/b@{SHA} # v1.2.3"',
         "./.github/actions/a # v1.2.3",
         f"./.github/actions/a@{SHA} # v1.2.3",
         "docker://a:1.2.3 # v1.2.3",
@@ -108,15 +117,35 @@ def test_every_use_is_pinned_to_a_sha_with_its_version(name: str) -> None:
 )
 def test_an_unpinned_use_is_refused(prefix: str, uses: str) -> None:
     job = f"jobs:\n  a:\n    {prefix}uses: "
-    [pinned], [unpinned] = _uses(f"{job}a/b@{SHA} # v1.2.3\n"), _uses(f"{job}{uses}\n")
-    assert PINNED_USE.fullmatch(pinned)
+    for ref in (f"a/b@{SHA}", f"'a/b@{SHA}'", f'"a/b/.github/workflows/c.yml@{SHA}"'):
+        [pinned] = _uses(f"{job}{ref} # v1.2.3\n")
+        assert PINNED_USE.fullmatch(pinned)
+    [unpinned] = _uses(f"{job}{uses}\n")
     assert not PINNED_USE.fullmatch(unpinned)
 
 
-def test_a_version_comment_in_a_script_does_not_count() -> None:
-    step = f"- uses: a/b@{SHA}"
-    text = f"jobs:\n  a:\n    steps:\n      {step}\n      - run: |\n          {step} # v1.2.3\n"
-    assert _uses(text) == [f"a/b@{SHA}"]
+def test_every_uses_of_a_job_or_step_is_found_and_no_other() -> None:
+    text = """
+jobs:
+  a:
+    env: {uses: x}
+    steps:
+      - uses: a/b@1
+      - run: |
+          - uses: x # v1.2.3
+      - parallel:
+          - uses: a/b@2
+          - uses: a/b@3 # v3
+  b:
+    uses: a/b@4
+"""
+    assert _uses(text) == ["a/b@1", "a/b@2", "a/b@3 # v3", "a/b@4"]
+
+
+def test_a_step_that_contains_itself_does_not_hang() -> None:
+    assert _uses("jobs:\n  a:\n    steps: &a [*a]\n") == []
+    with pytest.raises(RecursionError):
+        _uses("jobs:\n  a:\n    steps:\n      - &a\n        parallel: [*a]\n")
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
@@ -174,7 +203,9 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
     ],
 )
 def test_a_job_that_does_not_start_with_harden_runner_is_refused(job: dict[str, Any]) -> None:
-    assert _starts_hardened({"steps": [HARDENED, {"run": "true"}]})
+    for policy in ("audit", "block"):
+        first = HARDENED | {"with": {"egress-policy": policy}}
+        assert _starts_hardened({"steps": [first, {"run": "true"}]})
     assert not _starts_hardened(job)
 
 
@@ -194,7 +225,8 @@ def test_every_compose_image_is_pinned_by_digest() -> None:
         "a/b",
         "a/b:latest",
         "a/b:1.2.3",
-        f"a/b:1.2.3@sha1:{SHA}",
+        f"a/b:1.2.3@sha1:{'a' * 64}",
+        f"\u0430/b:1.2.3@sha256:{'a' * 64}",
         f"a/b:1.2.3@sha256:{'a' * 63}",
         f"a/b:1.2.3@sha256:{'a' * 65}",
         f"a/b:1.2.3@sha256:{'A' * 64}",
