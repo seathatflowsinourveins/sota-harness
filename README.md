@@ -34,9 +34,17 @@ curl -q -sS --noproxy '*' --variable key@"$HOME/.local/share/xerj/sota-harness-d
 
 Without the key, this address must answer `401`. If it answers `200`, the node runs without a key.
 
-`xerj service status --name sota-harness` shows whether this node runs. Without `--name`, it shows the default service instead. This command and `xerj service install` print an `https://` address, but the node speaks plain HTTP. On macOS, `xerj service install` can fail with `Bootstrap failed` while the service's old process is still stopping, after `uninstall` or after a change of the flags. No node runs then, so wait a few seconds and run it again.
+`xerj service status --name sota-harness` shows whether the service runs. It says `not installed` after an uninstall, even if another command has started the old node again. Without `--name`, it shows the default service instead. This command and `xerj service install` print an `https://` address, but the node speaks plain HTTP. On macOS, `xerj service install` can fail with `Bootstrap failed` while the service's old process is still stopping, after `uninstall` or after a change of the flags. No node runs then, so wait a few seconds and run it again.
 
-Text that a website planted while a node ran without a key survives a reinstall and the next `xerj autoindex`. To get rid of it, first close all agent sessions that use this node, and run no other `xerj` command until `xerj service install` has succeeded: in `rc.107`, `xerj search` and `xerj def` start a stopped node again with its old flags. Uninstall the node, wait a few seconds until its process has ended, and delete only `~/.local/share/xerj/sota-harness-data`. That deletes everything stored on this node, and indexing brings back only this repository. Then run the two setup commands above and index the repository once with `--fresh`. The old journal still lists the files as indexed, so without `--fresh`, `xerj autoindex` can send only the files that changed since then and still exit `0`.
+Text that a website planted while a node ran without a key survives a reinstall and the next `xerj autoindex`. To get rid of it, replace the node together with its data. This deletes everything stored on this node, and indexing brings back only this repository:
+
+1. Close all agent sessions that use this node.
+2. Run `xerj service uninstall --name sota-harness`. From now until step 6 is done, run no other `xerj` command: in `rc.107`, `xerj search` and `xerj def` start a stopped node again with its old flags.
+3. Repeat `pgrep -fl 'xerj.*sota-harness-data'` until it prints nothing. If it still shows a node after a minute, stop that process with `kill` and its process ID, and check again.
+4. Delete only `~/.local/share/xerj/sota-harness-data`.
+5. Delete the old journals of this node. They are outside that directory and list files as indexed, so with one of them, `xerj autoindex` can send only the files that changed and still exit `0`. `grep -rlE --include=journal.ndjson '"kind":"run".*"url":"[^"]*:9210' ~/.xerj/autoindex` lists them. Delete the folder that each one is in, and nothing else there, because other nodes keep their journals in the same place.
+6. Run the two setup commands above, and check that the node answers `401` without the key.
+7. Index the repository.
 
 An agent session that stayed open during the switch must be restarted: its `xerj mcp` gets `401` until it starts again.
 

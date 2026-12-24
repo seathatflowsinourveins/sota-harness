@@ -2353,30 +2353,44 @@ XERJ_INSTALL = (
 XERJ_KEY_WARNING = "Never add `--insecure` or `-k`."
 
 
-def _check_xerj_key_stays_on(text: str, label: str) -> None:
-    """Refuse text that contains `insecure` or a separate `-k`, outside the one warning.
+def _check_xerj_commands(text: str, label: str) -> None:
+    """Refuse text that turns off XERJ's API key or manages another XERJ service than this node's.
 
-    rc.107 turns off its API key for exactly two arguments, `--insecure` and `-k`. Without the key,
-    any website can plant text in the index with a cross-site form POST. Nothing here tells a
-    command from prose, so a quoted path, a line break or a second command on the line can't hide a
-    flag. The price is that harmless uses are refused too, except the one pytest call in use.
+    rc.107 turns the key off for exactly two arguments, `--insecure` and `-k`. Without the key, any
+    website can plant text in the index with a cross-site form POST. So `insecure` and a separate
+    `-k` are refused everywhere, outside the one warning. Nothing here tells a command from prose,
+    so a quoted path, a line break or a second command on the line can't hide a flag. The price is
+    that harmless uses are refused too, except the one pytest call in use.
     """
     rest = text.replace(XERJ_KEY_WARNING, " ").replace("pytest -q -k ", " ")
     # A backslash at the end of a line can split a flag, so the text is also searched with those
     # lines joined. Quotes and backslashes inside a word don't change it for the shell.
     joined = re.sub(r"\\\n[ \t]*", "", rest)
     plain = re.sub(r"[\"'\\]", "", f"{rest}\n{joined}")
-    found = re.findall(r".{0,60}(?:insecure|(?<![A-Za-z0-9-])-k(?![A-Za-z0-9-])).{0,20}", plain)
+    found = [
+        plain[max(0, hit.start() - 60) : hit.end() + 20]
+        for hit in re.finditer(r"insecure|(?<![A-Za-z0-9-])-k(?![A-Za-z0-9-])", plain)
+    ]
     assert not found, (
         f"Only {XERJ_KEY_WARNING!r} may contain `insecure` or `-k` in {label}: {found}"
     )
+    # Without the name, these commands manage the default service. Quotes, line breaks and other
+    # signs become one space first. Prose may write `xerj service install`, closed by a backtick.
+    words = re.sub(r"[^A-Za-z0-9_=`-]+", " ", text)
+    unnamed = re.findall(
+        r"service (?:status|uninstall|install(?!`))"
+        r"(?! --name sota-harness(?![A-Za-z0-9_-])).{0,40}",
+        words,
+    )
+    assert not unnamed, f"Expected `--name sota-harness` right after these in {label}: {unnamed}"
 
 
-def test_docs_keep_the_xerj_api_key_on() -> None:
-    docs = [rel for rel in _git_tracked_files() if rel.endswith(".md")]
-    assert set(XERJ_DOCS) <= set(docs)
-    for doc in docs:
-        _check_xerj_key_stays_on((REPO_ROOT / doc).read_text(encoding="utf-8"), doc)
+def test_tracked_files_keep_the_xerj_api_key_on() -> None:
+    # Every file type counts. Only the tests need the refused commands, as examples.
+    files = [rel for rel in _git_tracked_files() if not rel.startswith("tests/")]
+    assert set(XERJ_DOCS) <= set(files)
+    for rel in files:
+        _check_xerj_commands((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
 
 
 @pytest.mark.parametrize("doc", XERJ_DOCS)
@@ -2418,18 +2432,46 @@ def test_a_documented_command_that_turns_off_the_xerj_api_key_is_refused(
     changed = text.replace(XERJ_INSTALL, command)
     assert changed != text
     with pytest.raises(AssertionError, match="may contain `insecure` or `-k`"):
-        _check_xerj_key_stays_on(changed, doc)
+        _check_xerj_commands(changed, doc)
 
 
-def test_harmless_text_passes_the_xerj_key_check() -> None:
+@pytest.mark.parametrize(
+    "command",
+    (
+        "`xerj service status`",
+        "`xerj service\nstatus`",
+        "> run `xerj service\n> status` now",
+        "xerj service \\\n  status",
+        '"$XERJ" service status',
+        "xerj --disable-feedback service status",
+        "`xerj service status --name sota-harness-old`",
+        "`xerj service status --name sota-harness_old`",
+        "`xerj service status --name=sota-harness`",
+        "`xerj service uninstall`",
+        "xerj service uninstall --name \\\n  sota",
+        "```bash\nxerj service install\n```",
+        'xerj service install "${flags[@]}"',
+        XERJ_INSTALL.replace("--name sota-harness ", ""),
+        XERJ_INSTALL.replace("sota-harness ", "sota-harnes "),
+    ),
+)
+def test_a_documented_command_for_another_xerj_service_is_refused(command: str) -> None:
+    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    with pytest.raises(AssertionError, match="Expected `--name sota-harness` right after"):
+        _check_xerj_commands(f"{text}\n{command}\n", "README.md")
+
+
+def test_harmless_text_passes_the_xerj_command_check() -> None:
     for text in (
         XERJ_KEY_WARNING,
         XERJ_INSTALL,
         XERJ_INSTALL.replace(" --", " \\\n  --"),
+        "`xerj service install` - and `xerj service` alone - only name the command",
+        '"$HOME/.local/bin/xerj" service\n  status --name "sota-harness"',
         "uv run --no-sync pytest -q -k banked_gateway_and_eval",
         "top-k results, --keep-going, -key and a secure node",
     ):
-        _check_xerj_key_stays_on(text, "harmless text")
+        _check_xerj_commands(text, "harmless text")
 
 
 def test_xerj_node_embeds_only_through_local_ollama() -> None:
@@ -2472,17 +2514,13 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         f'`{identity}?index=sota-harness-docs` returns `"backend":"proxy"`',
     )
     status_note = "(`xerj_status` takes an empty input schema)"
-    named_status = "`xerj service status --name sota-harness`"
-    assert named_status in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "`xerj service status --name sota-harness`" in readme
     for doc in XERJ_DOCS:
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
         assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
         assert XERJ_KEY_WARNING in text, f"{XERJ_KEY_WARNING!r} missing in {doc}"
-        # Without the name, `status` shows the default service.
-        assert "xerj service status" not in text.replace(named_status, ""), (
-            f"XERJ status command without --name sota-harness in {doc}"
-        )
         assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
         assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
