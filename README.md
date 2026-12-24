@@ -40,11 +40,11 @@ Text that a website planted while a node ran without a key survives a reinstall 
 
 1. Close all agent sessions that use this node.
 2. Run `xerj service uninstall --name sota-harness`. From now until step 6 is done, run no other `xerj` command: in `rc.107`, `xerj search` and `xerj def` start a stopped node again with its old flags.
-3. Repeat `pgrep -fl 'xerj.*sota-harness-data'` until it prints nothing. If it still shows a node after a minute, stop that process with `kill` and its process ID, and check again.
+3. Repeat `lsof ~/.local/share/xerj/sota-harness-data/node.lock` until it prints nothing. It shows only a node that uses exactly this directory. If it still shows one after a minute, stop that process with `kill` and its process ID, and check again. If it prints an error, find out why before you go on.
 4. Delete only `~/.local/share/xerj/sota-harness-data`.
-5. Delete the old journals of this node. They are outside that directory and list files as indexed, so with one of them, `xerj autoindex` can send only the files that changed and still exit `0`. `grep -rlE --include=journal.ndjson '"kind":"run".*"url":"[^"]*:9210' ~/.xerj/autoindex` lists them. Delete the folder that each one is in, and nothing else there, because other nodes keep their journals in the same place.
+5. Delete the old journals of this node. They are outside that directory and list files as indexed, so with one of them, `xerj autoindex` can send only the files that changed and still exit `0`. `grep -l '"url":"http://127\.0\.0\.1:9210","prefix":"sota-harness"' ~/.xerj/autoindex/*/journal.ndjson` lists the ones with exactly the address and prefix of step 7. Their data is gone now, whatever folder they were made for. If it lists nothing or finds no file, there is nothing to delete. Otherwise delete the folder that each listed file is in, and leave the other folders alone, because other nodes keep their journals there too. If this node was also indexed with another prefix or another spelling of its address, that journal is stale as well: delete its folder before you index that way again.
 6. Run the two setup commands above, and check that the node answers `401` without the key.
-7. Index the repository.
+7. In the repository, run `xerj autoindex . --url http://127.0.0.1:9210 --prefix sota-harness`.
 
 An agent session that stayed open during the switch must be restarted: its `xerj mcp` gets `401` until it starts again.
 
