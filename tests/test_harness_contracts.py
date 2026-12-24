@@ -1208,8 +1208,11 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
 
 
 def test_removed_third_lane_stays_out_of_tracked_files() -> None:
-    # `[a]` keeps the pattern from matching itself, so this file is scanned too.
-    removed = re.compile(r"(?i)[a]telier|air[-_ ]?gapped[-_ ]personal")
+    # Bracketed letters keep this pattern from matching itself, so this file is scanned too.
+    removed = re.compile(
+        r"(?i)(?:(?<![a-z])[a]telier(?![a-z])|air[-_ ]?gapped[-_ ]personal"
+        r"|(?<![a-z0-9])(?:[t]hree|[3])[-_ ]lanes?(?![a-z0-9]))"
+    )
     hits: list[str] = []
     for rel in _git_tracked_files():
         text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
