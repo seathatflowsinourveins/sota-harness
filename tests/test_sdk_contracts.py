@@ -540,8 +540,8 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
     # Any other key could change the network, the command or the environment of the collector.
     assert set(compose) == {"name", "services", "volumes", "secrets"}
     assert set(service) == {
-        *("cap_drop", "depends_on", "hostname", "image", "logging"),
-        *("ports", "read_only", "restart", "security_opt", "volumes"),
+        *("cap_drop", "cpus", "depends_on", "hostname", "image", "logging", "mem_limit"),
+        *("pids_limit", "ports", "read_only", "restart", "security_opt", "volumes"),
     }
     assert service["ports"] == [
         {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
