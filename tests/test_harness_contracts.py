@@ -4001,7 +4001,7 @@ def _mise_lock_satisfies(tool: str, requested: str, locked: str) -> bool:
         ("python", "3.13", "3.14.0", False),
         ("python", "3.13.18", "3.13.17", False),
         ("python", "3.13.18", "3.13.18.1", False),
-        ("uv", "0.13", "0.13.16", False),
+        ("uv", "0.14", "0.14.0", False),
     ],
 )
 def test_mise_lock_version_rule(tool: str, requested: str, locked: str, satisfied: bool) -> None:

@@ -39,8 +39,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.16"
-          checksum: "26978cb79bfc8ce241cbe9d991003bd83a261c4e585d54c8a02901ee4783f806"
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -699,8 +699,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.16"
-          checksum: "6705a3fdf9d789910aeb02bcd0b5aa865c62e7a524c5ef997599f263d98ec94c"
+          version: "0.14.0"
+          checksum: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
