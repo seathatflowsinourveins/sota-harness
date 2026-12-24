@@ -699,8 +699,17 @@ EXPECTED_BANKED_TRACING = {
     "host": "127.0.0.1:4318",
     "protocol": "http",
     "randomSampling": True,
-    "remove": ["agw.ai.original_model"],
-    "filter": 'request.pathAndQuery in ["/v1/chat/completions", "/v1/messages", "/v1/responses"]'
+    "remove": [
+        "agentgateway.session",
+        "agw.ai.original_model",
+        "server.address",
+        "url.scheme",
+        "gen_ai.response.finish_reasons",
+        "gen_ai.response.id",
+        "gen_ai.response.model",
+    ],
+    "filter": 'request.method == "POST"'
+    ' && request.pathAndQuery in ["/v1/chat/completions", "/v1/messages", "/v1/responses"]'
     " && !has(proxy.error)",
 }
 EXPECTED_BANKED_LLM = {
@@ -2432,7 +2441,15 @@ HEADER_RULE = (
         ('host: "127.0.0.1:4318"', 'host: "collector.example:4318"'),
         (" && !has(proxy.error)", ""),
         ("request.pathAndQuery in", "request.path in"),
-        ("    remove:\n      - agw.ai.original_model\n", ""),
+        ('filter: \'request.method == "POST" && ', "filter: '"),
+        ("      - agentgateway.session\n", ""),
+        ("      - agw.ai.original_model\n", ""),
+        # `http.host` would have no effect: the exported span calls it `server.address`.
+        ("      - server.address\n", "      - http.host\n"),
+        ("      - url.scheme\n", ""),
+        ("      - gen_ai.response.finish_reasons\n", ""),
+        ("      - gen_ai.response.id\n", ""),
+        ("      - gen_ai.response.model\n", ""),
         (
             "    randomSampling: true\n",
             "    randomSampling: true\n    attributes:\n      prompt: llm.prompt\n",
@@ -2527,6 +2544,8 @@ def test_banked_gateway_and_eval_contract() -> None:
     addresses = [banked["config"][key] for key in ("statsAddr", "readinessAddr")]
     assert manifest["layers"]["L5"]["gateway_stats_readiness_addrs"] == addresses
     assert manifest["layers"]["L5"]["gateway_bind"] == "127.0.0.1:20128"
+    tracing = banked["frontendPolicies"]["tracing"]
+    assert manifest["layers"]["L5"]["gateway_tracing_addr"] == tracing["host"]
 
     fm = manifest["frontier_models"]
     approved = {
