@@ -29,6 +29,9 @@ services:
       MLFLOW_DISABLE_TELEMETRY: "true"
       # Background jobs would add nine processes, and nothing here uses them.
       MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
     ports:
       - { host_ip: 127.0.0.1, published: "5001", target: 5000 }
     volumes: ["mlflow:/mlflow"]
@@ -46,6 +49,9 @@ services:
     image: otel/opentelemetry-collector:0.167.0@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
     hostname: otel-collector
     read_only: true
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 200
     ports:
       - { host_ip: 127.0.0.1, published: "4317", target: 4317 }
       - { host_ip: 127.0.0.1, published: "4318", target: 4318 }
@@ -140,6 +146,9 @@ services:
       GF_SERVER_DOMAIN: 127.0.0.1
       GF_SERVER_ENFORCE_DOMAIN: "true"
     secrets: [l10_reader_password]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 1024 # Threads count too, and Grafana runs backend plugins as processes of their own.
     ports:
       - { host_ip: 127.0.0.1, published: "3000", target: 3000 }
     volumes:
