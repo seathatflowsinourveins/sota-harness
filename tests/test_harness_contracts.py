@@ -186,7 +186,7 @@ BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 GATEWAY_TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
-AGENT_SPEC = "configs/agents/claim-checker.yaml"
+AGENT_SPECS = ("configs/agents/claim-checker.yaml", "configs/agents/pin-verifier.yaml")
 DBOS_CONFIG = "configs/workflows/dbos-config.yaml"
 COMPOSE = "configs/observability/compose.yaml"
 COLLECTOR = "configs/observability/otel-collector.yaml"
@@ -907,9 +907,9 @@ def _banked_eval_pairs() -> list[tuple[str, str]]:
     return pairs
 
 
-def _agent_spec_pair() -> tuple[str, str]:
-    """The <provider>/<model> pair of the agent spec, sent to the banked gateway."""
-    agent = _load_yaml_mapping(AGENT_SPEC)["model"]
+def _agent_spec_pair(rel: str) -> tuple[str, str]:
+    """The <provider>/<model> pair of an agent spec, sent to the banked gateway."""
+    agent = _load_yaml_mapping(rel)["model"]
     assert agent["provider"] == {
         "OpenAICompatible": {
             "name": "banked-gateway",
@@ -944,6 +944,11 @@ def _real_just() -> str:
     ).stdout
 
 
+def _stub_parent() -> str | None:
+    """Keep stubs in the default temporary folder (`TMPDIR`), unless its path would split PATH."""
+    return "/tmp" if os.pathsep in tempfile.gettempdir() else None  # noqa: S108
+
+
 def _run_just_with_stubs(
     recipe: str,
     stub_dir: Path,
@@ -957,7 +962,7 @@ def _run_just_with_stubs(
         effective_dir = stub_dir
         if stubs and host_path and os.pathsep in str(stub_dir):
             # PATH would split this folder, and the host's commands would run instead of the stubs.
-            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            temp = tempfile.TemporaryDirectory(dir=_stub_parent())
             effective_dir = Path(stack.enter_context(temp))
         if stubs or not host_path:
             assert os.pathsep not in str(effective_dir), "PATH would split the stub folder"
@@ -2102,7 +2107,7 @@ def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
         ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
-        ("configs/agents/", {AGENT_SPEC}),
+        ("configs/agents/", set(AGENT_SPECS)),
         ("configs/workflows/", {DBOS_CONFIG}),
         ("configs/observability/", {COMPOSE, COLLECTOR}),
     ):
@@ -2151,7 +2156,8 @@ def test_banked_gateway_and_eval_contract() -> None:
     evaluated = _banked_eval_pairs()
     assert evaluated, f"{BANKED_EVAL} must name at least one provider"
     assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
-    assert _agent_spec_pair() in approved, "The agent spec names a <provider>/<model> with no route"
+    for rel in AGENT_SPECS:
+        assert _agent_spec_pair(rel) in approved, f"{rel} names a <provider>/<model> with no route"
     for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
         if set(provider) != {"id", "config"} or not _exact_type_equal(
             provider["config"],
@@ -2276,6 +2282,17 @@ def test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(tmp_path: Path
     assert (colon_dir / "calls").read_text(encoding="utf-8").splitlines() == ["stub:install"]
     with pytest.raises(AssertionError, match="PATH would split"):
         _run_just_with_stubs("install-hooks", colon_dir, {"prek": "true"}, {}, host_path=False)
+
+
+@pytest.mark.parametrize(
+    ("name", "parent"),
+    [("plain", None), (f"a{os.pathsep}b", "/tmp")],  # noqa: S108
+)
+def test_stub_parent_respects_tmpdir_without_pathsep(
+    monkeypatch: pytest.MonkeyPatch, name: str, parent: str | None
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", f"/base/{name}")
+    assert _stub_parent() == parent
 
 
 def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
@@ -3041,7 +3058,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
 """
     with contextlib.ExitStack() as stack:
         if os.pathsep in str(stubs):
-            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            temp = tempfile.TemporaryDirectory(dir=_stub_parent())
             stubs = Path(stack.enter_context(temp))
         assert os.pathsep not in str(stubs), "PATH would split the stub folder"
         for name, body in {"fnox": fnox, "uv": uv}.items():
@@ -3574,14 +3591,19 @@ def test_ci_model_checks_match_the_frontier_models() -> None:
     assert _run_ci_jq("APPROVED_PAIRS=\"$(jq -ec '", manifest)[:2] == (True, routed)
 
     before = (
-        f'SPEC_MODELS="$(yq -o=json -I0 {AGENT_SPEC} | jq -ec --argjson routed "$ROUTED_PAIRS" \''
+        "SPEC_MODELS=\"$(yq ea -o=json '[.]' configs/agents/*.yaml "
+        '| jq -ec --argjson routed "$ROUTED_PAIRS" \''
     )
-    spec = _load_yaml_mapping(AGENT_SPEC)
-    assert _run_ci_jq(before, spec, routed=routed)[:2] == (True, [_agent_spec_pair()[1]])
-    spec["model"]["name"] = "openai-chat:gemini/gemini-helium"
-    ok, _, error = _run_ci_jq(before, spec, routed=routed)
-    assert not ok and "agent spec model without a route" in error
-    # The policy sees the model of the agent spec only if CI adds it to the list of active models.
+    specs = [_load_yaml_mapping(rel) for rel in AGENT_SPECS]
+    models = [_agent_spec_pair(rel)[1] for rel in AGENT_SPECS]
+    assert _run_ci_jq(before, specs, routed=routed)[:2] == (True, models)
+    for spec in specs:
+        name = spec["model"]["name"]
+        spec["model"]["name"] = "openai-chat:gemini/gemini-helium"
+        ok, _, error = _run_ci_jq(before, specs, routed=routed)
+        assert not ok and "agent spec model without a route" in error
+        spec["model"]["name"] = name
+    # The policy sees the models of the agent specs only if CI adds them to the active models.
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert workflow.count('--argjson h "$SPEC_MODELS"') == 1
     assert workflow.count("'($a + $b + $c + $d + $e + $f + $g + $h) | unique'") == 1
@@ -3713,7 +3735,7 @@ def test_opa_live_policy_allows_repo() -> None:
             *profile_models,
             *(model for _, model in _banked_gateway_pairs()),
             *(model for _, model in _banked_eval_pairs()),
-            _agent_spec_pair()[1],
+            *(_agent_spec_pair(rel)[1] for rel in AGENT_SPECS),
             fleet["lead"]["model"],
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],
@@ -3777,7 +3799,7 @@ def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     bash = shutil.which("bash")
     assert bash is not None, "bash must be installed"
     # A `:` would split the folder in PATH, and `tmp_path` may have one.
-    stub_dir = Path(tempfile.mkdtemp(dir="/tmp"))  # noqa: S108
+    stub_dir = Path(tempfile.mkdtemp(dir=_stub_parent()))
     try:
         # With no other folder in PATH, neither the host's codex nor its git can start.
         (stub_dir / "bash").symlink_to(bash)
