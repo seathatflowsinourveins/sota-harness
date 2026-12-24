@@ -2344,12 +2344,16 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         "frontier_models"
     ]
     config = tomllib.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
-    assert set(config) == {"embedding"}
+    assert set(config) == {"embedding", "rerank"}
     embedding = config["embedding"]
-    assert set(embedding) == {"mode", "default_endpoint", "default_model"}
+    assert set(embedding) == {"mode", "default_endpoint", "default_model", "timeout_ms"}
     assert embedding["mode"] == "proxy"
     assert embedding["default_endpoint"] == f"{fm['local_embedding_endpoint']}/v1/embeddings"
     assert embedding["default_model"] == fm["local_embedding_only"]
+    # The node refuses to start with a decimal number or with 0.
+    assert _exact_type_equal(embedding["timeout_ms"], 30000)
+    # Nothing else is allowed here, so no setting in this file can hold a provider key either.
+    assert _exact_type_equal(config["rerank"], {"enabled": False})
     endpoint = urlparse(embedding["default_endpoint"])
     assert endpoint.scheme == "http"
     assert endpoint.hostname in ALLOWED_HOSTS
