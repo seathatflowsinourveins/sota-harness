@@ -135,9 +135,9 @@ def _give_a_password_away(comments: list[str]) -> bool:
     comment may have a digit outside a reference. If none does, a commit ID as in "Fixed in 3e74..."
     counts as a reference too.
 
-    So some passwords are not found: one without a digit in a normal sentence, such as "the password
-    is changeme", or in another sentence, and one that is itself a reference, such as `l10`, a date,
-    or a number of up to three digits.
+    So some passwords are not found: a shorter one if no comment says "password", one without a
+    digit in a normal sentence, such as "the password is changeme", or in another sentence, and one
+    that is itself a reference, such as `l10`, a date, or a number of up to three digits.
     """
     texts = [" ".join(re.sub(r"^\s*--", " ", c, flags=re.MULTILINE).split()) for c in comments]
     rest = [REFERENCE.sub("reference", text) for text in texts]
