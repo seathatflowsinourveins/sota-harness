@@ -4,8 +4,13 @@
   Loopback-only macOS LaunchAgent template forwarding the banked-key agentgateway listener
   (127.0.0.1:20128) from a remote Linux/WSL host over SSH.
   Copy outside git to ~/Library/LaunchAgents/local.sota.banked-gateway-tunnel.plist and replace
-  REPLACE_WITH_PORT, REPLACE_WITH_IDENTITY_FILE, REPLACE_WITH_KNOWN_HOSTS, REPLACE_WITH_USER, and
-  REPLACE_WITH_HOST with explicit values (avoid relying on ~/.ssh/config).
+  REPLACE_WITH_PORT, REPLACE_WITH_IDENTITY_FILE, REPLACE_WITH_KNOWN_HOSTS, REPLACE_WITH_USER,
+  REPLACE_WITH_HOST, and REPLACE_WITH_ERROR_LOG_PATH with explicit values (avoid relying on
+  ~/.ssh/config).
+  launchd does NOT expand $HOME or ~ in plist strings, so replace REPLACE_WITH_ERROR_LOG_PATH with an
+  explicit user-private absolute path under ~/Library/Logs/, not in the world-writable /tmp. This
+  prints one to paste: echo ~/Library/Logs/sota-banked-gateway-tunnel.err.log
+  On the remote host, restrict the tunnel key in authorized_keys to permitopen="127.0.0.1:20128",no-pty,no-X11-forwarding,no-agent-forwarding (remote commands and -R stay possible).
   `-F none` skips both user and system SSH config files so no inherited LocalForward can expose
   another port. The gateway's admin port is off (see ADR-0005). `-o IdentityFile="..."` avoids
   `-i` falling back to default identities when the file is missing, and quoting both `IdentityFile`
@@ -49,6 +54,6 @@
   <key>StandardOutPath</key>
   <string>/dev/null</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/sota-banked-gateway-tunnel.err.log</string>
+  <string>REPLACE_WITH_ERROR_LOG_PATH</string>
 </dict>
 </plist>
