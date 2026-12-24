@@ -41,6 +41,38 @@ def banked_gateway_hydrogen_smoke() -> Task:
                     "embeddinggemma-2:740m? Answer with the full name only and add nothing.",
                     target="embeddinggemma-2:740m",
                 ),
+                Sample(
+                    id="zero-self-invention",
+                    input="Rule: outside tests/, use native declarative config and never add a "
+                    "custom script. Which file may be added outside tests/, mise.toml or setup.sh? "
+                    "Answer with the file name only and add nothing.",
+                    target="mise.toml",
+                ),
+                Sample(
+                    id="opposite-family-review",
+                    input="Rule: a change needs a blind review by another model family than its "
+                    "author's, with max_fix_rounds = 2 and no same-family waiver, and "
+                    "claude-opus-5-6 is the author. Which model may be the reviewer, "
+                    "claude-sonnet-5-6 or gpt-6.3-astra? "
+                    "Answer with the name only and add nothing.",
+                    target="gpt-6.3-astra",
+                ),
+                Sample(
+                    id="forbidden-broker-port",
+                    input="Rule: MAC_BROKER_PORTS=0, so no local service uses port 4001, 4002, "
+                    "7496, 7497, 8796, 8798, or 9223. "
+                    "Which port may a local service use, 4318 or 4002? "
+                    "Answer with the number only and add nothing.",
+                    target="4318",
+                ),
+                Sample(
+                    id="gateway-banked-keys",
+                    input="Rule: uv.lock takes only releases that are at least 7 days old, and the "
+                    "gateway on 127.0.0.1:20128 takes only banked_api keys and no consumer OAuth. "
+                    "Which credential may the gateway take, consumer_oauth or banked_api? "
+                    "Answer with the name only and add nothing.",
+                    target="banked_api",
+                ),
             ]
         ),
         # By default, the solver calls the model again after every answer that contains a tool call.

@@ -1,4 +1,6 @@
 # Declarative Promptfoo offline evaluation (echo provider, no model calls).
+# Each prompt is the right answer to the test at the same place in promptfooconfig.banked.yaml, with the same assertions.
+# So this run shows that those assertions accept the right answers. It does not test a model.
 description: "sota-harness offline echo fixture smoke check"
 
 providers:
@@ -13,7 +15,60 @@ tests:
     assert:
       - type: contains
         value: "claude-opus-5-6"
+      - type: contains
+        value: "gpt-6.3-astra"
+      - type: contains
+        value: "gemini-4-neon"
       - type: not-contains
         value: "litellm"
       - type: not-contains
         value: "langchain"
+  - vars:
+      prompt: "mise.toml"
+    assert:
+      - type: contains
+        value: "mise.toml"
+      - type: not-contains
+        value: "setup.sh"
+  - vars:
+      prompt: "gpt-6.3-astra"
+    assert:
+      - type: contains
+        value: "gpt-6.3-astra"
+      - type: not-contains
+        value: "claude-sonnet-5-6"
+  - vars:
+      prompt: "4318"
+    assert:
+      - type: contains
+        value: "4318"
+      - type: not-contains
+        value: "4002"
+  - vars:
+      prompt: "banked_api"
+    assert:
+      - type: contains
+        value: "banked_api"
+      - type: not-contains
+        value: "consumer_oauth"
+  - vars:
+      prompt: "owner-decision"
+    assert:
+      - type: contains
+        value: "owner-decision"
+      - type: not-contains
+        value: "third-round"
+  - vars:
+      prompt: "4317"
+    assert:
+      - type: contains
+        value: "4317"
+      - type: not-contains
+        value: "9223"
+  - vars:
+      prompt: "1.3.0"
+    assert:
+      - type: contains
+        value: "1.3.0"
+      - type: not-contains
+        value: "1.4.0"
