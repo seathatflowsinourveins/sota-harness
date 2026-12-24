@@ -163,25 +163,56 @@ def test_gitleaks_finds_app_tokens_and_postgres_passwords(tmp_path: Path) -> Non
     # `$u...` is no variable of ours, and `:-` gives a real default.
     passwords = ("Qx7" * 8, "ab/cd+ef==", "p%40ss-w0rd", "$uperSecret1", "${PW:-realdefault1}")
     # The part before an "@" or a "/" must not pass for a placeholder or a port.
-    passwords += ("Pass@123Zq8", "password@123", "48/Zq8vRt2mLx+=")
+    passwords += ("Pass@123Zq8", "password@123", "48/Zq8vRt2mLx+=", "48/Zq8!vRt2mLx+=", "5432/a?b")
+    # SQLAlchemy also accepts a raw space.
+    passwords += ("two words", "password one", "2024 winter sale", "a, b; c")
+    # A colon in a template does not end the user name.
+    templates = ("${PGUSER:-postgres}", "${A:-${B}}", "$env:PGUSER", "{{ user }}", "{user}")
     for scheme in ("postgres", "postgresql", "postgresql+psycopg", "POSTGRESQL"):
-        for user in ("l10", "", "admin@srv"):
+        for user in ("l10", "", "admin@srv", *templates):
             samples += [
                 ("postgres-url-password", f"{scheme}://{user}:{password}{address}")
                 for password in (*passwords, "postgres", "hunter2")
             ]
+    spaced = "two words"
+    for host in ("db/app", "db:5432", "db?a=b", "/app?host=/run", "[::1]:5432", "{h}:5432", "db'"):
+        samples.append(("postgres-url-password", f"postgresql://l10:{spaced}@{host}"))
+    # A URL without a password must not hide the password of the next one.
+    bare, full = "postgresql://db:5432/app?a=b", "postgresql://l10:{}@db:5432/app"
+    samples.append(("postgres-url-password", f"{bare},{full.format(passwords[0])}"))
     placeholders = (
-        *("$PGPASSWORD", "${PGPASSWORD}", "${PGPASSWORD:?missing}", "$L10_READER_PASSWORD"),
-        *("$${PGPASSWORD}", "${PGPASSWORD:-}", "${encodeURIComponent(password)}", "#{password}"),
-        *("$env:PGPASSWORD", "$(</run/secrets/pw)", "app_password"),
-        *("{password}", "{{password}}", "{quote(password)}", "<password>", "[password]"),
-        *("%s", "%(password)s", "%PGPASSWORD%", "password", "your-password-here", "$password"),
-        *("db_password", "changeme", "example", "xxxx", "********", "...", "REDACTED", ""),
+        *("$PGPASSWORD", "${PGPASSWORD}", "${PGPASSWORD:?not set}", "$L10_READER_PASSWORD"),
+        *("$${PGPASSWORD}", "${PGPASSWORD:-}", "${PGPASSWORD:}", "${A:-$B}", "${A:-${B}}"),
+        *("$$L10_PASSWORD", "\\$L10_PASSWORD", "${!PW_NAME}", "$this->password"),
+        *("${encodeURIComponent(password)}", "${process.env.PW!}", "#{password}", "'+pw+'"),
+        *("${process.env['PW']}", "${await getPassword()}", "${random_password.l10-reader.result}"),
+        *("$env:PgPassword", "${env:PGPASSWORD}", "$([uri]::EscapeDataString($env:PGPASSWORD))"),
+        *("$(</run/secrets/pw)", "$(pass show db)", "%[2]s", "%2$s", ".*", r"\S+", "]+:)[^@]+"),
+        *("{password}", "{}", "{{password}}", "{{ pw }}", "${{ secrets.PW }}", "{quote(password)}"),
+        *("<password>", "<your password>", "[password]", "%s", "%(password)s", "%PGPASSWORD%"),
+        *("password", "your-password-here", "your password", "$password", "app_password"),
+        *("YOUR_L10_PASSWORD", "REPLACE_ME", "REPLACE_WITH_L10_PASSWORD", "__L10_PASSWORD__"),
+        *("db_password", "changeme", "example", "xxxx", "********", "...", "…", "REDACTED", ""),
     )
-    clean = [f"postgresql://l10:{placeholder}{address}" for placeholder in placeholders]
-    clean += [f"postgresql://l10{address}", "postgresql://db.example.org:5432/app"]
-    # A port with a path and a later "@" only looks like a password.
+    clean = [
+        f"postgresql://{user}:{placeholder}{address}"
+        for user in ("l10", *templates)
+        for placeholder in placeholders
+    ]
+    clean += [f"postgresql://{user}{address}" for user in ("l10", *templates)]
+    clean += ["postgresql://$env:PGUSER@db/app", "postgresql://db.example.org:5432/app"]
+    # A port with a query and a later "@" only looks like a password.
     clean += [f"postgresql://db.example.org:5432/app?user=a{address}", "ghs_APPID_JWT"]
+    clean += ["postgresql://db:5432?user=a@b", "postgresql://h1:5432,h2:5433/app?user=a@b"]
+    clean.append("jdbc:postgresql://db:5432/{your_database}?user=me@srv&password={your_password}")
+    # So does one with a later email address, package, image digest, or URL.
+    mail = "@".join(("a", "example.org"))
+    clean += [f"postgresql://db:5432 or {mail}", f"postgresql://db:5432/app, or {mail}."]
+    clean += [f"postgresql://db:5432/app,{mail},prod", f"postgresql://db:5432/app','{mail}"]
+    clean += ["postgresql://db:5432 npx @scope/tool", "postgresql://db:9999 app@sha256:0123abcd"]
+    clean += [f"postgresql://db/app {full.format('$PW')}", f"{bare},{full.format('$PW')}"]
+    # The syntax as the PostgreSQL manual once wrote it.
+    clean.append("postgresql://[user[:password]@][host][:port][/dbname]")
 
     # The second-to-last one has an escaped line break, and the last one escaped slashes.
     lines = ("url = '{}'\n", "url: {}\n", "Use `{}` here.\n", "DATABASE_URL={}\n", '{{"u":"{}"}}\n')
@@ -203,7 +234,7 @@ def test_gitleaks_finds_app_tokens_and_postgres_passwords(tmp_path: Path) -> Non
 
 
 def _git(repo: Path, *args: str) -> None:
-    identity = ("-c", "user.name=test", "-c", "user.email=test@example.org")
+    identity = ("-c", "user.name=test", "-c", "user.email=" + "@".join(("test", "example.org")))
     subprocess.run(
         ["git", *identity, "-c", "commit.gpgsign=false", *args],
         cwd=repo,
@@ -215,7 +246,8 @@ def _git(repo: Path, *args: str) -> None:
 
 def _commit(repo: Path, message: str, **files: str | None) -> None:
     for stem, text in files.items():
-        path = repo / {"attributes": ".gitattributes"}.get(stem, f"{stem}.toml")
+        names = {"attributes": ".gitattributes", "lock": "package-lock.json"}
+        path = repo / names.get(stem, f"{stem}.toml")
         path.unlink() if text is None else path.write_text(text, encoding="utf-8")
     _git(repo, "add", "--all")
     _git(repo, "commit", "--quiet", "--allow-empty", "--message", message)
@@ -244,7 +276,9 @@ def _audit(repo: Path, *path_first: str) -> tuple[int, str]:
 
 
 def _removed_secret(repo: Path, rule: str) -> None:
-    _commit(repo, "add", app=f"u = '{_synthetic_secrets()[rule]}'\n")
+    # The comment would hide the secret if the recipe obeyed it.
+    ignore = "gitleaks" + ":allow"
+    _commit(repo, "add", app=f"u = '{_synthetic_secrets()[rule]}' # {ignore}\n")
     _commit(repo, "remove", app="a = 1\n")
 
 
@@ -270,6 +304,24 @@ def _secret_behind_replacement(repo: Path, rule: str) -> None:
     _git(repo, "replace", "--graft", "HEAD", "HEAD~2")
 
 
+def _secret_behind_graft(repo: Path, rule: str) -> None:
+    _commit(repo, "one", app="a = 1\n")
+    _removed_secret(repo, rule)
+    head = (repo / ".git" / "refs" / "heads" / "main").read_text(encoding="utf-8")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    # The last commit now has no parent, and git no longer warns about the old file format.
+    (repo / ".git" / "info" / "grafts").write_text(head, encoding="utf-8")
+    _git(repo, "config", "advice.graftFileDeprecated", "false")
+
+
+def _secret_in_renamed_file(repo: Path, rule: str) -> None:
+    # gitleaks skips package-lock.json by its name, and git shows a plain rename without content.
+    _commit(repo, "add", lock=f"u = '{_synthetic_secrets()[rule]}'\n")
+    (repo / "package-lock.json").rename(repo / "app.toml")
+    _commit(repo, "rename")
+    _commit(repo, "overwrite", app="a = 1\n")
+
+
 def _secret_hidden_by_settings(repo: Path, rule: str) -> None:
     # The first commit has the secret. A converter prints something else instead of the file.
     _commit(
@@ -278,6 +330,8 @@ def _secret_hidden_by_settings(repo: Path, rule: str) -> None:
     _commit(repo, "remove", app="a = 1\n")
     _git(repo, "config", "log.showRoot", "false")
     _git(repo, "config", "diff.toml.textconv", "wc")
+    # gitleaks skips every file in a folder with this name.
+    _git(repo, "config", "diff.dstPrefix", "b/node_modules/")
 
 
 @pytest.mark.parametrize(
@@ -289,6 +343,8 @@ def _secret_hidden_by_settings(repo: Path, rule: str) -> None:
         (_secret_in_file_without_diff, "postgres-url-password"),
         (_secret_in_merge_commit, "postgres-url-password"),
         (_secret_behind_replacement, "postgres-url-password"),
+        (_secret_behind_graft, "postgres-url-password"),
+        (_secret_in_renamed_file, "postgres-url-password"),
         (_secret_hidden_by_settings, "postgres-url-password"),
     ],
 )
@@ -304,7 +360,15 @@ def test_audit_secrets_finds_a_removed_secret(
 
 def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
     repo = _new_repo(tmp_path / "repo")
+    key = tmp_path / "signing"
+    keygen = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)]
+    subprocess.run(keygen, stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    signed = ("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "commit", "--gpg-sign")
+    _git(repo, *signed, "--quiet", "--allow-empty", "--message", "signed")
     _commit(repo, "one", app="a = 1\n")
+    # gitleaks can't parse this address, and would then print it.
+    password = "%".join(("Zq8vRt2m", "Lx"))
+    _git(repo, "remote", "add", "origin", f"https://l10:{password}@git.example.org/app.git")
     # gitleaks reads what `git log` prints, so common display settings must not change it.
     for name, value in (
         ("color.ui", "always"),
@@ -316,6 +380,7 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
     code, output = _audit(repo)
     assert (code, "no leaks found" in output) == (0, True), output
     assert " DBG " not in output, "The debug log can show scanned text"
+    assert password not in output, "The scan must not print the remote URL"
 
 
 def _broken_ref(repo: Path) -> Path:
