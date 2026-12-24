@@ -184,20 +184,33 @@ gateway-validate-runtime bin config yq_bin="yq":
       OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
-# Refuses a missing or blank gateway key, because `agentgateway --validate-only` accepts a blank one. Reads the keys
-# with the same fnox command as configs/systemd/sota-agentgateway.service and prints only the name of a bad key.
+# Refuses a gateway key that is missing, blank, or still an age ciphertext or identity, because
+# `agentgateway --validate-only` accepts those. Reads the keys with the same fnox command as
+# configs/systemd/sota-agentgateway.service. If that fails, it reads them one by one, only to name the bad ones.
+# All output of fnox stays hidden, because its errors quote lines of a malformed fnox.toml, values included. With no
+# terminal as input, fnox also can't wait for an answer to a hidden login prompt.
 # It does not show that a provider accepts a key. `just doctor` leaves it out, because it needs the real keys.
 [positional-arguments]
 gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
     #!/usr/bin/env bash
     set -euo pipefail
-    exec env -i PATH="$PATH" HOME="$HOME" "$1" --no-defaults --profile banked_api exec \
-      --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n '
-        (strenv(OMNIROUTE_MASTER_API_KEY) | test("[[:graph:]]")) or error("OMNIROUTE_MASTER_API_KEY is missing or blank"),
-        (strenv(OPENAI_API_KEY) | test("[[:graph:]]")) or error("OPENAI_API_KEY is missing or blank"),
-        (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"),
-        (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")
-      ' >/dev/null
+    fnox_bin="$1"
+    yq_bin="$2"
+    # The last pattern is `age-encryption.org` in base64. Every age ciphertext that fnox stores starts with it.
+    encrypted='-----BEGIN AGE ENCRYPTED FILE-----|AGE-SECRET-KEY-|YWdlLWVuY3J5cHRpb24ub3Jn'
+    check() {
+      env -i PATH="$PATH" HOME="$HOME" "$fnox_bin" --no-defaults --profile banked_api exec --only "$1" -- \
+        "$yq_bin" -n -e "[$2] | all_c(test(\"[[:graph:]]\") and (test(\"$encrypted\") | not))" </dev/null >/dev/null 2>&1
+    }
+    rc=0
+    check OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY \
+      'strenv(OMNIROUTE_MASTER_API_KEY), strenv(OPENAI_API_KEY), strenv(ANTHROPIC_API_KEY), strenv(GEMINI_API_KEY)' || rc=$?
+    [[ "$rc" != 0 ]] || exit 0
+    for name in OMNIROUTE_MASTER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY; do
+      check "$name" "strenv($name)" || echo "$name is missing, blank, encrypted, or unreadable" >&2
+    done
+    echo "gateway-validate-keys: the check with $fnox_bin and $yq_bin failed. Their output is hidden, because it can quote fnox.toml" >&2
+    exit "$rc"
 
 # Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
 # provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo.

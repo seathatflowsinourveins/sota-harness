@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import dataclasses
 import datetime
 import functools
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import plistlib
@@ -944,6 +946,11 @@ def _real_just() -> str:
     ).stdout
 
 
+def _stub_parent() -> str | None:
+    """Return None, which means TMPDIR, unless TMPDIR itself has a `:` that PATH would split."""
+    return "/tmp" if os.pathsep in tempfile.gettempdir() else None  # noqa: S108
+
+
 def _run_just_with_stubs(
     recipe: str,
     stub_dir: Path,
@@ -957,7 +964,7 @@ def _run_just_with_stubs(
         effective_dir = stub_dir
         if stubs and host_path and os.pathsep in str(stub_dir):
             # PATH would split this folder, and the host's commands would run instead of the stubs.
-            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            temp = tempfile.TemporaryDirectory(dir=_stub_parent())
             effective_dir = Path(stack.enter_context(temp))
         if stubs or not host_path:
             assert os.pathsep not in str(effective_dir), "PATH would split the stub folder"
@@ -2278,6 +2285,27 @@ def test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(tmp_path: Path
         _run_just_with_stubs("install-hooks", colon_dir, {"prek": "true"}, {}, host_path=False)
 
 
+def test_stub_folders_stay_in_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", f"{tmp_path}{os.pathsep}")
+    assert _stub_parent() == "/tmp"  # noqa: S108
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    parents: list[Path] = []
+    mkdtemp = tempfile.mkdtemp
+
+    def record(*args: Any, **kwargs: Any) -> str:
+        path = mkdtemp(*args, **kwargs)
+        parents.append(Path(path).parent)
+        return path
+
+    monkeypatch.setattr(tempfile, "mkdtemp", record)
+    colon_dir = tmp_path / f"c{os.pathsep}d"
+    colon_dir.mkdir()
+    test_run_just_with_stubs_isolates_stub_dir_containing_pathsep(colon_dir)
+    test_adr0008_live_eval_command_isolates_env_and_hides_key(colon_dir)
+    test_review_codex_recipe(colon_dir, monkeypatch)
+    assert parents == [Path(_stub_parent() or tmp_path)] * 3
+
+
 def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2631,13 +2659,13 @@ def test_gateway_validate_runtime_keeps_the_exit_code(tmp_path: Path) -> None:
     assert (calls / "args").exists()
 
 
-def test_gateway_validate_keys_refuses_a_missing_or_blank_key(tmp_path: Path) -> None:
+def test_gateway_validate_keys_refuses_an_unusable_key(tmp_path: Path) -> None:
     names = sorted(VALIDATE_RUNTIME_ENV.keys() - {"PATH"})
     stubs = {
-        "fnox": f"printf '%s\\n' \"$@\" > '{tmp_path}/fnox-args'\n"
-        f"env | cut -d= -f1 > '{tmp_path}/fnox-names'\n"
+        "fnox": f"printf '%s\\n' \"$@\" >> '{tmp_path}/fnox-args'\n"
+        f"env | cut -d= -f1 >> '{tmp_path}/fnox-names'\n"
         'while [ "$1" != "--" ]; do shift || exit 2; done\nshift\nexec "$@"',
-        "yq": f"printf '%s\\0' \"$@\" > '{tmp_path}/yq-args'\nexit 7",
+        "yq": "exit 7",
     }
     hostile = {**HOSTILE_EVAL_ENV, **dict.fromkeys(names, "inherited")}
     res = _run_just_with_stubs("gateway-validate-keys", tmp_path, stubs, hostile)
@@ -2645,30 +2673,68 @@ def test_gateway_validate_keys_refuses_a_missing_or_blank_key(tmp_path: Path) ->
     # A key from the caller's shell would hide one that is missing in fnox.
     fnox_names = set((tmp_path / "fnox-names").read_text(encoding="utf-8").splitlines())
     assert fnox_names - SHELL_OWN_NAMES == {"PATH", "HOME"}
-    # The check must ask fnox for the keys exactly as the start of the gateway does.
+    # The check must ask fnox for the keys exactly as the start of the gateway does. After a failure
+    # it asks again for one key at a time.
     start, fnox = _gateway_unit_command("exec", tmp_path)
-    fnox_args = (tmp_path / "fnox-args").read_text(encoding="utf-8").splitlines()
     options = start[start.index(str(fnox)) + 1 : start.index("--") + 1]
-    assert fnox_args[: len(options)] == options
+    only = options.index("--only") + 1
+    order = options[only].split(",")
+    assert sorted(order) == names
+    fnox_args = (tmp_path / "fnox-args").read_text(encoding="utf-8").splitlines()
+    calls = list(itertools.batched(fnox_args, len(options) + 4, strict=True))
+    assert [list(call[: len(options)]) for call in calls] == [
+        [*options[:only], keys, *options[only + 1 :]] for keys in (options[only], *order)
+    ]
 
     yq = shutil.which("yq")
     assert yq is not None, "yq CLI must be installed"
-    yq_args = (tmp_path / "yq-args").read_text(encoding="utf-8").split("\0")[:-1]
+    check_all, *check_one = ([yq, *call[len(options) + 1 :]] for call in calls)
     inherited = {name: value for name, value in os.environ.items() if name not in names}
     good = dict.fromkeys(names, "SYNTHETIC_KEY_MARKER")
 
-    def check(keys: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    def accepts(command: list[str], keys: dict[str, str]) -> bool:
         env = {**inherited, **keys}
-        return subprocess.run([yq, *yq_args], env=env, text=True, capture_output=True, check=False)
+        return subprocess.run(command, env=env, capture_output=True, check=False).returncode == 0
 
-    assert check(good).returncode == 0
-    for name in names:
+    assert accepts(check_all, good)
+    encrypted = (
+        "-----BEGIN AGE ENCRYPTED FILE-----\nSYNTHETIC\n-----END AGE ENCRYPTED FILE-----",
+        "AGE-SECRET-KEY-SYNTHETIC",
+        # This is the form in which fnox stores an age ciphertext.
+        base64.b64encode(b"age-encryption.org/v1\n-> X25519 SYNTHETIC").decode(),
+    )
+    for name, check in zip(order, check_one, strict=True):
+        assert accepts(check, {name: good[name]})
         others = {key: value for key, value in good.items() if key != name}
-        for keys in (others, *({**others, name: blank} for blank in ("", "  ", "\t\r\n"))):
-            res = check(keys)
-            assert res.returncode == 1, f"{name}={keys.get(name)!r} was accepted"
-            assert f"{name} is missing or blank" in res.stderr
-            assert "SYNTHETIC_KEY_MARKER" not in res.stdout + res.stderr
+        for bad in ({}, *({name: value} for value in ("", "  ", "\t\r\n", *encrypted))):
+            assert not accepts(check_all, {**others, **bad}), f"{name}: {bad} was accepted"
+            assert not accepts(check, bad), f"{name}: {bad} was accepted"
+
+
+@pytest.mark.parametrize(
+    ("fnox_end", "yq", "refused"),
+    [
+        ('exec "$@"', "exit 0", []),
+        ('exec "$@"', 'case "$*" in *GEMINI_API_KEY*) exit 1 ;; esac', ["GEMINI_API_KEY"]),
+        ("exit 1", "exit 0", list(VALIDATE_RUNTIME_ENV)[1:]),
+    ],
+    ids=["valid", "one bad key", "malformed TOML"],
+)
+def test_gateway_validate_keys_hides_the_output_of_fnox(
+    tmp_path: Path, fnox_end: str, yq: str, refused: list[str]
+) -> None:
+    # On malformed TOML, fnox 1.53.0 exits with 1 and quotes the lines around the error. If it
+    # cannot decrypt a key, it only prints a warning and starts the command without that key.
+    quoted = """8 | GEMINI_API_KEY = { provider = "age", value = "SYNTHETIC_CIPHERTEXT\""""
+    noise = f"echo '{quoted}'; echo '{quoted}' >&2"
+    fnox = f'{noise}\nwhile [ "$1" != "--" ]; do shift || exit 2; done\nshift\n{fnox_end}'
+    stubs = {"fnox": fnox, "yq": f"{noise}\n{yq}"}
+    res = _run_just_with_stubs("gateway-validate-keys", tmp_path, stubs, {})
+    assert (res.returncode, res.stdout) == (int(bool(refused)), ""), res.stderr
+    assert "SYNTHETIC_CIPHERTEXT" not in res.stderr
+    reason = "is missing, blank, encrypted, or unreadable"
+    assert [line.split()[0] for line in res.stderr.splitlines() if reason in line] == refused
+    assert ("Their output is hidden" in res.stderr) is bool(refused)
 
 
 def test_systemd_gateway_unit_contract() -> None:
@@ -3041,7 +3107,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
 """
     with contextlib.ExitStack() as stack:
         if os.pathsep in str(stubs):
-            temp = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+            temp = tempfile.TemporaryDirectory(dir=_stub_parent())
             stubs = Path(stack.enter_context(temp))
         assert os.pathsep not in str(stubs), "PATH would split the stub folder"
         for name, body in {"fnox": fnox, "uv": uv}.items():
@@ -3777,7 +3843,7 @@ def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     bash = shutil.which("bash")
     assert bash is not None, "bash must be installed"
     # A `:` would split the folder in PATH, and `tmp_path` may have one.
-    stub_dir = Path(tempfile.mkdtemp(dir="/tmp"))  # noqa: S108
+    stub_dir = Path(tempfile.mkdtemp(dir=_stub_parent()))
     try:
         # With no other folder in PATH, neither the host's codex nor its git can start.
         (stub_dir / "bash").symlink_to(bash)
