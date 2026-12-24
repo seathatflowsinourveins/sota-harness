@@ -274,6 +274,10 @@ def test_l3_review_triager_spec_uses_the_banked_gateway() -> None:
 def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     """After a 500, the SDK must not ask again. The request must carry the schema of the spec."""
     spec = _load(f"agents/{name}.yaml")
+    # Any other key could change the requests. `capabilities` can add retries or another model.
+    assert set(spec) == {
+        *("instructions", "model", "model_settings", "name", "output_schema", "retries"),
+    }
     provider = {
         "name": "banked-gateway",
         "base_url": "http://127.0.0.1:20128/v1",
@@ -327,22 +331,23 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
 def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
     assert set(AGENT_ANSWERS) == {path.stem for path in (CONFIGS / "agents").glob("*.yaml")}
     # Pydantic AI does not check an answer against this schema (ADR-0004), so this uses jsonschema.
-    validator = _answer_validator(name)
+    validator, answers = _answer_validator(name), AGENT_ANSWERS[name]
     fields = set(_load(f"agents/{name}.yaml")["output_schema"]["properties"])
 
     def broken_rules(candidate: object) -> set[object]:
         return {error.validator for error in validator.iter_errors(candidate)}
 
     assert not [value for value in JSON_VALUES if validator.is_valid(value)]
-    for answer in AGENT_ANSWERS[name]:
+    for answer in answers:
         assert set(answer) == fields
         assert broken_rules(answer) == set()
         assert "additionalProperties" in broken_rules(answer | {"extra": ""})
-        for field, good in answer.items():
+        for field in fields:
+            types = {type(other[field]) for other in answers}
             assert "required" in broken_rules({k: v for k, v in answer.items() if k != field})
             for value in JSON_VALUES:
                 wrong_type = "type" in broken_rules(answer | {field: value})
-                assert wrong_type == (type(value) is not type(good))
+                assert wrong_type == (type(value) not in types)
 
 
 @_hide_values
@@ -629,6 +634,7 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
     }
     # A service could also get a password from the variable that fills the secret.
     assert not re.search("L10_(ADMIN|READER)_PASSWORD", json.dumps(services))
+    assert not any("env_file" in service for service in services.values())
     # With POSTGRES_HOST_AUTH_METHOD, the server could accept a login without a password.
     assert services["postgres"]["environment"] == {
         "POSTGRES_DB": "l10",
