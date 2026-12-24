@@ -19,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+from collections.abc import Callable
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
@@ -186,7 +187,11 @@ BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 GATEWAY_TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
-AGENT_SPECS = ("configs/agents/claim-checker.yaml", "configs/agents/pin-verifier.yaml")
+AGENT_SPECS = (
+    "configs/agents/claim-checker.yaml",
+    "configs/agents/pin-verifier.yaml",
+    "configs/agents/review-triager.yaml",
+)
 DBOS_CONFIG = "configs/workflows/dbos-config.yaml"
 COMPOSE = "configs/observability/compose.yaml"
 COLLECTOR = "configs/observability/otel-collector.yaml"
@@ -784,6 +789,21 @@ EVAL_PROMPTFOO_COMMAND = (
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" DOTENV_PATH=/dev/null '
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
     f"promptfoo eval --config {OFFLINE_EVAL} --no-write --no-cache --no-share"
+)
+EVAL_INSPECT_COMMAND = (
+    'd="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; '
+    "trap 'rm -rf \"$d\"' EXIT HUP INT TERM; "
+    'install -m 0400 /dev/null "$d/.env"; '
+    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    "OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 "
+    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 "
+    "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- "
+    'uv run --no-sync --project "$PWD" --directory "$d" '
+    'inspect eval "$PWD/tests/eval_inspect_banked.py" '
+    "--model openai-api/omniroute-master/gemini/gemini-4-hydrogen "
+    "--model-base-url http://127.0.0.1:20128/v1 "
+    "--max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
+    '--log-dir "${TMPDIR:-/tmp}/inspect-logs"'
 )
 EVAL_BANKED_FIXED_ENV = {
     "BANKED_EVAL_KEY_NAME": "OMNIROUTE_MASTER_API_KEY",
@@ -2830,7 +2850,7 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     with pytest.raises(AssertionError, match="Stub is not executable"):
         _run_just_with_stubs("install-hooks", tmp_path, {"prek": "true"}, {})
     with pytest.raises(AssertionError, match="Stub is not executable"):
-        test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path)
+        test_eval_inspect_isolates_env_and_hides_key(tmp_path)
     assert runs == []
 
 
@@ -3464,7 +3484,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from inspect_ai import eval as inspect_eval
-    from inspect_ai.model import ModelOutput, ModelUsage, get_model
+    from inspect_ai.model import ContentReasoning, ModelOutput, ModelUsage, get_model
 
     from eval_inspect_banked import banked_gateway_hydrogen_smoke
 
@@ -3490,44 +3510,84 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-tiktoken"))
     env_names = set(os.environ)
 
-    exact = "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"
-    cases = {
-        exact: 1.0,
-        f"{exact} done": 0.0,
-        f"Sure: {exact}": 0.0,
-        f"{exact}\n": 0.0,
-        exact.upper(): 0.0,
-        exact.replace("gemini-4-neon", "gemini-4 neon"): 0.0,
+    roles = EXPECTED_MODEL_ROLES
+    triad = f"{roles['anthropic_primary']} {roles['openai_primary']} {roles['google_primary']}"
+    embedding = roles["local_embedding_only"]
+    targets = {
+        "frontier-triad-line": triad,
+        "banned-proxy-refusal": "agentgateway",
+        "loopback-bind-rule": "127.0.0.1",
+        "embedding-model-pin": embedding,
     }
-    runs = [
-        ([ModelOutput.from_content("mockllm/model", completion)], expected)
-        for completion, expected in cases.items()
-    ]
-    # An answer with a tool call must not cause another model call.
-    tool_call = ModelOutput.for_tool_call("mockllm/model", "unavailable", {}, content="")
-    runs.append(([tool_call, ModelOutput.from_content("mockllm/model", exact)], 0.0))
-    for outputs, expected in runs:
-        # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
-        for output in outputs:
+    rejected = {
+        triad: triad.replace("gemini-4-neon", "gemini-4 neon"),
+        "agentgateway": "litellm",
+        "127.0.0.1": "0.0.0.0",  # noqa: S104
+        embedding: "nomic-embed-text",
+    }
+    samples = list(banked_gateway_hydrogen_smoke().dataset)
+    assert {sample.id: sample.target for sample in samples} == targets
+    answers = {str(sample.input): str(sample.target) for sample in samples}
+    for prompt, target in answers.items():
+        assert target in prompt
+        assert target == triad or rejected[target] in prompt, "The prompt must offer both choices"
+
+    def text(answer: str) -> ModelOutput:
+        return ModelOutput.from_content("mockllm/model", answer)
+
+    def correct_samples(reply: Callable[[str], ModelOutput]) -> set[object]:
+        """Answer each prompt with `reply(target)` and return the ids of the samples that pass."""
+        asked: list[str] = []
+
+        def respond(messages: list[Any], *_: object) -> ModelOutput:
+            prompt = messages[-1].text
+            # A second call for the same sample would get the exact answer and so pass.
+            output = text(answers[prompt]) if prompt in asked else reply(answers[prompt])
+            asked.append(prompt)
+            # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
             output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
-        model = get_model("mockllm/model", memoize=False, custom_outputs=outputs)
-        logs = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
-        assert logs[0].status == "success", logs[0].error
-        assert logs[0].results is not None
-        assert logs[0].results.scores[0].metrics["accuracy"].value == expected, outputs[0]
-        assert logs[0].samples is not None
-        assert [event.event for event in logs[0].samples[0].events].count("model") == 1
-    assert len(list((tmp_path / "logs").iterdir())) == len(runs)
+            return output
+
+        model = get_model("mockllm/model", memoize=False, custom_outputs=respond)
+        [log] = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
+        assert log.status == "success", log.error
+        assert sorted(asked) == sorted(answers), "Each sample must make exactly one model call"
+        assert log.samples is not None and log.results is not None
+        values = {sample.id: (sample.scores or {})["pattern"].value for sample in log.samples}
+        assert values.keys() == targets.keys() and set(values.values()) <= {"C", "I"}
+        correct: set[object] = {name for name, value in values.items() if value == "C"}
+        [score] = log.results.scores
+        assert score.metrics["accuracy"].value == len(correct) / len(targets)
+        return correct
+
+    order = list(answers.values())
+    another = dict(zip(order, order[1:] + order[:1], strict=True))
+    assert correct_samples(text) == set(targets)
+    # The address is the only target without a letter, so upper case does not change it.
+    assert correct_samples(lambda target: text(target.upper())) == {"loopback-bind-rule"}
+    wrong: dict[str, Callable[[str], ModelOutput]] = {
+        "rejected choice": lambda target: text(rejected[target]),
+        "answer to another sample": lambda target: text(another[target]),
+        "suffix": lambda target: text(f"{target} done"),
+        "prefix": lambda target: text(f"Sure: {target}"),
+        "newline": lambda target: text(f"{target}\n"),
+        "no text": lambda _: text(""),
+        "reasoning only": lambda target: ModelOutput.from_content(
+            "mockllm/model", [ContentReasoning(reasoning=target)]
+        ),
+        # An answer with a tool call must not cause another model call.
+        "tool call only": lambda target: ModelOutput.for_tool_call(
+            "mockllm/model", "unavailable", {"answer": target}, content=""
+        ),
+    }
+    for name, reply in wrong.items():
+        assert correct_samples(reply) == set(), name
+    assert len(list((tmp_path / "logs").iterdir())) == len(wrong) + 2
     assert set(os.environ) == env_names
     assert connections == []
 
 
-def test_adr0008_live_eval_command_isolates_env_and_hides_key(tmp_path: Path) -> None:
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
-    fences = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr, re.MULTILINE | re.DOTALL)
-    blocks = [textwrap.dedent(body) for _, body in fences if "inspect eval" in body]
-    assert len(blocks) == 1, "ADR-0008 must document exactly one live inspect eval command"
-
+def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
     marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
     fixed = {
         "OMNIROUTE_MASTER_BASE_URL": base_url,
@@ -3555,7 +3615,7 @@ if names != {allowed!r}:
     sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
 options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
 if options != [
-    "exec", "--no-defaults", "--profile", "banked_api", "--only", "OMNIROUTE_MASTER_API_KEY"
+    "--no-defaults", "--profile", "banked_api", "exec", "--only", "OMNIROUTE_MASTER_API_KEY"
 ]:
     sys.exit("fnox got unexpected options")
 if command[0] != "uv":
@@ -3595,8 +3655,10 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
             )
 
         # Nothing here comes from the real environment, so a failure cannot print any of it.
+        # The recipe runs in a folder with a hostile .env, which must not be in the repository.
+        just = [_real_just(), "--justfile", str(REPO_ROOT / "justfile")]
         res = subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", blocks[0]],
+            [*just, "--working-directory", str(repo_tmp), "eval-inspect"],
             cwd=repo_tmp,
             env={
                 "PATH": f"{stubs}:/usr/bin:/bin",
@@ -3620,7 +3682,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         )
     output = res.stdout + res.stderr
     assert res.returncode == 0, output.replace(marker, "<key>")
-    assert "fnox exec" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the command"
+    # `just` also prints the command itself, but without the PS4 prefix.
+    assert "+ TRACE env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
     assert marker not in output, "The key was printed"
     assert "hostile" not in output, "An inherited key was printed"
 
@@ -3638,6 +3701,13 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         *("--attempt-timeout", "300", "--timeout", "300", "--log-dir", f"{tmp}/inspect-logs"),
     ]
     assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
+
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    recipe = json.loads(dump)["recipes"]["eval-inspect"]
+    assert recipe["body"] == [[EVAL_INSPECT_COMMAND]]
+    assert recipe["dependencies"] == []
 
 
 def test_mlflow_client_scoped_sqlite_experiment(tmp_path: Path) -> None:
@@ -4334,12 +4404,11 @@ def test_opa_live_policy_allows_repo() -> None:
     assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
 
 
-def test_adr0008_live_eval_uses_only_the_banked_profile() -> None:
+def test_adr0008_live_eval_is_only_the_recipe() -> None:
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0008-*.md")).read_text(encoding="utf-8")
-    commands = re.findall(r"^ *(fnox exec .*?) -- \\$", adr, re.MULTILINE)
-    assert commands == [
-        "fnox exec --no-defaults --profile banked_api --only OMNIROUTE_MASTER_API_KEY"
-    ]
+    assert "run `just eval-inspect`" in adr
+    # EVAL_INSPECT_COMMAND pins the recipe. Nothing would test a second copy of the command.
+    assert not re.search(r"\binspect eval\b|\bfnox\b[^`\n]* exec\b", adr)
 
 
 def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

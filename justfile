@@ -207,6 +207,13 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
 eval-banked:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
+# Asks a real model the four questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
+# `env -i` and fnox isolate the key as in eval-banked, and no shell or `env` follows fnox. Inspect reads the nearest
+# .env at or above its working directory, so it runs in a temporary folder that has an empty one. Inspect exits with 0
+# even after wrong answers or failed requests, so read the result: only a reported accuracy of 1.0 is a pass.
+eval-inspect:
+    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+
 # OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
 # fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
 # `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
