@@ -370,15 +370,20 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                     "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
                     "AND a.grantee = r.oid AND a.privilege_type = 'SELECT') "
                     "AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
-                    "WHERE d.defaclrole = 'l10_owner'::regrole "
-                    "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
-                    "AND a.grantee = r.oid AND a.privilege_type <> 'SELECT') "
+                    "WHERE d.defaclobjtype = 'r' AND a.grantee IN (0, r.oid) "
+                    "AND a.privilege_type <> 'SELECT') "
                     "AND NOT EXISTS (SELECT FROM pg_class c "
                     "WHERE c.relnamespace = 'l10'::regnamespace "
                     "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-                    "AND (NOT has_table_privilege(r.oid, c.oid, 'SELECT') "
-                    "OR has_table_privilege(r.oid, c.oid, "
-                    "'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'))) "
+                    "AND NOT has_table_privilege(r.oid, c.oid, 'SELECT')) "
+                    "AND NOT EXISTS (SELECT FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                    "AND n.nspname NOT LIKE 'pg_toast%' "
+                    "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                    "AND (has_table_privilege(r.oid, c.oid, "
+                    "'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') "
+                    "OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES'))) "
                     "AND NOT EXISTS (SELECT FROM pg_db_role_setting s "
                     "WHERE s.setrole = r.oid AND s.setdatabase <> 0) "
                     "AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s "
@@ -435,7 +440,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 ],
                 "interval": "5s",
                 "timeout": "5s",
-                "retries": 24,
+                "retries": 8,
             },
         },
     },
