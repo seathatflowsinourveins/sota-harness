@@ -9,6 +9,7 @@ providers:
     config:
       apiBaseUrl: http://127.0.0.1:20128/v1
       apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}"
+      maxRetries: 0
 
 prompts:
   - "{{prompt}}"

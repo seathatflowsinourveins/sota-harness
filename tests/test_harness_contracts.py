@@ -2140,10 +2140,14 @@ def test_banked_gateway_and_eval_contract() -> None:
     assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
     assert _agent_spec_pair() in approved, "The agent spec names a <provider>/<model> with no route"
     for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
-        if set(provider) != {"id", "config"} or provider["config"] != {
-            "apiBaseUrl": "http://127.0.0.1:20128/v1",
-            "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
-        }:
+        if set(provider) != {"id", "config"} or not _exact_type_equal(
+            provider["config"],
+            {
+                "apiBaseUrl": "http://127.0.0.1:20128/v1",
+                "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
+                "maxRetries": 0,
+            },
+        ):
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
 
 
