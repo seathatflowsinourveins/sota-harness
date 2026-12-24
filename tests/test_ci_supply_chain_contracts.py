@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 import pytest
+import yaml
 
 from test_harness_contracts import COMPOSE, REPO_ROOT, _load_yaml_mapping, _loads_yaml_strict
 
@@ -24,10 +25,7 @@ JOB_PERMISSIONS = {
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
 }
 # The comment names a full version, because a tag such as `v7` moves from release to release.
-PINNED_USES = re.compile(
-    r"^ *(?:- +)?uses: +([\w.-]+/[\w./-]+@[0-9a-f]{40}) +# v\d+\.\d+\.\d+ *$",
-    re.ASCII | re.MULTILINE,
-)
+PINNED_USE = re.compile(r"[\w-]+/[\w./-]+@[0-9a-f]{40} +# v\d+\.\d+\.\d+ *", re.ASCII)
 PINNED_IMAGE = re.compile(r"[\w./:-]+@sha256:[0-9a-f]{64}", re.ASCII)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 HARDENED = {"uses": f"step-security/harden-runner@{SHA}", "with": {"egress-policy": "audit"}}
@@ -39,14 +37,18 @@ def _workflow(text: str) -> dict[Any, Any]:
     return workflow
 
 
-def _uses(node: object) -> list[Any]:
-    """Return every `uses` value in file order, at any depth, as `parallel` groups nest steps."""
-    if isinstance(node, list):
-        return [found for item in node for found in _uses(item)]
-    if isinstance(node, dict):
-        items = node.items()
-        return [use for key, value in items for use in ([value] if key == "uses" else _uses(value))]
-    return []
+def _uses(text: str) -> list[str]:
+    """Return every `uses` value at any depth with the rest of its line, as YAML drops comments."""
+    found, nodes = [], [yaml.compose(text, Loader=yaml.SafeLoader)]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, yaml.SequenceNode):
+            nodes += node.value
+        elif isinstance(node, yaml.MappingNode):
+            nodes += [value for _, value in node.value]
+            starts = [value.start_mark.index for key, value in node.value if key.value == "uses"]
+            found += [text[start:].partition("\n")[0] for start in starts]
+    return found
 
 
 def _runs_on_pull_request_target(text: str) -> bool:
@@ -69,10 +71,8 @@ def _starts_hardened(job: dict[str, Any]) -> bool:
 
 @pytest.mark.parametrize("name", WORKFLOWS)
 def test_every_use_is_pinned_to_a_sha_with_its_version(name: str) -> None:
-    # YAML drops the comments, so this compares what it reads with the lines in the reviewed form.
-    # A YAML alias repeats a step without such a line, so it is refused too.
-    text = WORKFLOWS[name]
-    assert _uses(_workflow(text)["jobs"]) == PINNED_USES.findall(text)
+    uses = _uses(WORKFLOWS[name])
+    assert uses and [use for use in uses if not PINNED_USE.fullmatch(use)] == []
 
 
 @pytest.mark.parametrize(
@@ -102,14 +102,21 @@ def test_every_use_is_pinned_to_a_sha_with_its_version(name: str) -> None:
         f"a/b@{SHA.upper()} # v1.2.3",
         f"\u0430/b@{SHA} # v1.2.3",
         "./.github/actions/a # v1.2.3",
+        f"./.github/actions/a@{SHA} # v1.2.3",
         "docker://a:1.2.3 # v1.2.3",
     ],
 )
 def test_an_unpinned_use_is_refused(prefix: str, uses: str) -> None:
     job = f"jobs:\n  a:\n    {prefix}uses: "
-    pinned, unpinned = f"{job}a/b@{SHA} # v1.2.3\n", f"{job}{uses}\n"
-    assert _uses(_workflow(pinned)) == PINNED_USES.findall(pinned) == [f"a/b@{SHA}"]
-    assert len(_uses(_workflow(unpinned))) == 1 and PINNED_USES.findall(unpinned) == []
+    [pinned], [unpinned] = _uses(f"{job}a/b@{SHA} # v1.2.3\n"), _uses(f"{job}{uses}\n")
+    assert PINNED_USE.fullmatch(pinned)
+    assert not PINNED_USE.fullmatch(unpinned)
+
+
+def test_a_version_comment_in_a_script_does_not_count() -> None:
+    step = f"- uses: a/b@{SHA}"
+    text = f"jobs:\n  a:\n    steps:\n      {step}\n      - run: |\n          {step} # v1.2.3\n"
+    assert _uses(text) == [f"a/b@{SHA}"]
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
