@@ -528,6 +528,7 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
             "otlp_http/mlflow": {
                 "endpoint": "http://mlflow:5000",
                 "headers": {"x-mlflow-experiment-id": "0"},
+                "sending_queue": {"sizer": "bytes", "queue_size": 67108864},
             }
         },
         "service": {

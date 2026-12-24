@@ -516,6 +516,20 @@ jobs:
           rm -f "$DASHBOARD" "$ANSWER" "$ANSWERS"
           CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' http://127.0.0.1:3000/)"
           test "$CODE" = 301
+          # Grafana and MLflow ignore a misspelled setting, so these lines test what six of the settings do. No line tests the
+          # collector's queue, connMaxLifetime, or the two settings that stop downloads.
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/metrics)"
+          test "$CODE" = 404
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: http://example.org' http://127.0.0.1:3000/api/health)"
+          test "$CODE" = 403
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"__expr__"},"type":"math","expression":"1+1"}]}' http://127.0.0.1:3000/api/ds/query)"
+          test "$CODE" = 500
+          curl -fsS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT generate_series(1, 10001)","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0] | (.data.values[0] | length) == 10000 and (.schema.meta.notices | length) == 1'
+          curl -fsS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT repeat(chr(120), 1000000) FROM generate_series(1, 20)","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0] | (.data.values[0] | length) == 11 and (.schema.meta.notices | length) == 1'
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/gateway/mlflow/v1/models)"
+          test "$CODE" = 501
           POSTGRES="$(docker compose exec -T postgres postgres --version)"
           yq -o=json '.layers.L10_L11.pins' UPSTREAM_MANIFEST.toml | jq -e --arg v "$POSTGRES" '$v == "postgres (PostgreSQL) \(.postgres)"'
           # Live regression checks against the exact healthcheck SQL extracted from compose.yaml (all rolled back).
