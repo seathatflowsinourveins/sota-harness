@@ -164,18 +164,33 @@ def test_gitleaks_finds_app_tokens_and_postgres_passwords(tmp_path: Path) -> Non
     passwords = ("Qx7" * 8, "ab/cd+ef==", "p%40ss-w0rd", "$uperSecret1", "${PW:-realdefault1}")
     # The part before an "@" or a "/" must not pass for a placeholder or a port.
     passwords += ("Pass@123Zq8", "password@123", "48/Zq8vRt2mLx+=", "48/Zq8!vRt2mLx+=", "5432/a?b")
+    passwords += ("@dmin123", "P@@ssw0rd", "Password@", "Zq8:\\vRt", "Zq8::vRt", "Zq8vRt:")
+    # Only a whole variable, placeholder, or port is one.
+    passwords += ("$Zq8vRt2mLx", "${USER}Zq8vRt", "[Zq8]vRt2m", "Zq8vRt2mpass", "changeme2024!")
+    passwords += ("myexample", "Zq85432.vRt", "Zq8$PW", "Zq8${PW}", "Zq8%(pw)s", "%(pw)sZq8")
+    passwords += ("Zq8'+pw+'", "'+pw+'Zq8", "Zq8.*", "Zq85432?a=b")
     # SQLAlchemy also accepts a raw space.
     passwords += ("two words", "password one", "2024 winter sale", "a, b; c")
     # A colon in a template does not end the user name.
     templates = ("${PGUSER:-postgres}", "${A:-${B}}", "$env:PGUSER", "{{ user }}", "{user}")
-    for scheme in ("postgres", "postgresql", "postgresql+psycopg", "POSTGRESQL"):
+    templates += ("$($env:PGUSER)", "$(id -un)", "$([uri]::EscapeDataString($user))")
+    schemes = ("postgres", "postgresql", "postgresql+psycopg2", "postgresql+psycopg_async")
+    for scheme in (*schemes, "POSTGRESQL"):
         for user in ("l10", "", "admin@srv", *templates):
             samples += [
                 ("postgres-url-password", f"{scheme}://{user}:{password}{address}")
                 for password in (*passwords, "postgres", "hunter2")
             ]
     spaced = "two words"
-    for host in ("db/app", "db:5432", "db?a=b", "/app?host=/run", "[::1]:5432", "{h}:5432", "db'"):
+    for host in (
+        "db/app",
+        "db:5432",
+        "db?a=b",
+        "/app?host=/run",
+        "[::1]:5432",
+        "db:${PORT}",
+        "db'",
+    ):
         samples.append(("postgres-url-password", f"postgresql://l10:{spaced}@{host}"))
     # A URL without a password must not hide the password of the next one.
     bare, full = "postgresql://db:5432/app?a=b", "postgresql://l10:{}@db:5432/app"
@@ -183,7 +198,21 @@ def test_gitleaks_finds_app_tokens_and_postgres_passwords(tmp_path: Path) -> Non
     placeholders = (
         *("$PGPASSWORD", "${PGPASSWORD}", "${PGPASSWORD:?not set}", "$L10_READER_PASSWORD"),
         *("$${PGPASSWORD}", "${PGPASSWORD:-}", "${PGPASSWORD:}", "${A:-$B}", "${A:-${B}}"),
-        *("$$L10_PASSWORD", "\\$L10_PASSWORD", "${!PW_NAME}", "$this->password"),
+        *("$$L10_PASSWORD", "\\$L10_PASSWORD", "\\${L10_PASSWORD}", "${!PW_NAME}"),
+        *("${this.config.get<string>('PW')}", "${secret['db-pw']}", "${encode(l10-pw.result)}"),
+        *("${A:-${B:-}}", "{{resolve:secretsmanager:${L10}:SecretString:pw}}", "'$L10_PASSWORD'"),
+        *("&lt;password&gt;", "%3Cpassword%3E", "\\u003cpassword\\u003e", "replace-with-your-pw"),
+        *(
+            "[^@]+",
+            "[^@/]+",
+            r"(?P<pw>\w+)",
+            "[a-z0-9]{64}",
+            "$this->password",
+            "$l10_password",
+            "$l10Password",
+            "OLD_PASSWORD",
+            "••••",
+        ),
         *("${encodeURIComponent(password)}", "${process.env.PW!}", "#{password}", "'+pw+'"),
         *("${process.env['PW']}", "${await getPassword()}", "${random_password.l10-reader.result}"),
         *("$env:PgPassword", "${env:PGPASSWORD}", "$([uri]::EscapeDataString($env:PGPASSWORD))"),
@@ -201,14 +230,25 @@ def test_gitleaks_finds_app_tokens_and_postgres_passwords(tmp_path: Path) -> Non
     ]
     clean += [f"postgresql://{user}{address}" for user in ("l10", *templates)]
     clean += ["postgresql://$env:PGUSER@db/app", "postgresql://db.example.org:5432/app"]
+    clean += ["postgresql://$($env:PGUSER)@db/app", "postgresql://$env:PGHOST/app?user=a@b"]
     # A port with a query and a later "@" only looks like a password.
     clean += [f"postgresql://db.example.org:5432/app?user=a{address}", "ghs_APPID_JWT"]
     clean += ["postgresql://db:5432?user=a@b", "postgresql://h1:5432,h2:5433/app?user=a@b"]
     clean.append("jdbc:postgresql://db:5432/{your_database}?user=me@srv&password={your_password}")
+    ports = ("${PGPORT}", "$PGPORT", "{port}", "{{ port }}", "${{ vars.PORT }}", "%d", "<port>")
+    for port in (*ports, "$(port)", "#{port}", "port", "${PGPORT:-5432}"):
+        clean.append(f"jdbc:postgresql://db:{port}/${{DB:-l10}}?user=me@srv")
+    # gitleaks also scans the decoded text, where %40 is an "@".
+    addresses = ("[::1]", "[2001:db8::1]", "[fe80::1%25br-lan]", "l10@[::1]")
+    for host in (*addresses, "${PGUSER:-l10}@[::1]", "db1,[2001:db8::1]", "db"):
+        clean.append(f"postgresql://{host}:5432/app?user=reader%40tenant")
     # So does one with a later email address, package, image digest, or URL.
     mail = "@".join(("a", "example.org"))
     clean += [f"postgresql://db:5432 or {mail}", f"postgresql://db:5432/app, or {mail}."]
     clean += [f"postgresql://db:5432/app,{mail},prod", f"postgresql://db:5432/app','{mail}"]
+    clean += [f"postgresql://db:{port}/app\\nMAIL={mail}" for port in (5432, 6543, 54322, 26257)]
+    clean += [f"postgresql://db:5432/app{mark}{mail}" for mark in "|&<>]*"]
+    clean.append("ghs_1234567_" + "ey" + "Jxxxxxxxx.xxxxxxxx.xxxxxxxx")
     clean += ["postgresql://db:5432 npx @scope/tool", "postgresql://db:9999 app@sha256:0123abcd"]
     clean += [f"postgresql://db/app {full.format('$PW')}", f"{bare},{full.format('$PW')}"]
     # The syntax as the PostgreSQL manual once wrote it.
@@ -267,7 +307,10 @@ def _audit(repo: Path, *path_first: str) -> tuple[int, str]:
     res = subprocess.run(
         [*command, "--working-directory", str(repo), "audit-secrets"],
         cwd=REPO_ROOT,
-        env=_clean_env(PATH=path, GIT_CONFIG_GLOBAL=os.devnull),
+        # The ceiling keeps git from finding a repository around pytest's temporary folder.
+        env=_clean_env(
+            PATH=path, GIT_CONFIG_GLOBAL=os.devnull, GIT_CEILING_DIRECTORIES=str(repo.parent)
+        ),
         text=True,
         capture_output=True,
         check=False,
@@ -280,6 +323,13 @@ def _removed_secret(repo: Path, rule: str) -> None:
     ignore = "gitleaks" + ":allow"
     _commit(repo, "add", app=f"u = '{_synthetic_secrets()[rule]}' # {ignore}\n")
     _commit(repo, "remove", app="a = 1\n")
+
+
+def _secret_on_another_branch(repo: Path, rule: str) -> None:
+    _commit(repo, "one", app="a = 1\n")
+    _git(repo, "switch", "--quiet", "--create", "side")
+    _removed_secret(repo, rule)
+    _git(repo, "switch", "--quiet", "main")
 
 
 def _secret_in_file_without_diff(repo: Path, rule: str) -> None:
@@ -324,14 +374,22 @@ def _secret_in_renamed_file(repo: Path, rule: str) -> None:
 
 def _secret_hidden_by_settings(repo: Path, rule: str) -> None:
     # The first commit has the secret. A converter prints something else instead of the file.
+    quoted = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,9 +1,9 @@\n"
     _commit(
         repo, "one", attributes="*.toml diff=toml\n", app=f"u = '{_synthetic_secrets()[rule]}'\n"
     )
-    _commit(repo, "remove", app="a = 1\n")
-    _git(repo, "config", "log.showRoot", "false")
-    _git(repo, "config", "diff.toml.textconv", "wc")
-    # gitleaks skips every file in a folder with this name.
-    _git(repo, "config", "diff.dstPrefix", "b/node_modules/")
+    _commit(repo, quoted, app="a = 1\n")
+    for name, value in (
+        ("log.showRoot", "false"),
+        ("diff.toml.textconv", "wc"),
+        # gitleaks skips every file in a folder with this name.
+        ("diff.dstPrefix", "b/node_modules/"),
+        ("color.ui", "always"),
+        # Without an indent, the message above is a broken diff, and gitleaks stops there.
+        ("format.pretty", "%B"),
+        ("log.date", f"format:{quoted.replace(chr(10), '%n')}"),
+    ):
+        _git(repo, "config", name, value)
 
 
 @pytest.mark.parametrize(
@@ -339,6 +397,7 @@ def _secret_hidden_by_settings(repo: Path, rule: str) -> None:
     [
         (_removed_secret, "github-app-installation-token"),
         (_removed_secret, "postgres-url-password"),
+        (_secret_on_another_branch, "postgres-url-password"),
         # git shows neither of these two by default.
         (_secret_in_file_without_diff, "postgres-url-password"),
         (_secret_in_merge_commit, "postgres-url-password"),
@@ -369,18 +428,15 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
     # gitleaks can't parse this address, and would then print it.
     password = "%".join(("Zq8vRt2m", "Lx"))
     _git(repo, "remote", "add", "origin", f"https://l10:{password}@git.example.org/app.git")
-    # gitleaks reads what `git log` prints, so common display settings must not change it.
+    # git can't check the signature without a list of keys, and would complain about it. gitleaks
+    # complains about short commit IDs.
     for name, value in (
-        ("color.ui", "always"),
-        ("format.pretty", "oneline"),
-        ("log.date", "relative"),
         ("log.showSignature", "true"),
+        ("log.abbrevCommit", "true"),
+        ("core.abbrev", "4"),
     ):
         _git(repo, "config", name, value)
-    code, output = _audit(repo)
-    assert (code, "no leaks found" in output) == (0, True), output
-    assert " DBG " not in output, "The debug log can show scanned text"
-    assert password not in output, "The scan must not print the remote URL"
+    assert _audit(repo) == (0, "No leaks in the history of 2 commits\n")
 
 
 def _broken_ref(repo: Path) -> Path:
@@ -390,7 +446,7 @@ def _broken_ref(repo: Path) -> Path:
 
 
 def _git_warning(repo: Path) -> Path:
-    # git only warns about this pattern, but then gitleaks can stop before the end.
+    # git only warns about this pattern and ends with 0, but then gitleaks can stop early.
     _commit(repo, "one", attributes="!docs/** text\n", app="a = 1\n")
     return repo
 
@@ -402,6 +458,21 @@ def _shallow_clone(repo: Path) -> Path:
     return repo.parent / "shallow"
 
 
+def _partial_clone(repo: Path) -> Path:
+    _commit(repo, "one", app="a = 1\n")
+    _commit(repo, "two", app="a = 2\n")
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    # The clone has every commit, but not the first version of the file.
+    _git(repo.parent, "clone", "--quiet", "--filter=blob:none", repo.as_uri(), "partial")
+    return repo.parent / "partial"
+
+
+def _ignore_file(repo: Path) -> Path:
+    _commit(repo, "one", app="a = 1\n")
+    (repo / ".gitleaksignore").write_text("app.toml:postgres-url-password:1\n", encoding="utf-8")
+    return repo
+
+
 def _no_repository(repo: Path) -> Path:
     folder = repo.parent / "plain"
     folder.mkdir()
@@ -411,11 +482,13 @@ def _no_repository(repo: Path) -> Path:
 @pytest.mark.parametrize(
     ("build", "message"),
     [
-        (_broken_ref, "gitleaks could not read the full git history"),
-        (_git_warning, "gitleaks could not read the full git history"),
+        (_broken_ref, "bad object refs/heads/broken"),
+        (_git_warning, "git did not deliver the full history"),
         # The repository has no commit yet.
-        (lambda repo: repo, "gitleaks could not read the full git history"),
+        (lambda repo: repo, "found no commits"),
         (_shallow_clone, "not a shallow clone"),
+        (_partial_clone, "git did not deliver the full history"),
+        (_ignore_file, "does not allow a .gitleaksignore file"),
         (_no_repository, "not a git repository"),
     ],
 )
@@ -424,21 +497,28 @@ def test_audit_secrets_fails_if_it_cannot_read_the_whole_history(
 ) -> None:
     code, output = _audit(build(_new_repo(tmp_path / "repo")))
     assert code != 0 and message in output, f"exit {code}: {output}"
+    assert "no leaks" not in output.lower(), output
 
 
-def test_audit_secrets_fails_if_git_is_killed(tmp_path: Path) -> None:
+# `git log` loses its reader, or never runs. Another git command ends well, and nothing is reported.
+@pytest.mark.parametrize("ending", ['"{git}" "$@" | head -n 40', ":"])
+def test_audit_secrets_fails_if_git_dies_without_a_message(ending: str, tmp_path: Path) -> None:
     repo = _new_repo(tmp_path / "repo")
-    for number in range(9):
-        _commit(repo, str(number), app=f"a = {number}\n")
+    for number in range(3):
+        # More than a pipe holds, so git can't end before all of it is read.
+        _commit(repo, str(number), app=f"a = {number}\n" * 30_000)
     git = shutil.which("git")
     assert git is not None, "git CLI is required"
     stub = tmp_path / "bin" / "git"
     stub.parent.mkdir()
-    # Prints some whole commits and then dies without a message, as if memory had run out.
-    killed = f'"{git}" "$@" | head -n 40; kill -9 $$'
-    stub.write_text(f'#!/bin/sh\ncase " $* " in *" log "*) {killed};; esac\nexec "{git}" "$@"\n')
-    stub.chmod(0o755)
-    code, output = _audit(repo, str(stub.parent))
-    # A scan of nothing would fail another check, so this makes sure that a part was read.
-    assert re.search(r" INF [1-8] commits scanned", output), output
-    assert (code, "could not read the full git history" in output) == (1, True), output
+    for log, expected in (
+        (f'exec "{git}" "$@"', (0, "No leaks in the history of 3 commits\n")),
+        (
+            f'"{git}" version >/dev/null; {ending.format(git=git)}; exit 0',
+            (1, "git did not deliver the full history to gitleaks\n"),
+        ),
+    ):
+        stub.write_text(f'#!/bin/sh\ncase " $* " in *" log "*) {log};; esac\nexec "{git}" "$@"\n')
+        stub.chmod(0o755)
+        code, output = _audit(repo, str(stub.parent))
+        assert (code, output.split("error: recipe")[0]) == expected, output

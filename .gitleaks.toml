@@ -22,44 +22,53 @@ keywords = ["sk-ant-oat", "sk-ant-ort"]
 id = "github-app-installation-token"
 description = "GitHub App installation token with an app ID and a JWT"
 regex = '''ghs_[A-Za-z0-9]+_eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'''
+# Skips a dummy such as eyJxxxxxxxx.xxxxxxxx.xxxxxxxx.
+entropy = 3.5
 keywords = ["ghs_"]
 
 # Upstream has no rule for this. A password can contain a "/", which SQLAlchemy accepts, and an "@". It can contain
 # spaces if a port, a path, a query, or a quote comes right after the host. The user name can be a template with a colon
-# in it, as in ${PGUSER:-postgres}. The allowlist skips common variables and placeholders, and a port that only looks
-# like a password, as in postgres://host:5432/db?user=a@b. The rule does not find:
+# in it, as in ${PGUSER:-postgres}. The allowlist skips common variables and placeholders, and a port or an IPv6 address
+# that only looks like a password, as in postgres://host:5432/db?user=a@b. Rarer variables are still reported. The rule
+# does not find:
+#   - a password that looks like a variable, a placeholder, a port with a query, or a part of a regular expression, such as
+#     $Word, <word>, or db_password
 #   - a password with a double quote, a backtick, or ":/"
 #   - a password with spaces that also has a "/", a ":", an "@", or a single quote, or that starts with a space
-#   - a password that starts with a usual port, such as 5432, and then a space, a single quote, or one of , ; . )
+#   - a password that starts like a usual port, such as 5432 or 5432/app, and then has a space or punctuation
 #   - a password that starts like a placeholder and has a ":" or a "," after an "@", as in P@ss:word
 #   - a default inside {...}, as in {os.getenv('PW', 'x')}
-#   - a password after a user name with a space or an unpaired brace outside of {...}
+#   - a password after a user name with an unpaired brace, or with a space outside of {...} and $(...)
+#   - a URL with another scheme, such as postgis://
 #   - ?password=, of which the upstream generic rule finds only a part
 #   - what the upstream allowlist skips: one repeated character, a path such as /opt/x, and a password that starts with
 #     "true", contains "false", or ends with "null"
 [[rules]]
 id = "postgres-url-password"
 description = "PostgreSQL URL with a password before the host"
-regex = '''(?i)postgres(?:ql)?(?:\+[a-z0-9_]+)?:(?://|\\/\\/)(?:\{(?:[^{}\r\n]|\{[^{}\r\n]*\})*\}|\$env:\w+|[^\s:/"`{}])*:(?:((?:[^\s@"`:]|:+[^\s@"`:/\\])+:*(?:@[^\s@"`/?:,]+)*)@|([^\s@"'`/:][^\r\n@"'`/:]*)@(?:\[[0-9a-f:.]+\])?[^\s@"'`/:?\\]*(?::(?:[0-9]{1,5}\b|[{$<%])|[/?"'`\\]))'''
+regex = '''(?i)postgres(?:ql)?(?:\+[a-z0-9_]+)?:(?://|\\/\\/)(?:\{(?:[^{}\r\n]|\{[^{}\r\n]*\})*\}|\$env:\w+|\$\((?:[^()\r\n"`]|\([^()\r\n"`]*\))+\)|[^\s:/"`{}])*:(?:((?:[^\s@"`:]|:+(?:[^\s@"`:/\\]|\\[^\s@"`:/]))+:*(?:@[^\s@"`/?:,]+)*@*|(?:@+[^\s@"`/?:,]+)+@*)@|([^\s@"'`/:][^\r\n@"'`/:]*)@(?:\[[0-9a-f:.]+\])?[^\s@"'`/:?\\]*(?::(?:[0-9]{1,5}\b|[{$<%])|[/?"'`\\]))'''
 keywords = ["postgres"]
 
 [[rules.allowlists]]
 description = "Variables, placeholders, and a port that only looks like a password"
 regexes = [
-    '''^\\?\$(?:\$?[A-Z_][A-Z0-9_]*|(?i:env:\w+)|\w+(?:->\w+)+)$''',
-    '''^\$?\$\{!?(?:env:)?[A-Za-z_][\w.()!\[\]' ]*(?:\.[\w.-]+|:?\?[^{}]*|:?-(?:\$\w+|\$\{\w+\})?|:)?\}$''',
-    '''^(?:#?\{[^{}]*\}|\$?\{\{[^{}]+\}\}|\$\((?:[^()]|\([^()]*\))+\)|<[^<>]+>|\[[^\[\]]+\])$''',
+    '''^(?:\\|')?\$(?:\$?[A-Z_][A-Z0-9_]*|(?i:env:\w+)|\w+(?:->\w+)+|\w+(?:_(?i:password|passwd|pass|pwd|pw)|Password|Pass))'?$''',
+    '''^\\?\$?\$\{!?(?:env:)?[A-Za-z_](?:[\w.()!\[\]<> ]|'[\w.-]*'|\([\w.-]*\))*(?:\.[\w.-]+|:?\?[^{}]*|:?-(?:\$\w+|\$\{\w+(?::?-|:?\?[^{}]*)?\})?|:)?\}$''',
+    '''^(?:#?\{[^{}]*\}|\$?\{\{(?:[^{}]|\$\{[^{}]*\})+\}\}|\$\((?:[^()]|\([^()]*\))+\)|<[^<>]+>|(?i:&lt;|\\u003c|%3c)[\w -]+(?i:&gt;|\\u003e|%3e)|\[[^\[\]]+\])$''',
     '''^%(?:\([A-Za-z_]+\)|\[[0-9]\]|[0-9]\$)s$''',
-    '''^(?i:\$?(?:(?:your(?:[-_ ]\w+)?|my|db|app|the|user)[-_ ]?)*(?:password|passwd|pass|pwd|pw|secret)(?:[-_ ]?here)?)\]?$''',
-    '''^(?i:change[-_ ]?me|replace[-_ ]?(?:me|with[-_ ][\w ]+)|example|placeholder|redacted|__\w+__|…)$''',
+    '''^(?i:\$?(?:(?:your(?:[-_ ]\w+)?|my|db|app|the|user|old|new|pg|postgres)[-_ ]?)*(?:password|passwd|pass|pwd|pw|secret)(?:[-_ ]?here)?)\]?$''',
+    '''^(?i:change[-_ ]?me|replace[-_ ]?(?:me|with[-_ ][\w -]+)|example|placeholder|redacted|__\w+__|…|•+)$''',
     # Parts of a joined string, as in 'postgres://u:'+pw+'@h', and of a regular expression that finds these URLs.
     '''^'[+.&|].*[+.&|]'$''',
-    '''^(?:\][+*]|\(?(?:\.|\\\\?[SwW])[+*]\??\)?$)''',
-    '''^[0-9]{1,5}(?:\\?/[\w.%${}<>-]*)?\?\w+=''',
-    '''^(?:[1-6]?543[0-9]|6432)(?:\\?/[\w.%-]*)?[\s',;.)]''',
+    '''^(?:(?:\\{0,2}[/s])*\][+*{]|\(?(?:\?P?<\w+>)?(?:\[\^|(?:\.|\\\\?[SwW]|\[[^\[\]]+\])[+*{][\d,}?]*\)?)$)''',
+    '''^(?:[0-9]{1,5}|(?i:port)|\$\w+|\$\([^()]+\)|[$#]?\{[^{}]*\}|\$?\{\{[^{}]*\}\}|%[dsv]|<[\w -]+>)(?:\\?/[\w.%${}<>():#-]*)?\?[\w.-]+=''',
+    '''^(?:[1-6]?543[0-9]|5432[0-9]|6432|6543|26257)(?:\\?/[\w.%-]*)?(?:[\s',;.)|&<>\]*]|\\[nrt])''',
 ]
 
 [[rules.allowlists]]
-description = "PowerShell user name without a password"
+description = "PowerShell user name without a password or host, and an IPv6 address"
 regexTarget = "match"
-regexes = ['''/(?i:\$env:\w+):?@$''']
+regexes = [
+    '''/(?:(?i:\$env:\w+)|\$\((?:[^()]|\([^()]*\))+\))(?:\\?/|:?@$)''',
+    '''^[^/\\]+\\?/\\?/(?:(?:\$?\{[^{}]*\}|[^:/])*[@,])?\[(?i:[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*)(?:%[\w.-]+)?\]''',
+]
