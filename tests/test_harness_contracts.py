@@ -342,23 +342,47 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                     "CMD-SHELL",
                     "pg_isready -q -h postgres -U postgres -d l10 && "
                     'psql -U postgres -d l10 -qAtc " '
-                    "SELECT r.rolcanlogin AND NOT r.rolinherit AND r.rolconnlimit = 10 "
+                    "SELECT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper "
+                    "AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolbypassrls "
+                    "AND NOT r.rolreplication AND r.rolconnlimit = 10 "
                     "AND r.rolpassword LIKE 'SCRAM-SHA-256%' "
+                    "AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid) "
+                    "AND EXISTS (SELECT FROM pg_authid o WHERE o.rolname = 'l10_owner' "
+                    "AND NOT o.rolcanlogin AND NOT o.rolsuper AND NOT o.rolcreatedb "
+                    "AND NOT o.rolcreaterole AND NOT o.rolbypassrls AND NOT o.rolreplication) "
+                    "AND EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'l10' "
+                    "AND n.nspowner = 'l10_owner'::regrole) "
                     "AND has_database_privilege(r.oid, 'l10', 'CONNECT') "
+                    "AND NOT has_database_privilege(r.oid, 'l10', 'CREATE') "
                     "AND NOT has_database_privilege(r.oid, 'l10', 'TEMP') "
                     "AND has_schema_privilege(r.oid, 'l10', 'USAGE') "
+                    "AND NOT has_schema_privilege(r.oid, 'l10', 'CREATE') "
+                    "AND NOT has_schema_privilege(r.oid, 'public', 'CREATE') "
                     "AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE') "
-                    "AND NOT has_function_privilege(r.oid, 'lo_create(oid)', 'EXECUTE') "
+                    "AND NOT EXISTS (SELECT FROM unnest(ARRAY['lo_creat(integer)', "
+                    "'lo_create(oid)', 'lo_from_bytea(oid,bytea)', 'lo_put(oid,bigint,bytea)', "
+                    "'lo_open(oid,integer)', 'lowrite(integer,bytea)', "
+                    "'lo_truncate(integer,integer)', 'lo_truncate64(integer,bigint)', "
+                    "'lo_unlink(oid)']) AS f "
+                    "WHERE has_function_privilege(r.oid, f, 'EXECUTE')) "
                     "AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
                     "WHERE d.defaclrole = 'l10_owner'::regrole "
                     "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
                     "AND a.grantee = r.oid AND a.privilege_type = 'SELECT') "
+                    "AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
+                    "WHERE d.defaclrole = 'l10_owner'::regrole "
+                    "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
+                    "AND a.grantee = r.oid AND a.privilege_type <> 'SELECT') "
                     "AND NOT EXISTS (SELECT FROM pg_class c "
                     "WHERE c.relnamespace = 'l10'::regnamespace "
                     "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-                    "AND NOT has_table_privilege(r.oid, c.oid, 'SELECT')) "
+                    "AND (NOT has_table_privilege(r.oid, c.oid, 'SELECT') "
+                    "OR has_table_privilege(r.oid, c.oid, "
+                    "'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'))) "
+                    "AND NOT EXISTS (SELECT FROM pg_db_role_setting s "
+                    "WHERE s.setrole = r.oid AND s.setdatabase <> 0) "
                     "AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s "
-                    "WHERE s.setrole = r.oid ORDER BY 1) "
+                    "WHERE s.setrole = r.oid AND s.setdatabase = 0 ORDER BY 1) "
                     "= '{default_transaction_read_only=on,statement_timeout=30s,"
                     "temp_file_limit=1GB}' "
                     "FROM pg_authid r WHERE r.rolname = 'grafana_ro'\" | grep -qx t",
@@ -399,7 +423,16 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ],
             "depends_on": {"postgres": {"condition": "service_healthy"}},
             "healthcheck": {
-                "test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://grafana:3000/api/health"],
+                "test": [
+                    "CMD-SHELL",
+                    "curl -fsS http://grafana:3000/api/health >/dev/null "
+                    "&& curl -fsS -H 'Content-Type: application/json' "
+                    '-d \'{"from":"now-1h","to":"now","queries":[{"refId":"A",'
+                    '"datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text",'
+                    '"format":"table"}]}\' '
+                    "http://127.0.0.1:3000/api/ds/query "
+                    '| grep -q \'"values":\\[\\["grafana_ro"\\]\\]\'',
+                ],
                 "interval": "5s",
                 "timeout": "5s",
                 "retries": 24,
@@ -457,6 +490,37 @@ EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
         }
     ],
 }
+EXPECTED_POSTGRES_INIT_BODY = (
+    r"""\set ON_ERROR_STOP on
+\set reader_password `cat /run/secrets/l10_reader_password`
+BEGIN;
+SET LOCAL l10.reader_password = :'reader_password';
+DO $$ BEGIN
+  IF current_setting('l10.reader_password') !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'l10_reader_password must be the output of: openssl rand -hex 32';
+  END IF;
+END $$;
+REVOKE ALL ON DATABASE l10 FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), """
+    "lo_put(oid, bigint, bytea),\n"
+    "  lo_open(oid, integer), lowrite(integer, bytea), lo_truncate(integer, integer), "
+    "lo_truncate64(integer, bigint),\n"
+    r"""  lo_unlink(oid) FROM PUBLIC;
+REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;
+CREATE ROLE l10_owner NOLOGIN;
+CREATE SCHEMA l10 AUTHORIZATION l10_owner;
+CREATE ROLE grafana_ro LOGIN NOINHERIT CONNECTION LIMIT 10 PASSWORD :'reader_password';
+GRANT CONNECT ON DATABASE l10 TO grafana_ro;
+GRANT USAGE ON SCHEMA l10 TO grafana_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA l10 TO grafana_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner IN SCHEMA l10 GRANT SELECT ON TABLES TO grafana_ro;
+ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
+ALTER ROLE grafana_ro SET default_transaction_read_only = on;
+ALTER ROLE grafana_ro SET statement_timeout = '30s';
+COMMIT;
+"""
+)
 EXPECTED_BASE_GATEWAY = {
     "config": {
         "enableIpv6": False,
@@ -2336,6 +2400,10 @@ def test_observability_stack_has_the_reviewed_values() -> None:
         pytest.fail(f"Unexpected structure in {COLLECTOR}", pytrace=False)
     if not _exact_type_equal(load(GRAFANA_DATASOURCE), EXPECTED_GRAFANA_DATASOURCE):
         pytest.fail(f"Unexpected structure in {GRAFANA_DATASOURCE}", pytrace=False)
+    init_body = re.sub(
+        r"^--.*\n", "", (REPO_ROOT / POSTGRES_INIT).read_text(encoding="utf-8"), flags=re.MULTILINE
+    )
+    assert init_body == EXPECTED_POSTGRES_INIT_BODY, f"Unexpected SQL in {POSTGRES_INIT}"
 
 
 def test_compose_ports_accept_the_reviewed_stack() -> None:

@@ -493,6 +493,23 @@ jobs:
           test "$CODE" = 301
           POSTGRES="$(docker compose exec -T postgres postgres --version)"
           yq -o=json '.layers.L10_L11.pins' UPSTREAM_MANIFEST.toml | jq -e --arg v "$POSTGRES" '$v == "postgres (PostgreSQL) \(.postgres)"'
+          # Retained-volume lifecycle: recreating Grafana with a mismatched reader password must fail readiness,
+          # and restoring the matching secret must recover health without resetting the PostgreSQL volume.
+          WRONG_READER_PASSWORD="$(openssl rand -hex 32)"
+          if L10_READER_PASSWORD="$WRONG_READER_PASSWORD" docker compose up --detach --force-recreate --no-deps --wait --wait-timeout 25 grafana; then
+            echo "Grafana stayed healthy with a mismatched L10_READER_PASSWORD on a retained PostgreSQL volume" >&2
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:3000/api/health | jq -e '.database == "ok"'
+          HEALTH="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q grafana)")"
+          test "$HEALTH" != "healthy"
+          BAD_RES="$(curl -sS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text","format":"table"}]}' http://127.0.0.1:3000/api/ds/query)"
+          jq -ne --argjson r "$BAD_RES" '($r.results.A.frames[0].data.values // null) != [["grafana_ro"]]'
+          docker compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 grafana
+          HEALTH="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q grafana)")"
+          test "$HEALTH" = "healthy"
+          curl -sS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0].data.values == [["grafana_ro"]]'
 
       - name: Show the logs of the observability stack
         if: always()

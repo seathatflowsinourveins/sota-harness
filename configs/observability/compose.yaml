@@ -3,7 +3,8 @@
 # Stop, and keep the data: docker compose -f configs/observability/compose.yaml down
 # Every port is published on 127.0.0.1 only. Inside the project network, MLflow and the collector listen on their
 # container's hostname. Grafana accepts no hostname there, so it keeps its default: every address of its container.
-# PostgreSQL has no published port: only containers of this project reach postgres:5432.
+# PostgreSQL has no published port: other machines cannot reach it directly, though the host and containers on the same
+# bridge network can reach it.
 name: sota-observability
 
 services:
@@ -72,22 +73,42 @@ services:
       - postgres:/var/lib/postgresql # Since version 18 not /var/lib/postgresql/data.
       - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      # Checks what init.sql leaves behind, not only that a role exists: the image skips init.sql on the next start.
+      # Checks the key role, privilege, default-ACL, and role-setting invariants left by init.sql: the image skips init.sql on the next start.
       # grep decides, because psql also ends with 0 if the answer is "f" or has no row.
       test:
         - CMD-SHELL
         - >-
           pg_isready -q -h postgres -U postgres -d l10 && psql -U postgres -d l10 -qAtc "
-          SELECT r.rolcanlogin AND NOT r.rolinherit AND r.rolconnlimit = 10 AND r.rolpassword LIKE 'SCRAM-SHA-256%'
-          AND has_database_privilege(r.oid, 'l10', 'CONNECT') AND NOT has_database_privilege(r.oid, 'l10', 'TEMP')
-          AND has_schema_privilege(r.oid, 'l10', 'USAGE') AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE')
-          AND NOT has_function_privilege(r.oid, 'lo_create(oid)', 'EXECUTE')
+          SELECT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper AND NOT r.rolcreatedb
+          AND NOT r.rolcreaterole AND NOT r.rolbypassrls AND NOT r.rolreplication
+          AND r.rolconnlimit = 10 AND r.rolpassword LIKE 'SCRAM-SHA-256%'
+          AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid)
+          AND EXISTS (SELECT FROM pg_authid o WHERE o.rolname = 'l10_owner' AND NOT o.rolcanlogin
+          AND NOT o.rolsuper AND NOT o.rolcreatedb AND NOT o.rolcreaterole
+          AND NOT o.rolbypassrls AND NOT o.rolreplication)
+          AND EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'l10' AND n.nspowner = 'l10_owner'::regrole)
+          AND has_database_privilege(r.oid, 'l10', 'CONNECT')
+          AND NOT has_database_privilege(r.oid, 'l10', 'CREATE')
+          AND NOT has_database_privilege(r.oid, 'l10', 'TEMP')
+          AND has_schema_privilege(r.oid, 'l10', 'USAGE')
+          AND NOT has_schema_privilege(r.oid, 'l10', 'CREATE')
+          AND NOT has_schema_privilege(r.oid, 'public', 'CREATE')
+          AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE')
+          AND NOT EXISTS (SELECT FROM unnest(ARRAY['lo_creat(integer)', 'lo_create(oid)',
+          'lo_from_bytea(oid,bytea)', 'lo_put(oid,bigint,bytea)', 'lo_open(oid,integer)',
+          'lowrite(integer,bytea)', 'lo_truncate(integer,integer)', 'lo_truncate64(integer,bigint)',
+          'lo_unlink(oid)']) AS f WHERE has_function_privilege(r.oid, f, 'EXECUTE'))
           AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE d.defaclrole = 'l10_owner'::regrole
           AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' AND a.grantee = r.oid
           AND a.privilege_type = 'SELECT')
+          AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE d.defaclrole = 'l10_owner'::regrole
+          AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' AND a.grantee = r.oid
+          AND a.privilege_type <> 'SELECT')
           AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace = 'l10'::regnamespace
-          AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT has_table_privilege(r.oid, c.oid, 'SELECT'))
-          AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s WHERE s.setrole = r.oid ORDER BY 1)
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND (NOT has_table_privilege(r.oid, c.oid, 'SELECT')
+          OR has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')))
+          AND NOT EXISTS (SELECT FROM pg_db_role_setting s WHERE s.setrole = r.oid AND s.setdatabase <> 0)
+          AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s WHERE s.setrole = r.oid AND s.setdatabase = 0 ORDER BY 1)
           = '{default_transaction_read_only=on,statement_timeout=30s,temp_file_limit=1GB}'
           FROM pg_authid r WHERE r.rolname = 'grafana_ro'" | grep -qx t
       interval: 5s
@@ -124,7 +145,14 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://grafana:3000/api/health"]
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://grafana:3000/api/health >/dev/null
+          && curl -fsS -H 'Content-Type: application/json'
+          -d '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text","format":"table"}]}'
+          http://127.0.0.1:3000/api/ds/query
+          | grep -q '"values":\[\["grafana_ro"\]\]'
       interval: 5s
       timeout: 5s
       retries: 24
