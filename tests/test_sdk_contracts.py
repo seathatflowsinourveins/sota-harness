@@ -56,32 +56,24 @@ AGENT_ANSWERS: dict[str, list[dict[str, object]]] = {
 JSON_VALUES: list[object] = [None, True, False, 1, 1.5, "text", [], {}]
 # "integer" comes first, because every integer is a "number" too.
 JSON_TYPES = ("null", "boolean", "integer", "number", "string", "array", "object")
-# What an SQL comment that says "password" may contain besides plain words, each as a whole word: an
-# image digest, and known names, numbers, algorithms and links.
-REFERENCE = re.compile(
+# Harmless SQL comments that say "password", each as a whole block of comment lines. Any other one
+# is refused, because no rule can tell an ordinary word from a password. Read a block before you
+# add it.
+PASSWORD_COMMENTS = {"The password comes from the Compose secret."}
+IMAGE_DIGEST = re.compile(
+    r"(?<!\S)[a-z][-a-z./]*(?::[-a-z0-9.]{1,20})?@sha256:[0-9a-f]{64}(?=[.,;:]?(?:\s|$))",
+    re.IGNORECASE,
+)
+# A whole commit ID as in "Fixed in 3e74..." or "see commit 3e74...", but not as in "Do not commit
+# 3e74..." or "It starts with 3e74...".
+COMMIT_ID = re.compile(
     r"""
-    (?<![^\s(]) (?:
-        (?:[a-z][-a-z./]*(?::[-a-z0-9.]{1,20})?@)? sha256:[0-9a-f]{64}
-        | l10 (?: [_.] (?: owner | (?:admin|reader)_password ) )?
-        | /run/secrets/l10_(?:admin|reader)_password
-        | (?:[a-z]*password)? (?:=\ ?)?
-          (?: :'reader_password' | (?P<quote>"?) \$L10_(?:ADMIN|READER)_PASSWORD (?P=quote) )
-        | (?: of: \ )? openssl\ rand\ -hex\ 32 | \^\[0-9a-f\]\{64\}\$ | \$\$
-        | [0-9]{1,3} (?: -(?:bit|byte|character|digit) | st | nd | rd | th )?
-        | [0-9]{1,2}\.[0-9]{1,2} | [0-9]{4}-[0-9]{2}-[0-9]{2} | adr-[0-9]{4}
-        | https://www\.postgresql\.org/docs/(?:current|[0-9]{2})/[-a-z]+\.html
-        | (?:127\.0\.0\.1|localhost) (?::[0-9]{1,5})?
-        | base64 | md5 | utf-8 | (?:scram-)?sha-?256
-    ) (?= [.,;:!?)]* (?:\s|$) )
+    \b (?: (?:added|changed|fixed|introduced|moved|removed|reverted) \ (?:by|in) (?:\ commit)?
+         | (?:by|from|in|reverts|see|since) \ commit )
+    \ [0-9a-f]{40} (?= \)?[.,;:]? (?:\s|$) )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-# A whole commit ID as in "Fixed in 3e74...", but not as in "Do not commit 3e74...".
-COMMIT_ID = re.compile(
-    r"\b(?:by|from|in|reverts|see|since|with) (?:commit )?\(?[0-9a-f]{40}(?=[.,;:!?)]*(?:\s|$))",
-    re.IGNORECASE,
-)
-PLAIN_WORDS = re.compile(r"(?:\(?[a-z]+(?:[-_./'][a-z]+)*[.,;!?)]*(?: |$))*", re.IGNORECASE)
 
 
 def _run_isolated(code: str, *args: str) -> str:
@@ -132,31 +124,29 @@ def _answer_validator(name: str) -> Validator:
     return Draft202012Validator(schema, registry=Registry())
 
 
-def _give_a_password_away(comments: list[str]) -> bool:
-    """Look for a password in the SQL comments of a file, where each item is one or more sentences.
+def _comment_blocks(sql: str) -> list[str]:
+    """Return the text of every run of comment lines, even if blank lines are between them."""
+    line = r"[^\S\n]*--.*"
+    blocks = re.findall(rf"^{line}(?:\s*\n{line})*", sql, re.MULTILINE)
+    return [" ".join(re.sub(r"^\s*--", " ", b, flags=re.MULTILINE).split()) for b in blocks]
 
-    If a comment says "password", it may have only plain words and references. No comment may then
-    have a digit outside a reference, or 32 letters from `a` to `f` in a row.
 
-    If no comment does, none may have 32 hexadecimal digits in a row, half of what the generator
-    writes, outside a reference or a commit ID. After a commit ID is found, even 8 others in a row
-    are too many, because they could be the rest of a password that starts with those 40 digits.
+def _give_a_password_away(sql: str) -> bool:
+    """Look for a password in the comment lines of an SQL file.
 
-    So some passwords are not found. If no comment says "password", these are a shorter one, one
-    that is not hexadecimal, and one that looks like an image digest or a commit ID. If one does,
-    these are one without a digit in a normal sentence, such as "the password is changeme", or in
-    another item, and one that consists of references, such as `l10`, a date, or numbers of up to
-    three digits.
+    A block that says "password" must be one of `PASSWORD_COMMENTS`. No comment may have 32
+    hexadecimal digits in a row, half of what the generator writes, except in the digest of an image
+    or in a commit ID. After a commit ID is found, even 8 others in a row are too many, because they
+    could be the rest of a password that starts with those 40 digits.
+
+    So a password is not found if its block does not say "password" and it is shorter, is split into
+    shorter pieces, is not hexadecimal, or looks like an image digest or a commit ID.
     """
-    texts = [" ".join(re.sub(r"^\s*--", " ", c, flags=re.MULTILINE).split()) for c in comments]
-    rest = [REFERENCE.sub("reference", text) for text in texts]
-    found = [other for text, other in zip(texts, rest, strict=True) if "password" in text.lower()]
-    joined = "\n".join(rest)
-    if found:
-        plain = all(PLAIN_WORDS.fullmatch(other) for other in found)
-        return not plain or re.search("[0-9]|[a-f]{32}", joined, re.IGNORECASE) is not None
-    joined, commits = COMMIT_ID.subn("", joined)
-    return re.search(f"[0-9a-f]{{{8 if commits else 32}}}", joined, re.IGNORECASE) is not None
+    blocks = _comment_blocks(sql)
+    if any("password" in block.lower() and block not in PASSWORD_COMMENTS for block in blocks):
+        return True
+    text, commits = COMMIT_ID.subn("", IMAGE_DIGEST.sub("", "\n".join(blocks)))
+    return re.search(f"[0-9a-f]{{{8 if commits else 32}}}", text, re.IGNORECASE) is not None
 
 
 def _type_limits(rule: Any) -> Any:
@@ -441,6 +431,23 @@ def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
             assert "required" in broken_rules({k: v for k, v in answer.items() if k != field})
 
 
+@pytest.mark.parametrize(
+    ("rule", "types"),
+    [
+        ({"type": ["string", "integer"], "minimum": 5}, {"string", "integer"}),
+        ({"allOf": [{"type": ["string", "integer"]}, {"minimum": 5}]}, {"string", "integer"}),
+        ({"allOf": [{"type": "string"}, {"maxLength": 500}]}, {"string"}),
+        ({"allOf": [{"enum": ["a", 7]}]}, {"string", "integer"}),
+        ({"anyOf": [{"type": "string"}, {"type": "null"}]}, {"string", "null"}),
+        ({"anyOf": [{"enum": ["a", 1.5]}, False]}, {"string", "number"}),
+        ({"enum": [1.0, {"enum": 5}]}, {"integer", "object"}),
+        ({"maxLength": 500}, set(JSON_TYPES)),
+    ],
+)
+def test_l3_accepted_types_of_a_field_rule(rule: dict[str, Any], types: set[str]) -> None:
+    assert _accepted_types(rule) == types
+
+
 @_hide_values
 def test_l3_triager_accepts_only_the_severities_of_the_review_contract() -> None:
     schema = _load("agents/review-triager.yaml")["output_schema"]
@@ -676,13 +683,51 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
         assert re.search(writes, query, re.IGNORECASE) is None
 
 
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "-- ENV L10_ADMIN_PASSWORD Example-Only!",
+        "-- ALTER ROLE postgres PASSWORD $$ Example-Only! $$;",
+        "-- The password is changeme",
+        "-- Reader password, do not commit: 505c33a1",
+        "-- The password comes from the Compose secret.\n\n-- The old one was changeme.",
+        f"-- {'3e74' * 8}",
+        f"-- {'3e74' * 5}\n-- {'3e74' * 11}",
+        f"-- Do not commit {'3e74' * 10}",
+        f"-- Do not commit {'3e74' * 10}\n-- {'3e74' * 6}",
+        f"-- Fixed in {'3e74' * 10}.\nBEGIN;\n-- -- {'3e74' * 6}",
+        f"-- Fixed in {'3e74' * 10}.\n-- 3e743e74",
+        f"-- Fixed in {'3e74' * 10}...",
+        f"-- The old secret starts with {'3e74' * 10}...",
+        f"-- The old secret is in {'3e74' * 10}",
+        f"-- The old secret is {'3E74' * 8}",
+        f"-- The old secret is sha256:{'3e74' * 16}",
+        f"-- The old secret is postgres:18.1@sha256:{'3e74' * 17}",
+    ],
+)
+def test_l9_a_password_in_an_sql_comment_is_found(comment: str) -> None:
+    assert _give_a_password_away(f"BEGIN;\n{comment}\nCOMMIT;\n")
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "-- The password comes from the Compose secret.",
+        "-- The password comes from\n  --   the Compose secret.",
+        f"-- Fixed in {'3e74' * 10}.",
+        f"-- By default, every role can connect (see commit {'3e74' * 10}).",
+        f"-- The image is postgres:18.1@sha256:{'3e74' * 16}.",
+        "",
+    ],
+)
+def test_l9_a_harmless_sql_comment_is_accepted(comment: str) -> None:
+    assert not _give_a_password_away(f"BEGIN;\n{comment}\nCOMMIT;\n")
+
+
 @_hide_values
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
     text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
-    # A sentence can go on in the next comment line. So lines are joined until one ends with a stop.
-    line = r"[^\S\n]*--.*"
-    sentences = re.findall(rf"^{line}(?:(?<![.!?])\n{line})*", text, re.MULTILINE)
-    assert not _give_a_password_away(sentences)
+    assert not _give_a_password_away(text)
     lines = text.split("\n")
     comments = [line for line in lines if line.lstrip().startswith("--")]
     code = "\n".join(line for line in lines if line not in comments)
