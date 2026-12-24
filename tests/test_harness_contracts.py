@@ -2759,13 +2759,20 @@ def test_gateway_fnox_options_never_ask_for_a_passphrase(tmp_path: Path) -> None
         + "".join(f"{name} = {{ provider = 'age', value = 'SYNTHETIC' }}\n" for name in names),
         encoding="utf-8",
     )
-    env = {name: value for name, value in os.environ.items() if not name.startswith("FNOX_")}
+    fnox_home = tmp_path / "fnox-home"
+    fnox_home.mkdir()
+    # Controlled minimal env so caller RUST_LOG or FNOX_* settings cannot suppress fnox's warning.
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(fnox_home),
+        "FNOX_CONFIG_DIR": str(tmp_path / "global"),
+    }
     # A new session has no terminal. An fnox that asks anyway reports that it could not read the
     # passphrase, instead of waiting for an answer.
     res = subprocess.run(
         [fnox, "-c", str(config), *options, "true"],
         cwd=REPO_ROOT,
-        env={**env, "FNOX_CONFIG_DIR": str(tmp_path / "global")},
+        env=env,
         stdin=subprocess.DEVNULL,
         text=True,
         capture_output=True,
