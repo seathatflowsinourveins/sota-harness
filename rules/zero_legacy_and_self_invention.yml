@@ -23,7 +23,8 @@ severity: error
 message: "Wildcard bind (0.0.0.0 or ::) rejected; bind strictly to 127.0.0.1 or ::1."
 utils:
   # `0.0.0.0` counts anywhere except in a range such as `0.0.0.0/0`. `::` counts only where the text says that it is a
-  # bind, because elsewhere it is mostly something else, such as a SQL cast or a separator.
+  # bind, because elsewhere it is mostly something else, such as a SQL cast or a separator. This is meant to catch slips:
+  # it can't know the options of every program.
   wildcard-bind:
     any: [{ kind: plain_scalar }, { kind: double_quote_scalar }, { kind: single_quote_scalar }, { kind: block_scalar }]
     regex: |-
@@ -31,36 +32,51 @@ utils:
       # In a block scalar, skip the header and comments. A `#` after a space starts a comment, but not between quotes on one line.
       \A(?:[|>](?s:.*)\n(?:[^\#\n\x22']|[^\s\#]\#+|\x22[^\x22\n]*\x22|'[^'\n]*')*(?:\x22[^\x22\n]*|'[^'\n]*)?|[^|>](?s:.*)|)
       (?:
-        [^0-9\#]0\.0\.0\.0(?:$|[^/-]|/[^0-9])
-        # `::` after a name such as `host:` or `BIND_ADDR=`, an option such as `--listen-address`, or a word such as `bind`.
+        (?:[^0-9\#]|[^\s\#]\#)0\.0\.0\.0(?:$|[^/-]|[/-](?:$|[^0-9]))
       | (?:
-          (?:^|[^\w$\#])\w*(?i:host|bind|listen|addr|interface|(?:\b|_)ip)\w*[\s\x22'\\\]]*(?::?=>?\s?|:[\s\x22'\\\[])\x20*
-        | (?:^|[\s\x22'])-(?:[\w.-]*(?i:host|bind|listen|addr|interface|(?:\b|_)ip)\w*[\w-]*|[bH])[\x22'\\]*[\s,]+
-        | (?:(?i:bind|listen)\w*|default)[\s(]+
+          # After a name such as `host:` or `BIND_ADDR=`, also as a later value of a list.
+          (?:^|[^\w$\#])\w*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\s\x22'\\\]]*(?::?=>?\s?|:[\s\x22'\\\[]|,?\s*(?:\#.*\n\s*)?[\x22'\\]*value[\x22'\\]*:\s?)\x20*(?:\s*[\[(\{-]\s*|[\x22'\\]|\\?\\n\s*|\\\n\s*|\s*\#.*\n\s*|\$\{[\w:]+[-=])*(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)(?:[\s\x22'\\]*,|[\x22']?[\t\x20]*(?:\#.*)?\n\s*(?:\#.*\n\s*)*-\s)(?:[\s\x22'\\\[]|-\s|\#.*\n)*)*
+          # After an option such as `--listen-address`, `-b`, or `-H`.
+        | (?:^|[^\w.\#])(?:(?:-[\w.-]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*|ENV\s+\w*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*)[\x22'\\]*(?:[\s,=]|\\n)+|-[bH][\x22'\\]*[\s,=]*)(?:\s*[\[(\{-]\s*|[\x22'\\]|\\?\\n\s*|\\\n\s*|\s*\#.*\n\s*|\$\{[\w:]+[-=])*(?:(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)(?:[\s\x22'\\]*,|[\x22']?[\t\x20]*(?:\#.*)?\n\s*(?:\#.*\n\s*)*-\s)(?:[\s\x22'\\\[]|-\s|\#.*\n)*)|(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\}))[\x22'\\]*\s(?:[\s\x22'\\\[]|-\s|\#.*\n)*))*
         )
-        (?:[\x22'\\\[(\{-]\s*)*
-        # Earlier values of a list.
-        (?:(?:(?i:localhost|[0-9a-f]*[.:*\[][0-9a-f.:*\]]*)[\x22']?\s|[0-9]+\x20|[^\s(,\x22']*[\x22'\\]*,)[\s\x22'\\-]*)*
-        (?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)(?:$|[^\w:/]|/[^0-9])
-      | (?i:host|bind|listen|addr|interface|(?:\b|_)ip)\w*>(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)</
-        # `::` with a port, in a URL, or as the default value of a shell variable.
-      | (?:^|[^\w\#])(?:\[(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]:|:::(?:[0-9$]|\{\{))
+        -?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)(?:$|[^\w:/\x22'\\]|[\x22'\\]+(?:$|[^.\x22'\\\t\x20]|[\t\x20]+(?:$|[^\t\x20+%i]|i(?:$|[^n]|n\S)))|/(?:$|[^0-9]))
+        # After a word such as `bind`, or in a list with spaces. No other word may follow, as in the SQL cast `listener :: text`.
+      | (?:
+          (?:^|[^\w$\#])\w*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\s\x22'\\\]]*(?::?=>?\s?|:[\s\x22'\\\[])\x20*
+        | (?:\b|_|\\n)(?i:(?:bind|listen(?:er)?)(?:[_-]?(?:addr(?:ess(?:es)?)?|host|ip))?)(?:[\s(]|\\t)+
+        )
+        (?:\s*[\[(\{-]\s*|[\x22'\\]|\\?\\n\s*|\\\n\s*|\s*\#.*\n\s*|\$\{[\w:]+[-=])*(?:(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)(?:[\s\x22'\\]*,|[\x22']?[\t\x20]*(?:\#.*)?\n\s*(?:\#.*\n\s*)*-\s)(?:[\s\x22'\\\[]|-\s|\#.*\n)*)|(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\}))[\x22'\\]*\s(?:[\s\x22'\\\[]|-\s|\#.*\n)*)|[0-9]+(?:[\t\x20]|\\t)+(?:[\s\x22'\\\[]|-\s|\#.*\n)*)*-?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)(?:$|[^\w:/=(\x22'\\\t\x20]|[\x22'\\]+(?:$|[^.\x22'\\\t\x20]|[\t\x20]+(?:$|[^\t\x20+%i]|i(?:$|[^n]|n\S)))|/(?:$|[^0-9])|[\t\x20]+(?:$|[0-9]+\.|[\n;\#&|)}>,:*]|\\\n))
+      | (?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*>\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?</
+        # As a default value, or in a call.
+      | \$\{[\w:]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*:?[-=][\x22'\\\[]*(?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)(?:[\s\x22'\\]*,|[\x22']?[\t\x20]*(?:\#.*)?\n\s*(?:\#.*\n\s*)*-\s)(?:[\s\x22'\\\[]|-\s|\#.*\n)*)*(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)[\x22'\\\]]*\}
+      | (?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\s\x22')\]]*(?:\|\|?|\bor\b|\?\?)\s*(?:d(?:efault)?\b[\s(]*)?[\x22'\\]+\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?[\x22'\\]+(?:$|[^.|\x22'\\\t\x20]|[\t\x20]+(?:$|[^\t\x20+%i|]|i(?:$|[^n]|n\S)))
+      | \bdefault\s+[\x22'\\]+\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?[\x22'\\]+\s+[\w.$]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*
+      | \([\x22'\\]+[\w-]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\x22'\\]+,[^()\n]*\bdefault=[\x22'\\]+\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?[\x22'\\]+
+      | (?:env|get|fetch|String)\([\x22'\\]+[\w-]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\x22'\\]+,\s*[\x22'\\]+\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?[\x22'\\]+
+      | \b(?:bind|listen)\((?:[^()\n]|\([^()\n]*\))*,\s*[\x22'\\]+\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?[\x22'\\]+
+        # With a port, or in a URL.
+      | (?:^|[^\w\#\}:]|[^\s\#]\#|[\s\x22']-\w)(?:\[(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]:|:::(?:[0-9$]|\{\{))
       | //\[(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]
-      | (?:-|:=)[\x22'\\\[]*(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)[\x22'\\\]]*\}
       )
   # The whole value, or a whole list of addresses. This rejects a separator that is only `::`, too.
   ipv6-wildcard-value:
     any: [{ kind: plain_scalar }, { kind: double_quote_scalar }, { kind: single_quote_scalar }, { kind: block_scalar }]
     regex: |-
       (?x)
-      \A(?:[|>].*\n\s*|[\x22'])?(?:(?i:localhost|[0-9a-f]*[.:*\[][0-9a-f.:*\]]*)[,\s]+)*\[?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\]?(?:[,\s]+(?i:localhost|[0-9a-f]*[.:*\[][0-9a-f.:*\]]*))*[\s\x22']*\z
-  # Unquoted, the second colon ends a YAML key, so the scalar keeps only the first one. YAML can't read this as the
-  # author meant it, so any option or `=` before the colon is enough.
+      \A(?:[|>].*\n\s*)?[\x22'\\]*(?:[\[-]\s*[\x22'\\]*)?
+      (?:(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)[\s\x22'\\]*,[\s\x22'\\\[]*|(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)[\x22'\\]*\s+(?:-\s+)?[\x22'\\\[]*)*
+      (?:\$\{[\w:]+[-=][\x22'\\\[]*|-)?(?:(?:0+:)*0*::0*(?::0+)*|(?:0+:){7}0+)\*?[\x22'\\\]]*\}?
+      (?:[\s\x22'\\]*,[\s\x22'\\\[]*(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)|(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}])(?:(?:\$[\w{}]+|\$\([^()]*\)|\{\{[^{}]*\}\})|[\w.:*/%}-])*)|\s+(?:-\s+)?[\x22'\\\[]*(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*))*[\s\x22'\\\]]*\z
+  # Unquoted, the second colon ends a YAML key, so the scalar keeps only the first one.
   unquoted-ipv6-wildcard:
     kind: plain_scalar
-    regex: |-
-      (?x)
-      (?:\A|[=,]\s?|(?:^|\s)(?:-[\w.-]+|\w*(?i:bind|listen)\w*)\s)[0:]*:\z
+    any:
+      - regex: |-
+          (?x)
+          (?:\A|,\s?|(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*\s?=\s?|(?:^|[^\w.])-(?:[\w.-]*(?:(?i:host|bind|listen|addr|interface|server[_-]?name|(?:\b|_)ip)|[a-z]I[Pp])[\w.-]*[\s=]|[bH][\s=]?)(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)\s)*)[0:]*:\z
+      - regex: '(?:^|[\s_])(?i:(?:bind|listen(?:er)?)(?:[_-]?(?:addr(?:ess(?:es)?)?|host|ip))?)\s(?:(?i:localhost|[0-9]+\.[0-9.:]+|[0-9a-f]*[:*\[][0-9a-f.:*\]]*)\s)*[0:]*:\z'
+        # `- Listener :: x` is a key with a value.
+        not: { inside: { stopBy: end, kind: block_mapping_pair, field: key, has: { field: value, regex: . } } }
 rule:
   any:
     # On one line, `0.0.0.0` counts in a range, too.
