@@ -4613,9 +4613,9 @@ def test_dependency_floor_rejects_a_drifted_duplicate(duplicate: dict[str, Any])
 
 
 def test_dependency_floor_requires_the_named_group() -> None:
-    sdk = ["opentelemetry-sdk>=1.46.1"]
+    sdk = ["opentelemetry-sdk>=1.46.2"]
     _assert_dependency_floor(
-        {"dependency-groups": {"agents": sdk}}, "agents", "opentelemetry_sdk", "1.46.1"
+        {"dependency-groups": {"agents": sdk}}, "agents", "opentelemetry_sdk", "1.46.2"
     )
     for moved in (
         {
@@ -4625,7 +4625,7 @@ def test_dependency_floor_requires_the_named_group() -> None:
         {"dependency-groups": {"agents": [{"include-group": "dev"}], "dev": sdk}},
     ):
         with pytest.raises(AssertionError, match="agents does not declare opentelemetry_sdk"):
-            _assert_dependency_floor(moved, "agents", "opentelemetry_sdk", "1.46.1")
+            _assert_dependency_floor(moved, "agents", "opentelemetry_sdk", "1.46.2")
 
 
 def test_pyproject_floors_match_manifest_pins() -> None:
