@@ -705,6 +705,7 @@ EXPECTED_BASE_GATEWAY = {
         "adminAddr": "off",
         "statsAddr": "127.0.0.1:15020",
         "readinessAddr": "127.0.0.1:15021",
+        "logging": {"format": "json"},
     },
     "gateways": {
         "banked-api-loopback": {"port": 20128, "bindAddress": "127.0.0.1", "protocol": "HTTP"}
@@ -1280,7 +1281,13 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     gw = _load_yaml_mapping(rel)
     assert gw.get("binds") is None, f"Legacy binds[] omits bindAddress in {rel}; use gateways[]"
     # An exact key set also rejects a runtime copy that carries a generated config.session.key.
-    assert set(gw["config"]) == {"enableIpv6", "adminAddr", "statsAddr", "readinessAddr"}, rel
+    assert set(gw["config"]) == {
+        "enableIpv6",
+        "adminAddr",
+        "statsAddr",
+        "readinessAddr",
+        "logging",
+    }, rel
     assert gw["config"]["enableIpv6"] is False, rel
     assert gw["gateways"], f"gateways must be non-empty in {rel}"
     # Only the admin port may be off, and it must be. The others need a host and a port.
