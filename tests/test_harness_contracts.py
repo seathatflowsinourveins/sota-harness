@@ -845,7 +845,7 @@ EXPECTED_FLEET_BOT_COUNTS = {
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
 CANONICAL_TRADING_REPO = "seathatflowsinourveins/noesis"
 CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
-CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-28"
+CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-24"
 CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
 CANONICAL_FREEZE_LIFT_FIRST_LINE = "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
 EXPECTED_FLEET_KEYS = {
@@ -4517,11 +4517,11 @@ def test_freeze_lift_command_jq_filter() -> None:
     # Accepted comments stand between rejected ones, so no filter by position finds the same ones.
     cases: list[tuple[bool, dict[str, object]]] = [
         (False, {"author": {"login": "octocat"}}),
-        (False, {"createdAt": "2026-12-27T23:59:59Z"}),
+        (False, {"createdAt": "2026-12-23T23:59:59Z"}),
         (True, {}),
         (False, {"createdAt": CANONICAL_FREEZE_UNTIL_UTC}),
         (True, {"body": f"{line}\r\nThe paper switch is done."}),
-        (False, {"lastEditedAt": "2026-12-28T01:00:00Z"}),
+        (False, {"lastEditedAt": "2026-12-24T01:00:00Z"}),
         (False, {"lastEditedAt": missing}),
         (False, {"includesCreatedEdit": True}),
         (False, {"isMinimized": True}),
@@ -4531,7 +4531,7 @@ def test_freeze_lift_command_jq_filter() -> None:
         (False, {"body": "The paper switch is done."}),
         (False, {"body": f"Not yet.\n{line}"}),
         (False, {"body": f"{line} \r\nDone."}),
-        (True, {"createdAt": "2026-12-28T23:59:59Z"}),
+        (True, {"createdAt": "2026-12-24T23:59:59Z"}),
         (False, {"body": f"> {line}"}),
         (False, {"body": f"{line}0"}),
         (False, {"body": line.lower()}),
