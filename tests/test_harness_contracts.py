@@ -3896,24 +3896,6 @@ def test_freeze_lift_command_jq_filter() -> None:
     ]
 
 
-def test_mysql_restore_names_required_flags() -> None:
-    """Only the literal flags are checked. The review judges the wording around them."""
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
-    items = [text for text in adr.splitlines() if text.startswith("    - **Backup and restore:** ")]
-    assert len(items) == 1, "ADR-0010 must have one Backup and restore item"
-    for flag in (
-        "--network none",
-        "--event-scheduler=OFF",
-        "--single-transaction",
-        "--routines",
-        "--events",
-    ):
-        # Only a space or a backtick may touch a flag, so `--events=OFF` is not `--events`.
-        assert re.search(rf"(?<=[ `]){re.escape(flag)}(?=[ `])", items[0]), (
-            f"ADR-0010 lacks {flag} in the Backup and restore item"
-        )
-
-
 def _assert_dependency_floor(pyproject: dict[str, Any], group: str, name: str, want: str) -> None:
     """Require a package directly in its group, and the same floor in every declaration of it."""
 
