@@ -19,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import tomllib
+import unicodedata
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
@@ -553,27 +554,68 @@ REQUIRED_SOUL_BASE_REFS = (
     "Execute each task in its own isolated ephemeral worktree. "
     f"Remove it on merge or close (`destroy_on_merge_or_close`) {WORKTREE_RULE}",
 )
-LEGACY_NEGATIVE_FIXTURE_FILES = {
-    "policy/sota_harness.rego",
-    "policy/sota_harness_test.rego",
-    "rules/zero_legacy_and_self_invention.yml",
-    "tests/test_harness_contracts.py",
+# Each test file and the ID of the rule it tests. `ast-grep test` doesn't notice if one is gone.
+EXPECTED_AST_GREP_TESTS = {
+    "tests/ast-grep/wildcard-bind-test.yml": "ban-wildcard-bind",
+    "tests/ast-grep/zero_legacy_and_self_invention-test.yml": "ban-legacy-imports",
 }
+
+
+def _slug(name: str) -> str:
+    """Join a stale name at run time, so that this file needs no exemption from its own checks."""
+    return name.replace("/", "-")
+
+
+# Outside ADR-0002, only these lines may name a stale model. The OPA tests expect it to be denied.
+NEGATIVE_FIXTURE_LINES = {
+    "policy/sota_harness_test.rego": (
+        *(
+            "\tnot harness.allow with input as object.union(valid_input, "
+            f'{{"active_models": ["{_slug(name)}"]}})'
+            for name in (
+                "gpt/4o",
+                "claude/opus/5/5",
+                "claude/opus/5.5",
+                "claude/fable/5/2",
+                "gemini/4/helium",
+            )
+        ),
+        f'\tevery model in ["{_slug("GEMINI/HELIUM")}", "{_slug("gemini/hel")}\\u0130um"] {{',
+    ),
+}
+# `[-]` is a plain hyphen that keeps a pattern from matching its own source.
 LEGACY_PROSE_RE = re.compile(
     r"(?i)(?:^|[^a-z0-9])(?:opus[-_ ]?5[._-]5|sonnet[-_ ]?5[._-]5|fable[-_ ]?5[._-]2|"
     r"gemini[-_ ]?(?:2[._-]5|3[._-]8|4[-_ ]?argon)|gpt[-_ ]?(?:4o|5|6[._-]2)|"
-    r"mac-release-hygiene|mac-ci-sec|upstream-converger|"
-    r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
+    r"mac[-]release-hygiene|mac[-]ci-sec|upstream[-]converger|"
+    r"noesis[-]ci-medic|noesis[-]hygiene-sweep|native[-]agent-stack|"
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
-# Any word that starts with claude-, gpt- or gemini-, so a stale or misspelled slug is found
-# without an entry in LEGACY_PROSE_RE. The lookaheads leave out product names that are no models.
+# Any word in which a dash follows the name of a model family, so a stale or misspelled slug is
+# found without an entry in LEGACY_PROSE_RE. A non-ASCII letter counts as any letter of the family
+# name, and a non-ASCII symbol as a dash, except for quotes, an ellipsis, and arrows. The word runs
+# up to a space or a delimiter, not up to the last character that a slug may have, because then an
+# approved slug with a trailing hyphen or a look-alike dash after it would pass.
+MODEL_FAMILY = "|".join(
+    "".join(rf"(?:{letter}|[^\W\x00-\x7F])" for letter in family)
+    for family in ("claude", "gpt", "gemini")
+)
 MODEL_SLUG_RE = re.compile(
-    r"(?<![a-z0-9])(?:claude-(?!(?:code|docs)\b)|(?:chat)?gpt-|gemini-(?!api\b))[a-z0-9._@-]*[a-z0-9]",
+    rf"(?:(?<!\\)[^\W_])*(?:{MODEL_FAMILY})"
+    r"(?:-|[^\w\s\x00-\x7F\u2018-\u201f\u2026\u2190-\u21ff])"
+    r"(?:[^\s\\\"'`/,;|()\[\]{}<>*=#?$\u2018-\u201f\u2026]|\\(?-i:[uUxN]))*",
     re.IGNORECASE,
 )
+# Products and repositories that are no models. No model family may follow in the same word, and
+# after `:` or `@` only a version or a commit, so a model behind a product name is still found.
+PRODUCT_NAME_RE = re.compile(
+    r"(?:claude[-](?:code|docs|agent-sdk)|gemini[-](?:api|cli))"
+    r"(?:-(?!claude|gpt|gemini)[a-z]+)*"
+    r"(?:\.git|[@:](?:latest|[0-9a-f]{40}|v?[0-9]+(?:\.[0-9]+)*))?",
+    re.ASCII | re.IGNORECASE,
+)
 # ADR-0002 names these two only to explain access and a rejection, so they are allowed only there.
-DOCUMENTED_ONLY = {"claude-haiku-5-5", "gemini-helium-high"}
+DOCUMENTED_ONLY = {_slug("claude/haiku/5/5"), _slug("gemini/helium/high")}
 DOCUMENTED_ONLY_PATH = "docs/adrs/ADR-0002-L1-frontier-model-triad-and-local-embeddings.md"
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
@@ -692,6 +734,21 @@ def _git_tracked_entries() -> list[tuple[str, str, str]]:
 
 def _git_tracked_files() -> list[str]:
     return [rel for _, _, rel in _git_tracked_entries()]
+
+
+def _git_ignored(repo: Path, paths: list[str]) -> list[str]:
+    """Return the paths that Git would ignore if none of them were tracked."""
+    # With --verbose, git would also list a path that a `!` pattern un-ignores.
+    res = subprocess.run(
+        ["git", "check-ignore", "--no-index", *paths],
+        cwd=repo,
+        env=_clean_git_env(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode in {0, 1}, res.stderr
+    return res.stdout.splitlines()
 
 
 def _has_shebang(oid: str, path: Path) -> bool:
@@ -1812,36 +1869,36 @@ def test_gitleaks_still_has_its_default_rules() -> None:
     assert [rule["id"] for rule in config["rules"]] == ["age-pq-secret-key"]
 
 
-def test_every_ast_grep_rule_has_a_test_file_that_is_not_ignored() -> None:
-    # `ast-grep test` skips ignored files and fails only if no test at all is left.
+def test_every_ast_grep_rule_has_a_test_file_that_ast_grep_reads() -> None:
+    # `ast-grep test` skips ignored files and other suffixes. It fails only if no test is left.
     tracked = _git_tracked_files()
+    rules = [rel for rel in tracked if rel.startswith("rules/")]
     tests = [rel for rel in tracked if rel.startswith("tests/ast-grep/")]
-    rules, cases = (
-        [
-            document
-            for rel in files
-            for document in yaml.safe_load_all((REPO_ROOT / rel).read_text(encoding="utf-8"))
-        ]
-        for files in ([rel for rel in tracked if rel.startswith("rules/")], tests)
-    )
-    assert sorted(case["id"] for case in cases) == sorted(rule["id"] for rule in rules), (
-        "Each rule in rules/ needs exactly one test in tests/ast-grep/"
-    )
-    # ast-grep accepts a misspelled key or an empty list and then tests less, or nothing.
-    for case in cases:
-        assert set(case) == {"id", "valid", "invalid"}, case["id"]
-        assert case["valid"] and case["invalid"], case["id"]
-    # Without --no-index, git reports no tracked file as ignored.
-    res = subprocess.run(
-        ["git", "check-ignore", "--no-index", "--verbose", *tests],
-        cwd=REPO_ROOT,
-        env=_clean_git_env(),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert res.returncode == 1, f"Ignored rule tests: {res.stdout}{res.stderr}"
+    assert rules == ["rules/zero_legacy_and_self_invention.yml"]
+    assert sorted(tests) == sorted(EXPECTED_AST_GREP_TESTS)
+    for rel in (*rules, *tests):
+        assert PurePosixPath(rel).suffix in {".yml", ".yaml"}, f"ast-grep doesn't read {rel}"
+    rule_ids = [
+        rule["id"]
+        for rel in rules
+        for rule in yaml.safe_load_all((REPO_ROOT / rel).read_text(encoding="utf-8"))
+    ]
+    assert sorted(rule_ids) == sorted(EXPECTED_AST_GREP_TESTS.values())
+    for rel, rule_id in EXPECTED_AST_GREP_TESTS.items():
+        case = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        # ast-grep accepts a misspelled key or an empty list and then tests less, or nothing.
+        assert set(case) == {"id", "valid", "invalid"}, rel
+        assert case["id"] == rule_id, f"{rel} must test {rule_id}, not {case['id']}"
+        assert case["valid"] and case["invalid"], rel
+    assert _git_ignored(REPO_ROOT, [*rules, *tests]) == []
     assert [rel for rel in tracked if PurePosixPath(rel).name == ".ignore"] == []
+
+
+def test_git_ignore_check_accepts_a_negated_pattern(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], env=_clean_git_env(), check=True)
+    (tmp_path / ".gitignore").write_text("*-test.yml\n!kept-test.yml\n", encoding="utf-8")
+    paths = ["hidden-test.yml", "kept-test.yml", "other.yml"]
+    assert _git_ignored(tmp_path, paths) == ["hidden-test.yml"]
 
 
 def test_project_claude_settings_and_agents() -> None:
@@ -2966,7 +3023,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         f"Sure: {exact}": 0.0,
         f"{exact}\n": 0.0,
         exact.upper(): 0.0,
-        exact.replace("gemini-4-neon", "gemini-4 neon"): 0.0,
+        exact.replace("4-neon", "4 neon"): 0.0,
     }
     runs = [
         ([ModelOutput.from_content("mockllm/model", completion)], expected)
@@ -3172,54 +3229,173 @@ def test_agentgateway_sha256_digests_pinned() -> None:
         )
 
 
-def test_zero_legacy_prose_in_tracked_surface() -> None:
-    hits: list[str] = []
-    for rel in _git_tracked_files():
-        if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
-            continue
-        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
-        for match in LEGACY_PROSE_RE.finditer(text):
-            hits.append(f"{rel}:{match.group(0)}")
-    assert hits == [], f"Legacy references found in tracked surface: {hits}"
+def _without_negative_fixtures(rel: str, text: str) -> str:
+    """Drop one copy of each fixture line, so that a second or an edited copy is still checked."""
+    lines = text.split("\n")
+    for line in NEGATIVE_FIXTURE_LINES.get(rel, ()):
+        if line in lines:
+            lines.remove(line)
+    return "\n".join(lines)
+
+
+def _legacy_references(rel: str, text: str) -> list[str]:
+    text = _without_negative_fixtures(rel, text)
+    return [f"{rel}:{match.group()}" for match in LEGACY_PROSE_RE.finditer(text)]
 
 
 def _unapproved_model_slugs(rel: str, text: str) -> list[str]:
     approved = CHAT_FRONTIER_MODELS | EXECUTOR_MODELS
     if rel == DOCUMENTED_ONLY_PATH:
         approved |= DOCUMENTED_ONLY
-    # In a regular expression, the dot of a slug is escaped.
-    slugs = MODEL_SLUG_RE.findall(text.replace(r"\.", "."))
-    return [f"{rel}:{slug}" for slug in slugs if slug not in approved]
+    # In a regular expression, the dot and the hyphen of a slug can be escaped.
+    text = _without_negative_fixtures(rel, text).replace(r"\.", ".").replace(r"\-", "-")
+    # A format character, such as a zero-width space, is invisible and could split a family name.
+    hits = [f"U+{ord(char):04X}" for char in text if unicodedata.category(char) == "Cf"]
+    for match in MODEL_SLUG_RE.finditer(text):
+        slug = match.group().rstrip(".:!")
+        if slug not in approved and not PRODUCT_NAME_RE.fullmatch(slug):
+            hits.append(slug)
+    return [f"{rel}:{hit}" for hit in hits]
+
+
+def _tracked_texts() -> dict[str, str]:
+    return {
+        rel: (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
+        for rel in _git_tracked_files()
+    }
+
+
+def test_zero_legacy_prose_in_tracked_surface() -> None:
+    hits = [hit for rel, text in _tracked_texts().items() for hit in _legacy_references(rel, text)]
+    assert hits == [], f"Legacy references found in tracked surface: {hits}"
 
 
 def test_every_model_slug_in_tracked_text_is_approved() -> None:
-    hits: list[str] = []
-    for rel in _git_tracked_files():
-        if rel in LEGACY_NEGATIVE_FIXTURE_FILES or rel == "uv.lock":
-            continue
-        text = (REPO_ROOT / rel).read_bytes().decode("utf-8", errors="strict")
-        hits += _unapproved_model_slugs(rel, text)
-    assert hits == [], f"Unapproved model slugs found in tracked surface: {hits}"
+    hits = [
+        hit for rel, text in _tracked_texts().items() for hit in _unapproved_model_slugs(rel, text)
+    ]
+    # `!a` shows a look-alike character as an escape.
+    assert hits == [], f"Neither an approved model nor in PRODUCT_NAME_RE: {hits!a}"
+
+
+def test_no_tracked_file_is_exempt_from_the_model_checks() -> None:
+    names = [_slug(name) for name in ("gemini/hellium", "claude/opus/5/5")]
+    for rel, text in _tracked_texts().items():
+        changed = f"{text}\n# {' '.join(names)}\n"
+        assert _unapproved_model_slugs(rel, changed) == [f"{rel}:{name}" for name in names]
+        assert len(_legacy_references(rel, changed)) == 1, rel
+        if rel != DOCUMENTED_ONLY_PATH:
+            for name in DOCUMENTED_ONLY:
+                hits = _unapproved_model_slugs(rel, f"{text}\n# {name}\n")
+                assert hits == [f"{rel}:{name}"]
+
+
+def test_only_the_exact_negative_fixture_lines_are_exempt() -> None:
+    for rel, fixtures in NEGATIVE_FIXTURE_LINES.items():
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for line in fixtures:
+            assert text.split("\n").count(line) == 1, f"Unused exemption for {rel}: {line}"
+            assert _unapproved_model_slugs("policy/sota_harness.rego", line) != []
+            for extra in (line, line.strip(), f"#{line}", f"{line} # note"):
+                assert _unapproved_model_slugs(rel, f"{text}{extra}\n") != [], extra
 
 
 def test_model_slug_check_flags_stale_names_outside_their_adr() -> None:
-    for slug in (
-        "claude-sonnet-4-5",
-        "claude-sonet-5-6",
-        "claude-opus-4-1@20250805",
-        "gpt-4.1",
-        "chatgpt-4o-latest",
-        "gemini-flash-latest",
-        "gemini-hellium",
-        "gemini-4-neon_old",
-        "GPT-6.3-astra",
-        *DOCUMENTED_ONLY,
+    for name in (
+        "claude/sonnet/4/5",
+        "claude/sonet/5/6",
+        "claude/opus/4/1@20250805",
+        "gpt/4.1",
+        "chatgpt/4o/latest",
+        "gemini/flash/latest",
+        "gemini/hellium",
+        "gemini/4/neon_old",
+        "GPT/6.3/astra",
+        # An approved slug or a product name with something before or after it:
+        "gemini/helium/",
+        "gemini/helium_",
+        "gemini/helium2",
+        "gemini/helium:high",
+        "xgemini/helium",
+        "gpt/6.3/astra/",
+        "claude/opus/5/6/",
+        "gemini/cli/",
+        "claude/code/sonnet/4/5",
+        "claude/code/gemini/hellium",
+        "claude/code:claude/sonnet/4/5",
+        "gemini/cli@gemini/hellium",
     ):
+        slug = _slug(name)
         assert _unapproved_model_slugs("README.md", f"Use `{slug}`.") == [f"README.md:{slug}"]
-    assert _unapproved_model_slugs("README.md", r"gpt-4\.1") == ["README.md:gpt-4.1"]
-    text = " ".join(sorted(CHAT_FRONTIER_MODELS | EXECUTOR_MODELS))
-    assert _unapproved_model_slugs("README.md", f"claude-code gemini-api {text}.") == []
-    assert _unapproved_model_slugs(DOCUMENTED_ONLY_PATH, " ".join(DOCUMENTED_ONLY)) == []
+        assert _unapproved_model_slugs("README.md", f"Use {slug}, or not") == [f"README.md:{slug}"]
+    for name in DOCUMENTED_ONLY:
+        assert _unapproved_model_slugs("README.md", f"`{name}`") == [f"README.md:{name}"]
+        assert _unapproved_model_slugs(DOCUMENTED_ONLY_PATH, f"`{name}`") == []
+    # Escapes in a regular expression, in a string, and in HTML.
+    for name in (r"gpt/4\.1", r"gemini\/helium\/high", r"\ngpt/4.1", "gemini/helium&#8209;high"):
+        assert len(_unapproved_model_slugs("README.md", _slug(name))) == 1, name
+    assert _unapproved_model_slugs("README.md", _slug(r"gemini/helium\u2011high")) != []
+
+
+@pytest.mark.parametrize(
+    "dash",
+    [
+        *(chr(code) for code in range(0x2010, 0x2016)),
+        *("\u00ad", "\u200b", "\u2043", "\u2212", "\ufe58", "\ufe63", "\uff0d"),
+    ],
+    ids=ascii,
+)
+def test_model_slug_check_flags_look_alike_dashes(dash: str) -> None:
+    names = (
+        f"gemini/helium{dash}high",
+        f"gemini/helium{dash}",
+        f"gemini{dash}helium",
+        f"claude/opus/5{dash}6",
+        f"gemini/cli{dash}",
+    )
+    for name in names:
+        assert f"README.md:{_slug(name)}" in _unapproved_model_slugs("README.md", _slug(name))
+
+
+def test_model_slug_check_flags_look_alike_letters() -> None:
+    # Cyrillic letters and a zero-width space.
+    for name in ("gemini/hel\u0456um", "g\u0435mini/helium", "\u0441laude/opus/5/6"):
+        assert _unapproved_model_slugs("README.md", _slug(name)) == [f"README.md:{_slug(name)}"]
+    assert _unapproved_model_slugs("README.md", _slug("gem\u200bini/helium")) == [
+        "README.md:U+200B"
+    ]
+
+
+def test_model_slug_check_accepts_approved_models_and_product_names() -> None:
+    for name in sorted(CHAT_FRONTIER_MODELS | EXECUTOR_MODELS) + [
+        "google-gemini/gemini-cli",
+        "https://github.com/google-gemini/gemini-cli",
+        "https://github.com/google-gemini/gemini-cli.git",
+        "https://github.com/google-gemini/gemini-cli?tab=readme-ov-file#gemini-cli",
+        "anthropics/claude-agent-sdk-python",
+        "https://github.com/anthropics/claude-agent-sdk-python/releases",
+        "claude-agent-sdk==1.0.0",
+        "claude-code",
+        "anthropics/claude-code-action@v1",
+        "anthropics/claude-code-action@0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "@google/gemini-cli@0.5.1",
+        "https://claude.dev/blog/chaos-loop-claude-docs-launch/",
+        "https://ai.google.dev/gemini-api/docs/models/gemini-helium",
+        "openai-chat:gemini/gemini-4-hydrogen",
+        "gemini-4-neon/carbon/hydrogen",
+        "Claude\u2019s",
+        "Claude \u2014 Codex",
+    ]:
+        for text in (
+            name,
+            f"`{name}`",
+            f'"{name}"',
+            f"({name})",
+            f"{name}.",
+            f"{name}: x",
+            f"{name},",
+        ):
+            assert _unapproved_model_slugs("README.md", text) == [], text
 
 
 def test_cooldown_is_seven_days_everywhere() -> None:
