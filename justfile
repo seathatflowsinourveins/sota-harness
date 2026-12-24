@@ -23,10 +23,11 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
-# Scans the lines that each commit on every ref adds, but not refs that belong only to another linked worktree. A secret
-# of several lines, such as a PEM key, is found only if one commit adds all of them together. gitleaks skips some files by
-# name, such as package-lock.json, and any file whose name ends in a backslash. The Git options also read merge commits,
-# the first commit, renamed files, and files that git treats as binary, whatever the local Git settings are.
+# Scans the lines that each commit adds, on every ref and on the HEAD of every linked worktree, but not on refs/worktree/*
+# and refs/bisect/* of another one. A secret of several lines, such as a PEM key, is found only if one commit adds all of
+# them together. gitleaks skips some files by name, such as package-lock.json, and any file whose name ends in a
+# backslash. The Git options also read merge commits, the first commit, renamed files, and files that git treats as
+# binary, whatever the local Git settings are.
 # `--platform=none` keeps gitleaks from reading the remote URL, which it prints with its password if it can't parse it.
 # `gitleaks git` exits with 0 even if git fails, so this recipe checks Git's own event log: `git log` must have ended with
 # 0. gitleaks also stops early if git writes a warning. It prints nothing at this log level unless something is wrong, so
@@ -37,11 +38,14 @@ audit-secrets:
     # A replacement or a graft would hide the commit behind it, which is still in the repository. Git warns about any
     # graft file that it can open, even /dev/null, so this path can't exist.
     export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
-    # Don't fetch what a partial clone lacks. The scan fails then, instead of using the network and the remote URL.
-    export GIT_NO_LAZY_FETCH=1
     if [[ -e .gitleaksignore ]]; then echo "audit-secrets does not allow a .gitleaksignore file" >&2; exit 1; fi
     shallow="$(git rev-parse --is-shallow-repository)"
     if [[ "$shallow" != false ]]; then echo "audit-secrets needs the full history, not a shallow clone" >&2; exit 1; fi
+    # In a partial clone, git would fetch what is missing, and an error could show the remote URL with its password.
+    if git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; then
+      echo "audit-secrets needs the full history, not a partial clone" >&2
+      exit 1
+    fi
     commits="$(git rev-list --all --count)"
     if [[ "$commits" == 0 ]]; then echo "audit-secrets found no commits" >&2; exit 1; fi
     events="$(mktemp)"

@@ -462,7 +462,7 @@ def _partial_clone(repo: Path) -> Path:
     _commit(repo, "one", app="a = 1\n")
     _commit(repo, "two", app="a = 2\n")
     _git(repo, "config", "uploadpack.allowFilter", "true")
-    # The clone has every commit, but not the first version of the file.
+    # The clone has every commit, but not the first version of the file. git would fetch it.
     _git(repo.parent, "clone", "--quiet", "--filter=blob:none", repo.as_uri(), "partial")
     return repo.parent / "partial"
 
@@ -487,7 +487,7 @@ def _no_repository(repo: Path) -> Path:
         # The repository has no commit yet.
         (lambda repo: repo, "found no commits"),
         (_shallow_clone, "not a shallow clone"),
-        (_partial_clone, "git did not deliver the full history"),
+        (_partial_clone, "not a partial clone"),
         (_ignore_file, "does not allow a .gitleaksignore file"),
         (_no_repository, "not a git repository"),
     ],
