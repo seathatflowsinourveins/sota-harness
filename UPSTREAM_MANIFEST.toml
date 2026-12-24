@@ -72,6 +72,7 @@ agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90ea
 gateway_bind = "127.0.0.1:20128"
 gateway_admin_addr = "off" # An open admin port has no login and shows the keys of passing requests.
 gateway_stats_readiness_addrs = ["127.0.0.1:15020", "127.0.0.1:15021"]
+gateway_tracing_addr = "127.0.0.1:4318" # Where the banked config sends its traces: the OTLP/HTTP port of the L9 collector. The base config sends none.
 oauth_on_gateway_permitted = false
 candidates_not_adopted = ["a2aproject/A2A"]
 rejected = ["litellm", "tensorzero", "Portkey-AI/gateway", "CLIProxyAPI"]
