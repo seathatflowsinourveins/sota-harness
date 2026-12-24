@@ -1,7 +1,9 @@
 # L9 telemetry stack (ADR-0009). Start: docker compose -f configs/observability/compose.yaml up --detach --wait
+# Set L10_ADMIN_PASSWORD and L10_READER_PASSWORD for it, each to the output of its own `openssl rand -hex 32`.
 # Stop, and keep the data: docker compose -f configs/observability/compose.yaml down
 # Every port is published on 127.0.0.1 only. Inside the project network, MLflow and the collector listen on their
 # container's hostname. Grafana accepts no hostname there, so it keeps its default: every address of its container.
+# PostgreSQL has no published port: only containers of this project reach postgres:5432.
 name: sota-observability
 
 services:
@@ -50,6 +52,48 @@ services:
     depends_on:
       mlflow: { condition: service_healthy }
 
+  postgres:
+    restart: unless-stopped
+    logging: { driver: local }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
+    hostname: postgres
+    user: postgres # Without root there is no chown step, so cap_drop can stay at ALL.
+    command: [postgres, -c, listen_addresses=postgres]
+    environment:
+      POSTGRES_DB: l10
+      POSTGRES_PASSWORD_FILE: /run/secrets/l10_admin_password
+    secrets: [l10_admin_password, l10_reader_password]
+    mem_limit: 1g # A visitor can switch off statement_timeout, so the container needs its own limits.
+    cpus: 2
+    pids_limit: 200
+    volumes:
+      - postgres:/var/lib/postgresql # Since version 18 not /var/lib/postgresql/data.
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # Checks what init.sql leaves behind, not only that a role exists: the image skips init.sql on the next start.
+      # grep decides, because psql also ends with 0 if the answer is "f" or has no row.
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -q -h postgres -U postgres -d l10 && psql -U postgres -d l10 -qAtc "
+          SELECT r.rolcanlogin AND NOT r.rolinherit AND r.rolconnlimit = 10 AND r.rolpassword LIKE 'SCRAM-SHA-256%'
+          AND has_database_privilege(r.oid, 'l10', 'CONNECT') AND NOT has_database_privilege(r.oid, 'l10', 'TEMP')
+          AND has_schema_privilege(r.oid, 'l10', 'USAGE') AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE')
+          AND NOT has_function_privilege(r.oid, 'lo_create(oid)', 'EXECUTE')
+          AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE d.defaclrole = 'l10_owner'::regrole
+          AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' AND a.grantee = r.oid
+          AND a.privilege_type = 'SELECT')
+          AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace = 'l10'::regnamespace
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT has_table_privilege(r.oid, c.oid, 'SELECT'))
+          AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s WHERE s.setrole = r.oid ORDER BY 1)
+          = '{default_transaction_read_only=on,statement_timeout=30s,temp_file_limit=1GB}'
+          FROM pg_authid r WHERE r.rolname = 'grafana_ro'" | grep -qx t
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
   grafana:
     restart: unless-stopped
     logging: { driver: local }
@@ -68,9 +112,17 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # Grafana shows data now, so it must refuse a foreign Host header (DNS rebinding).
+      GF_SERVER_DOMAIN: 127.0.0.1
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+    secrets: [l10_reader_password]
     ports:
       - { host_ip: 127.0.0.1, published: "3000", target: 3000 }
-    volumes: ["grafana:/var/lib/grafana"]
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana/datasource.yaml:/etc/grafana/provisioning/datasources/l10.yaml:ro
+    depends_on:
+      postgres: { condition: service_healthy }
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://grafana:3000/api/health"]
       interval: 5s
@@ -79,4 +131,9 @@ services:
 
 volumes:
   mlflow:
+  postgres:
   grafana:
+
+secrets:
+  l10_admin_password: { environment: L10_ADMIN_PASSWORD }
+  l10_reader_password: { environment: L10_READER_PASSWORD }

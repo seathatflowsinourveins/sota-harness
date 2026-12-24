@@ -176,13 +176,23 @@ jobs:
           # eval-promptfoo calls no model, so it must give promptfoo no key at all.
           EVAL_PROMPTFOO="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share"
           just --dump --dump-format json | jq -e --arg want "$EVAL_PROMPTFOO" '.recipes["eval-promptfoo"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
-          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/otel-collector.yaml","configs/workflows/dbos-config.yaml"]' >/dev/null
+          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/grafana/datasource.yaml","configs/observability/otel-collector.yaml","configs/observability/postgres/init.sql","configs/workflows/dbos-config.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           # Published container ports are listeners on the host too. The contract tests compare every value in the file.
           COMPOSE_JSON="$(yq -o=json configs/observability/compose.yaml)"
-          HOSTS="$(jq -c --argjson c "$COMPOSE_JSON" '. + [$c.services[].ports[].host_ip] | unique' <<<"$HOSTS")"
-          PORTS="$(jq -c --argjson c "$COMPOSE_JSON" '. + [$c.services[].ports[].published | tonumber] | unique' <<<"$PORTS")"
+          # Only postgres may publish no port. The key list also refuses network_mode, networks, extends, and "<<":
+          # with them, a service could listen on the host although it has no ports here.
+          COMPOSE_PORTS="$(jq -ec '
+            ["cap_drop","command","cpus","depends_on","environment","healthcheck","hostname","image","logging","mem_limit","pids_limit","ports","read_only","restart","secrets","security_opt","user","volumes"] as $known
+            | (keys - ["name","secrets","services","volumes"]) as $top
+            | ([.services[] | keys[]] - $known | unique) as $unknown
+            | [.services | to_entries[] | select((.value.ports // []) == []) | .key] as $portless
+            | if $top != [] or $unknown != [] then error("unreviewed Compose keys: \($top + $unknown)")
+              elif $portless != ["postgres"] then error("services without ports: \($portless)")
+              else [.services[].ports // [] | .[] | {host_ip, published}] end' <<<"$COMPOSE_JSON")"
+          HOSTS="$(jq -c --argjson c "$COMPOSE_PORTS" '. + [$c[].host_ip] | unique' <<<"$HOSTS")"
+          PORTS="$(jq -c --argjson c "$COMPOSE_PORTS" '. + [$c[].published | tonumber] | unique' <<<"$PORTS")"
           ADR_COUNT="$(git ls-files 'docs/adrs/ADR-*.md' | wc -l | tr -d ' ')"
           # shellcheck disable=SC2016
           NO_DUP_KEYS_JQ='
@@ -451,10 +461,14 @@ jobs:
           COMPOSE_FILE: configs/observability/compose.yaml
         run: |
           set -euo pipefail
+          # Throwaway passwords. Compose needs them only when it starts a container, so the later steps don't need them.
+          L10_ADMIN_PASSWORD="$(openssl rand -hex 32)"
+          L10_READER_PASSWORD="$(openssl rand -hex 32)"
+          export L10_ADMIN_PASSWORD L10_READER_PASSWORD
           docker compose up --detach --wait --wait-timeout 180
           docker compose ps
           # What Docker really published, not what the file says.
-          docker compose ps --format json | jq -se '[.[].Publishers[] | select(.PublishedPort > 0)] | length == 4 and all(.[]; .URL == "127.0.0.1")' >/dev/null
+          docker compose ps --format json | jq -se '[.[].Publishers // [] | .[] | select(.PublishedPort > 0)] | length == 4 and all(.[]; .URL == "127.0.0.1")' >/dev/null
           # Every output is assigned before it is used: inside `test "$(...)"`, Bash ignores a command that failed.
           TRACE="$(openssl rand -hex 16)"
           SPAN="$(openssl rand -hex 8)"
@@ -472,6 +486,13 @@ jobs:
           jq -ne --argjson p "$PINS" --arg m "$MLFLOW" --arg o "$OTELCOL" '$m == $p.mlflow and $o == "otelcol version \($p.otel_collector)"'
           curl -fsS http://127.0.0.1:3000/api/health | jq -e --argjson p "$PINS" '.database == "ok" and .version == $p.grafana'
           curl -sS --json '{"user":"admin","password":"admin"}' http://127.0.0.1:3000/login | jq -e '.messageId == "auth.client.notConfigured"'
+          # The visitor's query proves that Grafana and PostgreSQL got the same password.
+          curl -sS --json '{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text","format":"table"}]}' http://127.0.0.1:3000/api/ds/query \
+            | jq -e '.results.A.frames[0].data.values == [["grafana_ro"]]'
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: example.org' http://127.0.0.1:3000/)"
+          test "$CODE" = 301
+          POSTGRES="$(docker compose exec -T postgres postgres --version)"
+          yq -o=json '.layers.L10_L11.pins' UPSTREAM_MANIFEST.toml | jq -e --arg v "$POSTGRES" '$v == "postgres (PostgreSQL) \(.postgres)"'
 
       - name: Show the logs of the observability stack
         if: always()
