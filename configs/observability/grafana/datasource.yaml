@@ -16,6 +16,8 @@ datasources:
       postgresVersion: 1500 # The plugin's highest choice, shown as "15+".
       maxOpenConns: 4
       maxIdleConns: 2
+      connMaxLifetime: 300 # Seconds.
+      responseLimitBytes: 10485760 # 10 MiB. The plugin stops after the row that reaches it.
     secureJsonData:
       # Grafana expands $ in the file's content once more. init.sql therefore accepts only 64 hexadecimal digits.
       password: $__file{/run/secrets/l10_reader_password}
