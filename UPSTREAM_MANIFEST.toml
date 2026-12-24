@@ -58,7 +58,7 @@ transition_freeze_active_bot_cap = 13
 name = "Agentic SDKs & Durable Workflows"
 adr = "ADR-0004"
 winners = ["pydantic/pydantic-ai", "dbos-inc/dbos-transact-py"]
-pins = { pydantic_ai_slim = "2.81.0", dbos = "3.8.0" }
+pins = { pydantic_ai_slim = "2.82.0", dbos = "3.8.0" }
 candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "aaif-goose/goose", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
 rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "restatedev/restate"]
 
@@ -100,7 +100,7 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.298", openai = "3.71.0", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.177.0" }
+pins = { inspect_ai = "0.3.298", openai = "3.72.0", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.177.1" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]
