@@ -591,26 +591,65 @@ LEGACY_PROSE_RE = re.compile(
     r"noesis[-]ci-medic|noesis[-]hygiene-sweep|native[-]agent-stack|"
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
+# Invisible characters outside the Unicode categories Cf, Mn, and Me: controls, Hangul fillers, a
+# blank Braille pattern and musical symbol, and unassigned code points that Unicode says to ignore.
+INVISIBLE_RE = re.compile(
+    r"[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u115f\u1160\u2065\u2800\u3164\uffa0\ufff0-\ufff8"
+    r"\U0001d159\U000e0000-\U000e0fff]"
+)
+# What looks like an ASCII character but has neither a decomposition nor a Latin name that says so.
+# The letters of the family names follow the four-digit code points of Unicode's confusables.txt,
+# without right-to-left scripts, Ethiopic, and most symbols. Several look like both `i` and `l`.
+# They are under `i`, and MODEL_FAMILY takes either.
+LOOK_ALIKES = {
+    char: plain
+    for plain, chars in {
+        "a": "\u0251\u03b1\u0391\u0430\u0410\u13aa\u15c5\u237a\ua4ee",
+        "c": "\u03f2\u03f9\u0441\u0421\u04ab\u04aa\u13df\uabaf\u2ca5\u2ca4\ua4da",
+        "d": "\u00d0\u0189\u0501\u13a0\u13e7\u146f\u15de\u15ea\ua4d2\ua4d3",
+        "e": "\u03b5\u0395\u0435\u0415\u04bd\u04bf\u13ac\u212e\u2d39\uab32\ua4f0",
+        "g": "\u018d\u0261\ua7ac\u050d\u050c\u0581\u13c0\u13f3\ua4d6",
+        "i": "\u0131\u0196\u0269\u1d7c\u01c0\u037a\u03b9\u0399\u0456\u0406\u04cf\u04c0\u13a5\uab75"
+        "\u16c1\u2373\u2c92\u2d4f\ua647\ua4f2",
+        "k": "\u03ba\u039a\u043a\u041a",
+        "l": "\u13de\u14aa\u2cd0\ua4e1",
+        "m": "\u039c\u03fa\u043c\u041c\u04cd\u13b7\u15f0\u16d6\u2c98\ua4df",
+        "n": "\u03b7\u039d\u043f\u0578\u057c\u2c9a\ua4e0",
+        "o": "\u03bf\u039f\u043e\u041e",
+        "p": "\u03c1\u03a1\u0440\u0420\u13e2\u146d\u2374\u2ca3\u2ca2\ua4d1",
+        "s": "\u0455\u0405",
+        "t": "\u03c4\u03a4\u0442\u0422\u04ac\u13a2\u2ca6\ua4d4",
+        "u": "\u0244\u028a\u028b\ua79f\u03bc\u03c5\u057d\u054d\u13cc\uab9c\u144c\ua4f4",
+        "v": "\u03bd",
+        "x": "\u03c7\u03a7\u0445\u0425",
+        "y": "\u0443\u0423",
+        "-": "\u02d7\u2043\u2212\u2500\u2796\u2cba",
+        ".": "\u2024",
+        ":": "\u02d0\u2236\ua789",
+    }.items()
+    for char in chars
+}
+LATIN_NAME_RE = re.compile(
+    r"LATIN (?:SMALL|CAPITAL|LETTER SMALL CAPITAL|SMALL CAPITAL)(?: LETTER)? ([A-Z])(?: WITH .+)?"
+)
 # Any word in which a dash follows the name of a model family, so a stale or misspelled slug is
-# found without an entry in LEGACY_PROSE_RE. A non-ASCII letter counts as any letter of the family
-# name, and a non-ASCII symbol as a dash, except for quotes, an ellipsis, and arrows. The word runs
-# up to a space or a delimiter, not up to the last character that a slug may have, because then an
-# approved slug with a trailing hyphen or a look-alike dash after it would pass.
+# found without an entry in LEGACY_PROSE_RE. It searches the text that `_look_alike` returns, where
+# `\0` is an invisible character. The word runs up to a space or a delimiter, not up to the last
+# character that a slug may have, because then an approved slug with a trailing hyphen would pass.
 MODEL_FAMILY = "|".join(
-    "".join(rf"(?:{letter}|[^\W\x00-\x7F])" for letter in family)
-    for family in ("claude", "gpt", "gemini")
+    r"\0*".join(letters)
+    for letters in (("c", "[l1i]", *"aude"), "gpt", ("g", "e", "m", "[i1l]", "n", "[i1l]"))
 )
 MODEL_SLUG_RE = re.compile(
-    rf"(?:(?<!\\)[^\W_])*(?:{MODEL_FAMILY})"
-    r"(?:-|[^\w\s\x00-\x7F\u2018-\u201f\u2026\u2190-\u21ff])"
-    r"(?:[^\s\\\"'`/,;|()\[\]{}<>*=#?$\u2018-\u201f\u2026]|\\(?-i:[uUxN]))*",
+    rf"(?:(?<!\\)[^\W_]|\0)*(?:{MODEL_FAMILY})(?:\0*-|\0+(?=[^\W_]))"
+    r"(?:[^\s\\\"'`/,;|()\[\]{}<>*=#?$]|\\(?-i:[uUxN]))*",
     re.IGNORECASE,
 )
 # Products and repositories that are no models. No model family may follow in the same word, and
 # after `:` or `@` only a version or a commit, so a model behind a product name is still found.
 PRODUCT_NAME_RE = re.compile(
     r"(?:claude[-](?:code|docs|agent-sdk)|gemini[-](?:api|cli))"
-    r"(?:-(?!claude|gpt|gemini)[a-z]+)*"
+    rf"(?:-(?!{MODEL_FAMILY})[a-z]+)*"
     r"(?:\.git|[@:](?:latest|[0-9a-f]{40}|v?[0-9]+(?:\.[0-9]+)*))?",
     re.ASCII | re.IGNORECASE,
 )
@@ -3243,19 +3282,57 @@ def _legacy_references(rel: str, text: str) -> list[str]:
     return [f"{rel}:{match.group()}" for match in LEGACY_PROSE_RE.finditer(text)]
 
 
+@functools.cache
+def _look_alike(char: str) -> str:
+    r"""Return the ASCII character that `char` looks like, and always exactly one character.
+
+    That is `\0` for an invisible character, and an ideographic space for a non-ASCII one that
+    ends a word. A Latin, Greek, or Cyrillic letter that looks like no ASCII letter stays as it is.
+    """
+    kind = unicodedata.category(char)
+    if kind in {"Cf", "Mn", "Me"} or INVISIBLE_RE.match(char):
+        return "\0"
+    if char.isascii():
+        return char
+    if kind == "Pd":
+        return "-"
+    # First the table, because the compatibility form of a lunate sigma is no longer like a `c`.
+    if char not in LOOK_ALIKES:
+        decomposed = unicodedata.normalize("NFKD", char)
+        base = "".join(c for c in decomposed if unicodedata.category(c) not in {"Mn", "Me"})
+        # Superscript digits, such as a footnote mark, and signs like the one for a trademark end
+        # a word.
+        if len(base) == 1 and kind != "No":
+            char = base
+    if char in LOOK_ALIKES:
+        return LOOK_ALIKES[char]
+    if char.isascii() and char.isalnum():
+        return char
+    if latin := LATIN_NAME_RE.fullmatch(unicodedata.name(char, "")):
+        return latin[1]
+    return char if kind in {"Lu", "Ll", "Lt"} else "\u3000"
+
+
 def _unapproved_model_slugs(rel: str, text: str) -> list[str]:
     approved = CHAT_FRONTIER_MODELS | EXECUTOR_MODELS
     if rel == DOCUMENTED_ONLY_PATH:
         approved |= DOCUMENTED_ONLY
     # In a regular expression, the dot and the hyphen of a slug can be escaped.
     text = _without_negative_fixtures(rel, text).replace(r"\.", ".").replace(r"\-", "-")
-    # A format character, such as a zero-width space, is invisible and could split a family name.
-    hits = [f"U+{ord(char):04X}" for char in text if unicodedata.category(char) == "Cf"]
-    for match in MODEL_SLUG_RE.finditer(text):
-        slug = match.group().rstrip(".:!")
-        if slug not in approved and not PRODUCT_NAME_RE.fullmatch(slug):
-            hits.append(slug)
-    return [f"{rel}:{hit}" for hit in hits]
+    plain = "".join(map(_look_alike, text))
+    # Between a slug and a non-ASCII character that ends the word, an invisible one belongs to the
+    # latter, as in an emoji or a Thai syllable.
+    plain = re.sub("(?<=\u3000)\0+|\0+(?=\u3000)", lambda match: " " * len(match[0]), plain)
+    hits = []
+    for match in MODEL_SLUG_RE.finditer(plain):
+        # The slug as it is written, so one with a look-alike or an invisible character in it is
+        # not approved. The end of a sentence, or a line in a diagram, may follow it.
+        slug = text[match.start() : match.end()].rstrip(".:!\u2236\u2500")
+        # A product name may have a typographic dash, such as a non-breaking hyphen.
+        product = re.sub("[\u2010-\u2015]", "-", slug)
+        if slug not in approved and not PRODUCT_NAME_RE.fullmatch(product):
+            hits.append(f"{rel}:{slug}")
+    return hits
 
 
 def _tracked_texts() -> dict[str, str]:
@@ -3359,11 +3436,142 @@ def test_model_slug_check_flags_look_alike_dashes(dash: str) -> None:
 
 def test_model_slug_check_flags_look_alike_letters() -> None:
     # Cyrillic letters and a zero-width space.
-    for name in ("gemini/hel\u0456um", "g\u0435mini/helium", "\u0441laude/opus/5/6"):
+    for name in (
+        "gemini/hel\u0456um",
+        "g\u0435mini/helium",
+        "\u0441laude/opus/5/6",
+        "gem\u200bini/helium",
+    ):
         assert _unapproved_model_slugs("README.md", _slug(name)) == [f"README.md:{_slug(name)}"]
-    assert _unapproved_model_slugs("README.md", _slug("gem\u200bini/helium")) == [
-        "README.md:U+200B"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gem\u034fini/helium/high",
+        "gem\ufe0fini/hellium",
+        "gem\ufe0fini/4/neon",
+        "gem\u200bini/4/neon",
+        "gemini/helium/",
+        "gemini/helium\u2011high",
+        "gemini/hellium",
+        "\u0441laude/sonnet/4/5",
+        "claude/code:claude/sonnet/4/5",
+        "claude/code/gemini/hellium",
+        "gpt/4.1",
+        "claude/sonnet/4/5",
+        # Invisible, but in none of the categories Cf, Mn and Me:
+        "gem\u3164ini/4/neon",
+        "gem\u115fini/4/neon",
+        "gem\u2800ini/4/neon",
+        "gem\u2065ini/4/neon",
+        "gem\x08ini/4/neon",
+        # Letters with an accent or a stroke, small capitals, full-width letters, and other scripts:
+        "g\u00e9mini/4/neon",
+        "c\u0142aude/opus/5/6",
+        "\u0262\u1d18\u1d1b/6.3/astra",
+        "\uff47\uff50\uff54/6.3/astra",
+        "\u0581emi\u0578i/4/neon",
+        "\ua4d6\ua4d1\ua4d4/6.3/astra",
+        "\u03f2laude/opus/5/6",
+        # A palochka looks like an `l` here and like an `i` there:
+        "c\u04cfaude/opus/5/6",
+        "gem\u04cfni/4/neon",
+        # A look-alike letter, another letter, and a look-alike dot, colon and dash:
+        "gemini/helium\u0455",
+        "gemini/helium\u0493",
+        "claude/opus/5/6\u20241",
+        "gemini/helium\ua789high",
+        "gpt\u25004.1",
+    ],
+    ids=ascii,
+)
+def test_model_slug_check_flags_each_disguised_or_stale_slug(name: str) -> None:
+    slug = _slug(name)
+    for text in (
+        slug,
+        f"`{slug}`",
+        f'"{slug}"',
+        f"Use {slug}, or not",
+        f"\u8fd0\u884c\u3002{slug}",
+    ):
+        assert _unapproved_model_slugs("README.md", text) == [f"README.md:{slug}"], ascii(text)
+
+
+def test_model_slug_check_finds_a_slug_next_to_text_without_spaces() -> None:
+    # Chinese, Korean, Thai, and Persian with a zero-width non-joiner; quotes, an arrow and emoji.
+    around = [
+        ("\u8fd0\u884c\u6d4b\u8bd5\u3002", "\u3002"),
+        ("\u4f7f\u7528", "\u8fdb\u884c\u6d4b\u8bd5"),
+        ("\u6a21\u578b\uff1a", "\uff0c"),
+        ("", "\uc744"),
+        ("\u0e43\u0e0a\u0e49", "\u0e40\u0e1e\u0e37\u0e48\u0e2d"),
+        ("", "\u200c\u0647\u0627"),
+        ("\u201c", "\u201d"),
+        ("\u2192", "\u2026"),
+        ("\u26a0\ufe0f", "\u2705"),
+        ("\U0001f469\u200d\U0001f4bb", "\U0001f469\u200d\U0001f4bb"),
+        ("", "\u2122"),
+        ("", "\u00b9"),
+        ("\u2500\u2500", "\u2500\u2500\u25b6"),
     ]
+    for before, after in around:
+        for approved in ("gemini-helium", "gpt-6.3-astra"):
+            text = f"{before}{approved}{after}"
+            assert _unapproved_model_slugs("README.md", text) == [], ascii(text)
+        for name in ("gemini/helium/high", "gpt/4.1"):
+            text = f"{before}{_slug(name)}{after}"
+            hits = _unapproved_model_slugs("README.md", text)
+            assert hits == [f"README.md:{_slug(name)}"], ascii(text)
+
+
+def test_no_approved_slug_can_hide_an_invisible_character_or_a_look_alike() -> None:
+    invisible = "\u00ad\u034f\u115f\u180e\u200b\u200c\u200d\u2060\u2800\u3164\ufe0f\ufeff\U000e0061"
+    for slug in sorted(CHAT_FRONTIER_MODELS | EXECUTOR_MODELS):
+        changed = [
+            f"{slug[:index]}{char}{slug[index:]}"
+            for char in invisible
+            for index in range(len(slug) + 1)
+        ] + [
+            f"{slug[:index]}{char}{slug[index + 1 :]}"
+            for char, plain in LOOK_ALIKES.items()
+            for index, letter in enumerate(slug)
+            if plain == letter or {plain, letter} == {"i", "l"}
+        ]
+        for text in changed:
+            hits = _unapproved_model_slugs("README.md", f"`{text}`")
+            assert hits == [f"README.md:{text}"], ascii(text)
+    # ADR-0002 may name this one, but only as it is.
+    name = _slug("gemini/helium\u2011high")
+    assert _unapproved_model_slugs(DOCUMENTED_ONLY_PATH, name) == [f"{DOCUMENTED_ONLY_PATH}:{name}"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "运行测试。",
+        "使用模型，运行测试！",
+        "テストを実行する。",
+        "테스트를 실행하세요.",
+        "Запустите тесты: что-то, ГПТ-4, гемини-4, клод-код.",
+        "Εκτελέστε τις δοκιμές — ένα-ένα.",
+        "ใช้โมเดลนี้เพื่อทดสอบ",
+        "मॉडल का परीक्षण करें।",
+        "شغّل الاختبارات، ثم راجع النتائج.",
+        "می\u200cخواهم آزمایش کنم",
+        "👩\u200d💻",
+        "⚠\ufe0f 1\ufe0f\u20e3 🏳\ufe0f\u200d🌈 ©\ufe0f",
+        "café, cafe\u0301, naïve, Łódź, đồng, ﬁx",
+        "word—word, word–word, 3\u22122, a\u2011b, a\u200bb",
+        "“Claude” … ‘Gemini’ → GPT™ • Claude’s",
+        "Claude — Codex",
+        "Claude\u2011Code",
+    ],
+)
+def test_model_slug_check_accepts_ordinary_unicode_text(text: str) -> None:
+    assert _unapproved_model_slugs("README.md", text) == []
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert _unapproved_model_slugs("README.md", f"{readme}\n{text}\n") == []
 
 
 def test_model_slug_check_accepts_approved_models_and_product_names() -> None:
