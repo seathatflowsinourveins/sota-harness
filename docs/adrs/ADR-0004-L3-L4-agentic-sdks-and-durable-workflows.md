@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-23
+date: 2026-12-24
 layer: L3-L4
 ---
 
@@ -19,7 +19,7 @@ Heavy multi-agent orchestration frameworks add unnecessary abstraction layers, s
 ## Decision Outcome
 
 - **Adopted (`agents` group):**
-  - `pydantic/pydantic-ai` (`pydantic-ai-slim[openai]>=2.81.0`, `MIT`) for typed structured multi-model agent calls.
+  - `pydantic/pydantic-ai` (`pydantic-ai-slim[openai]>=2.82.0`, `MIT`) for typed structured multi-model agent calls.
   - `dbos-inc/dbos-transact-py` (`dbos>=3.8.0`, `MIT`) for lightweight durable step execution.
 - **Declarative configs:**
   - `configs/agents/claim-checker.yaml` (does a cited source support a claim?), `configs/agents/pin-verifier.yaml` (do the primary sources give a release time and an OSI-approved license?), and `configs/agents/review-triager.yaml` (which `REVIEW.md` severity does a finding have, and does it block the merge?) are Pydantic AI [agent specs](https://pydantic.dev/docs/ai/core-concepts/agent-spec/): model, instructions, and output schema without code. `Agent.from_file` loads them. Their base URL is the banked gateway (ADR-0005), and `api_key` accepts only the name of an environment variable. The HTTP client still follows `HTTP_PROXY`, `ALL_PROXY`, and the macOS system proxy, so start them with both `NO_PROXY=127.0.0.1` and `no_proxy=127.0.0.1`, or the key goes to the proxy. The lowercase name overrides the uppercase one. The client also sends the values of `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` and every header in `OPENAI_CUSTOM_HEADERS` to the gateway, and an `Authorization` header there replaces the key. So unset all three first. The output schema only instructs the model: Pydantic AI does not check the answer against it by default. The triager only sorts findings: its answer is not a review and never counts for the merge gate in `REVIEW.md`.
@@ -39,9 +39,9 @@ First checked 2026-12-22 UTC. A row that was added or checked again later gives 
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai/releases/tag/v2.81.0) | MIT | `2.81.0` | Released 2026-12-11. `pydantic-ai-slim` is locked in `uv.lock`. |
+| [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai/releases/tag/v2.82.0) | MIT | `2.82.0` | Checked 2026-12-24. Released 2026-12-16. `pydantic-ai-slim` is locked in `uv.lock`. |
 | [dbos-inc/dbos-transact-py](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.8.0) | MIT | `3.8.0` | Released `2026-12-15T17:00:03Z`. Locked in `uv.lock` (`agents` group, smoke-tested via `tests/test_sdk_contracts.py`; outside `tests/` only the `dbos` command uses it, with the config above); `3.9.0` (released `2026-12-18T16:55:16Z`) clears 7d cooldown `2026-12-25T16:55:16Z`. |
-| [pydantic-ai-pax](https://pypi.org/project/pydantic-ai-pax/) | MIT | — | Not adopted. The `pai` command can run an agent spec, but `2.81.0` calls it deprecated in favor of Pax. Pax `1.0.0` was published 2026-12-23T00:23:52Z, is still in its 7d cooldown, and is a full coding agent that overlaps with the CLIs in ADR-0003. Checked 2026-12-23. |
+| [pydantic-ai-pax](https://pypi.org/project/pydantic-ai-pax/) | MIT | — | Not adopted. The `pai` command can run an agent spec, but `2.82.0` calls it deprecated in favor of Pax. Pax `1.0.0` was published 2026-12-23T00:23:52Z, is still in its 7d cooldown, and is a full coding agent that overlaps with the CLIs in ADR-0003. Checked 2026-12-24. |
 | [google/adk-python](https://github.com/google/adk-python) | Apache-2.0 | — | Candidate, not adopted. |
 | [temporalio/temporal](https://github.com/temporalio/temporal) | MIT | — | Candidate, not adopted. |
 | [aaif-goose/goose](https://github.com/aaif-goose/goose) | Apache-2.0 | — | Candidate, not adopted. |
