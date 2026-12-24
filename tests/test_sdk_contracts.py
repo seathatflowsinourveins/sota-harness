@@ -63,30 +63,25 @@ JSON_TYPES: dict[type, str] = {
     list: "array",
     dict: "object",
 }
-# What an SQL comment may say about a password without giving it away: names, references, labeled
-# hashes, commit IDs, dates, lengths, algorithms, and the "'s" and "n't" of normal words.
-HARMLESS = re.compile(
+# All that an SQL comment may contain if it says "password": words and names without a digit,
+# numbers of up to three digits, and the references below. Everything else is refused, such as a
+# quote, an assigned value, a colon after "password", and most words with a digit.
+PASSWORD_PROSE = re.compile(
     r"""
-    ["']? (?:
-        :'reader_password | `cat\ [^`]*` | \$__file\{[^}]*\} | \$\{?\w+\}? (?![\w$])
-        | \b (?: commit | sha-?256 ) \W{1,2} [0-9a-f]{7,64} \b
-        | (?<![:=]) (?<![:=]\ ) (?<!password\ ) (?<!is\ ) (?<!to\ ) (?<!was\ ) \b [0-9a-f]{40} \b
-        | https?://[^\s@]+ (?!\S) | /run/secrets/\w+ | \b ADR-[0-9]{4} \b | \b l10[_.][a-z_]+ \b
-        | \b [0-9]{4}-[0-9]{2}-[0-9]{2} \b | \b [0-9]+-(?:bit|byte|character|digit) \b
-        | \b (?: base64 | md5 | utf-?8 | (?:scram-)?sha-?[0-9]{1,3} ) \b
-        | (?<=[a-z]) '(?:d|ll|m|re|s|t|ve) \b
-    ) ["']?
+    (?: \s | \(? (?:
+        [a-z]+ (?:[-_./'][a-z]+)* (?: (?<!password) : (?=.*password | \ commit\  | \ openssl\  ) )?
+        | [0-9]{1,3} (?:\.[0-9]{1,3})? (?:-[a-z]+)?
+        | commits? (?:\ sha)? \ [0-9a-f]{7,40}
+        | l10 (?:[_.][a-z]+)* | /run/secrets/l10_(?:admin|reader)_password
+        | (?:[a-z]*password)? (?:=\ ?)?
+          (?: :'reader_password' | (?P<quote>"?) \$L10_(?:ADMIN|READER)_PASSWORD (?P=quote) )
+        | openssl\ rand\ -hex\ 32 | \^\[0-9a-f\]\{64\}\$ | \$\$
+        | adr-[0-9]{4} | [0-9]{4}-[0-9]{2}-[0-9]{2} | https://www\.postgresql\.org/[-a-z0-9/.]+
+        | (?:127\.0\.0\.1 | localhost) (?::[0-9]+)?
+        | base64 | md5 | utf-8 | (?:scram-)?sha-?256
+    ) [.,;!?)]* (?=\s|$) )*
     """,
-    re.IGNORECASE | re.VERBOSE,
-)
-# What counts as a password in the rest of a comment that says "password": an assigned or quoted
-# value, a single word after a colon, and every word of six characters or more with a digit.
-VALUE = re.compile(
-    r"""
-    = \s* (?!<>) \S | '(?!<>) [^\s;,)] | [:=] \s* " \S | \$\w*\$ | \\set \s+ \S+ \s+ (?!<>) \S
-    | : \s* [^\s<]+ \s* $ | (?<!\S) (?= \S*[0-9] ) \S{6}
-    """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.DOTALL,
 )
 
 
@@ -139,14 +134,15 @@ def _answer_validator(name: str) -> Validator:
 
 
 def _gives_a_password_away(comment: str) -> bool:
-    """Refuse the format of the generator everywhere, and a value on a line that says "password".
+    """Refuse 64 hexadecimal digits, the format of the generator, and all but prose on a password.
 
-    Prose such as "the password is changeme" looks like any other sentence, so it is not found.
+    An image digest with `sha256:` is fine. A password without a digit in a normal sentence, such as
+    "the password is changeme", is not found.
     """
-    rest = HARMLESS.sub("<>", comment)
-    if re.search(r"(?<![0-9a-f])[0-9a-f]{64}", rest, re.IGNORECASE):
+    if re.search(r"(?<!sha256:)(?<![0-9a-f])[0-9a-f]{64}", comment, re.IGNORECASE):
         return True
-    return "password" in comment.lower() and VALUE.search(rest) is not None
+    text = re.sub(r"^[ \t]*--", " ", comment, flags=re.MULTILINE)
+    return "password" in text.lower() and PASSWORD_PROSE.fullmatch(text) is None
 
 
 def _accepted_types(rule: dict[str, Any]) -> set[str]:
@@ -649,11 +645,12 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
 
 @_hide_values
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
-    lines = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii").split("\n")
+    text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
+    # Comment lines belong together until one ends like a sentence.
+    for comment in re.findall(r"^[ \t]*--.*(?:(?<![.!?])\n[ \t]*--.*)*", text, re.MULTILINE):
+        assert not _gives_a_password_away(comment)
+    lines = text.split("\n")
     comments = [line for line in lines if line.lstrip().startswith("--")]
-    # A statement can go on in the next comment line, so a line that ends with the word is joined.
-    joined = re.sub(r"(password)\s*\n\s*--", r"\1", "\n".join(comments), flags=re.IGNORECASE)
-    assert not [line for line in joined.split("\n") if _gives_a_password_away(line)]
     code = "\n".join(line for line in lines if line not in comments)
     # Every statement, because many others could give the reader more rights. A comment that does
     # not have its own line changes a statement.
