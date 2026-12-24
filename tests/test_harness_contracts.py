@@ -2345,7 +2345,7 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     # `search`, `def` and `code` have their own, harmless `-k`.
     start_re = re.compile(
         r"\bxerj[ \t]+(?:service[ \t]+install\b[^`\n]*"
-        r"|-(?:(?![ \t](?:search|def|code)[ \t])[^`\n])*)"
+        r"|[\"']?-(?:(?![ \t](?:search|def|code)[ \t])[^`\n])*)"
     )
     # rc.107 logs its backend only once a `semantic_text` index is created or opened, so only the
     # identity endpoint can confirm the backend before the indexes are rebuilt.
@@ -2363,8 +2363,13 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
         # Without the API key, a website can plant text in the index with a cross-site form POST.
-        for command in start_re.findall(text.replace("\\\n", " ")):
-            assert not re.search(r"(?<!\S)(?:--insecure|-k)(?![\w-])", command), (
+        # A line break ends a command only in a code block. Elsewhere it is a soft wrap.
+        parts = re.split(r"^[ \t]*(?:```|~~~).*$", text, flags=re.MULTILINE)
+        assert len(parts) % 2 == 1, f"Unclosed code block in {doc}"
+        prose = [" ".join(p.split()) for part in parts[::2] for p in re.split(r"\n[ \t]*\n", part)]
+        code = [part.replace("\\\n", " ") for part in parts[1::2]]
+        for command in start_re.findall("\n".join((*prose, *code))):
+            assert not re.search(r"(?<![\w-])(?:--insecure|-k)(?![\w-])", command), (
                 f"XERJ command without API-key authentication in {doc}: {command}"
             )
         assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
