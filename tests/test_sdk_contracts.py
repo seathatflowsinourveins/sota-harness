@@ -1,10 +1,10 @@
 """Smoke tests for the locked L3-L9 SDKs and their configs (see ADR-0004, ADR-0005, and ADR-0009).
 
-Each SDK test runs a local or in-memory mode (`TestModel`, `MockTransport`, temporary SQLite, pure
-Pydantic MCP types, `InMemorySpanExporter`) in an isolated `python -I -B` child process with an
-empty environment. The documented DBOS commands run in a shell instead. This isolates interpreter
-state and settings; it is not an OS-level network sandbox. The other tests only read config files
-and `REVIEW.md`.
+Each SDK test runs a local or in-memory mode (`TestModel`, a replaced HTTP transport, temporary
+SQLite, pure Pydantic MCP types, `InMemorySpanExporter`) in an isolated `python -I -B` child process
+with an empty environment. The documented DBOS commands run in a shell instead. This isolates
+interpreter state and settings; it is not an OS-level network sandbox. The other tests only read
+config files and `REVIEW.md`.
 
 `tests/test_harness_contracts.py` compares the observability files with full reviewed copies. The
 tests here state what must stay true when a file and its copy change together.
@@ -24,6 +24,8 @@ from urllib.parse import quote
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
+from jsonschema.protocols import Validator
+from referencing import Registry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = REPO_ROOT / "configs"
@@ -43,6 +45,8 @@ AGENT_ANSWERS: dict[str, dict[str, object]] = {
         "rationale": "A gate catches less than it does on main.",
     },
 }
+# One value of each JSON type.
+JSON_VALUES: list[object] = [None, True, 1, 1.5, "text", [], {}]
 
 
 def _run_isolated(code: str, *args: str) -> None:
@@ -65,6 +69,19 @@ def _reviewed_config(rel: str, reviewed: str) -> str:
 
 def _load_yaml(rel: str) -> dict[str, Any]:
     return yaml.safe_load((CONFIGS / rel).read_text(encoding="utf-8"))
+
+
+def _require(passed: bool, message: str) -> None:
+    """Fail without showing the compared values, because one of them could be a secret."""
+    if not passed:
+        pytest.fail(message, pytrace=False)
+
+
+def _answer_validator(name: str) -> Validator:
+    schema = _load_yaml(f"agents/{name}.yaml")["output_schema"]
+    Draft202012Validator.check_schema(schema)
+    # Without a registry of its own, jsonschema would download a remote `$ref`.
+    return Draft202012Validator(schema, registry=Registry())
 
 
 def _find(node: object, key: str) -> Iterator[Any]:
@@ -236,47 +253,53 @@ def test_l3_review_triager_spec_uses_the_banked_gateway() -> None:
 def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     """After a 500, the SDK must not ask again. The request must carry the schema of the spec."""
     spec = _load_yaml(f"agents/{name}.yaml")
-    assert spec["model"]["provider"]["OpenAICompatible"] == {
+    provider = {
         "name": "banked-gateway",
         "base_url": "http://127.0.0.1:20128/v1",
         "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
     }
+    _require(
+        spec["model"]["provider"] == {"OpenAICompatible": provider},
+        f"{name}: the provider is not the banked gateway with a key from the environment",
+    )
     # Compared as JSON text, because Python treats False == 0 and True == 1.
-    limits = json.dumps({"retries": spec["retries"], **spec["model_settings"]}, sort_keys=True)
-    assert limits == '{"max_retries": 0, "retries": 1, "timeout": 300}'
+    limits = json.dumps([spec["retries"], spec["model_settings"]], sort_keys=True)
+    _require(
+        limits == '[1, {"max_retries": 0, "timeout": 300}]',
+        f"{name}: retries, max_retries or timeout differ, or there is another model setting",
+    )
     code = """
         import json, os, sys
         import httpx2
         from pydantic_ai import Agent
         from pydantic_ai.exceptions import ModelHTTPError
-        from pydantic_ai.models.openai import OpenAIChatModel
-        from pydantic_ai.providers.openai import OpenAIProvider
+
+        def refuse_network(event, args):
+            if event in ("socket.connect", "socket.getaddrinfo"):
+                raise RuntimeError(f"Unexpected network access: {event}")
+
+        async def answer_500(transport, request):
+            requests.append(request)
+            return httpx2.Response(500)
 
         os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
         os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
         requests = []
-
-        def fail(request):
-            requests.append(request)
-            return httpx2.Response(500)
-
-        agent = Agent.from_file(sys.argv[1])
-        assert type(agent.model) is OpenAIChatModel
-        # The client keeps its settings, but MockTransport answers here, so nothing is sent.
-        offline = httpx2.AsyncClient(transport=httpx2.MockTransport(fail))
-        client = agent.model.client.with_options(http_client=offline)
-        provider = OpenAIProvider(openai_client=client)
+        # Only the transport is replaced, so the request comes from the model and provider of the
+        # spec. If the SDK ever uses another transport, the hook stops it.
+        sys.addaudithook(refuse_network)
+        httpx2.AsyncHTTPTransport.handle_async_request = answer_500
         try:
-            with agent.override(model=OpenAIChatModel(agent.model.model_name, provider=provider)):
-                agent.run_sync("Check.")
+            Agent.from_file(sys.argv[1]).run_sync("Check.")
         except ModelHTTPError as exc:
             assert exc.status_code == 500
         else:
             raise AssertionError("The run must fail")
-        [request] = requests
-        assert str(request.url) == "http://127.0.0.1:20128/v1/chat/completions"
-        assert set(request.extensions["timeout"].values()) == {300}
-        [tool] = json.loads(request.content)["tools"]
+        assert len(requests) == 1, f"{len(requests)} requests"
+        assert str(requests[0].url) == "http://127.0.0.1:20128/v1/chat/completions"
+        # Pydantic AI itself allows only 5 seconds for the connection.
+        assert requests[0].extensions["timeout"]["read"] == 300, requests[0].extensions
+        [tool] = json.loads(requests[0].content)["tools"]
         assert tool["function"]["parameters"] == json.loads(sys.argv[2]), tool["function"]
     """
     _run_isolated(code, str(CONFIGS / f"agents/{name}.yaml"), json.dumps(spec["output_schema"]))
@@ -286,19 +309,20 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
 def test_l3_output_schema_accepts_only_complete_answers(name: str) -> None:
     assert set(AGENT_ANSWERS) == {path.stem for path in (CONFIGS / "agents").glob("*.yaml")}
     # Pydantic AI does not check an answer against this schema (ADR-0004), so this uses jsonschema.
-    schema, answer = _load_yaml(f"agents/{name}.yaml")["output_schema"], AGENT_ANSWERS[name]
-    Draft202012Validator.check_schema(schema)
-    validator = Draft202012Validator(schema)
+    validator, answer = _answer_validator(name), AGENT_ANSWERS[name]
 
-    def broken_rules(candidate: dict[str, object]) -> set[object]:
+    def broken_rules(candidate: object) -> set[object]:
         return {error.validator for error in validator.iter_errors(candidate)}
 
-    assert set(schema["properties"]) == set(schema["required"]) == set(answer)
+    assert set(_load_yaml(f"agents/{name}.yaml")["output_schema"]["properties"]) == set(answer)
     assert broken_rules(answer) == set()
     assert broken_rules(answer | {"extra": ""}) == {"additionalProperties"}
-    for field in answer:
+    assert not [value for value in JSON_VALUES if validator.is_valid(value)]
+    for field, good in answer.items():
         assert broken_rules({k: v for k, v in answer.items() if k != field}) == {"required"}, field
-        assert "type" in broken_rules(answer | {field: None}), field
+        # Every JSON type except the type of the valid answer must break the `type` rule.
+        taken = [v for v in JSON_VALUES if "type" not in broken_rules(answer | {field: v})]
+        assert [type(value) for value in taken] == [type(good)], field
 
 
 def test_l3_triager_accepts_only_the_severities_of_the_review_contract() -> None:
@@ -306,7 +330,7 @@ def test_l3_triager_accepts_only_the_severities_of_the_review_contract() -> None
     review = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
     severities = re.findall(r"^- \*\*`(P\d)`:\*\*", review, re.MULTILINE)
     assert schema["properties"]["severity"]["enum"] == severities == ["P0", "P1", "P2"]
-    validator, answer = Draft202012Validator(schema), AGENT_ANSWERS["review-triager"]
+    validator, answer = _answer_validator("review-triager"), AGENT_ANSWERS["review-triager"]
     tried = ["P0", "P1", "P2", "P3", "p1", "P1 ", "INFO", ""]
     assert [s for s in tried if validator.is_valid(answer | {"severity": s})] == severities
 
@@ -475,12 +499,11 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
         "http": {"endpoint": "otel-collector:4318"},
     }
     # The whole exporter, because `traces_endpoint` or `proxy_url` would send the traces elsewhere.
-    assert collector["exporters"] == {
-        "otlp_http/mlflow": {
-            "endpoint": "http://mlflow:5000",
-            "headers": {"x-mlflow-experiment-id": "0"},
-        }
-    }
+    exporter = {"endpoint": "http://mlflow:5000", "headers": {"x-mlflow-experiment-id": "0"}}
+    _require(
+        collector["exporters"] == {"otlp_http/mlflow": exporter},
+        "The collector has another exporter, or other settings for MLflow",
+    )
     assert service["hostname"] == "otel-collector"
     assert service["ports"] == [
         {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
@@ -489,7 +512,7 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
     assert service["volumes"] == ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
     # The first two can expose the collector without a port, the others can override its file.
     overrides = {"network_mode", "networks", "command", "entrypoint", "environment", "env_file"}
-    assert overrides.isdisjoint(service) and "networks" not in compose
+    assert sorted(overrides & set(service)) == [] and "networks" not in set(compose)
     assert mlflow["hostname"] == "mlflow"
     assert {"--host=mlflow", "--port=5000"} <= set(mlflow["command"])
 
@@ -517,16 +540,21 @@ def test_l9_dashboard_only_reads_through_the_read_only_datasource() -> None:
 
 def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> None:
     text = (CONFIGS / "observability/postgres/init.sql").read_text(encoding="ascii")
-    comment_line = re.compile(r"^[ \t]*--.*\n", re.MULTILINE)
-    # Other tests and gitleaks can miss a password that stays behind in a comment.
-    for comment in comment_line.findall(text):
-        assert re.search(r"password|[0-9a-f]{32}", comment, re.IGNORECASE) is None, comment
-    code = comment_line.sub("", text)
-    assert "/*" not in code, "A block comment could switch off the statements below"
+    # A password can stay behind in a comment. This finds one that is called a password, or that
+    # has the format of the generator.
+    comment_line = re.compile(r"[ \t]*--.*\n")
+    lines = text.splitlines(keepends=True)
+    for number, line in enumerate(lines, 1):
+        suspect = re.search(r"password|[0-9a-f]{32}", line, re.IGNORECASE)
+        _require(
+            not (comment_line.fullmatch(line) and suspect),
+            f"The comment in init.sql:{number} could contain a password",
+        )
+    code = "".join(line for line in lines if not comment_line.fullmatch(line))
+    _require("/*" not in code, "A block comment in init.sql could switch off statements")
     statements = [" ".join(statement.split()) for statement in code.split(";")]
-    # Every statement about a role, a password or a privilege, in this order.
     words = r"grafana_ro|\b(grant|password|revoke|role|user)\b"
-    assert [s for s in statements if re.search(words, s, re.IGNORECASE)] == [
+    reviewed = [
         "REVOKE ALL ON DATABASE l10 FROM PUBLIC",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         "REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea), "
@@ -544,8 +572,11 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "ALTER ROLE grafana_ro SET default_transaction_read_only = on",
         "ALTER ROLE grafana_ro SET statement_timeout = '30s'",
     ]
-    # Every text in single quotes, because a literal password in one would be new here.
-    assert re.findall(r"'([^']*)'", code) == [
+    _require(
+        [s for s in statements if re.search(words, s, re.IGNORECASE)] == reviewed,
+        "The statements in init.sql about roles, passwords or privileges are not the reviewed ones",
+    )
+    quoted = [
         "reader_password",
         "l10.reader_password",
         "^[0-9a-f]{64}$",
@@ -554,9 +585,15 @@ def test_l9_postgres_reader_is_limited_and_gets_its_password_from_a_secret() -> 
         "1GB",
         "30s",
     ]
-    # The password comes from a Compose secret, and that one from the environment.
-    sources = re.findall(r"^\\set reader_password (.+)$", code, re.MULTILINE)
-    assert sources == ["`cat /run/secrets/l10_reader_password`"]
+    _require(
+        re.findall(r"'([^']*)'", code) == quoted,
+        "init.sql has a new text in single quotes, which could be a password",
+    )
     compose = _load_yaml("observability/compose.yaml")
-    assert "l10_reader_password" in compose["services"]["postgres"]["secrets"]
-    assert compose["secrets"]["l10_reader_password"] == {"environment": "L10_READER_PASSWORD"}
+    _require(
+        re.findall(r"^\\set reader_password (.+)$", code, re.MULTILINE)
+        == ["`cat /run/secrets/l10_reader_password`"]
+        and "l10_reader_password" in compose["services"]["postgres"]["secrets"]
+        and compose["secrets"]["l10_reader_password"] == {"environment": "L10_READER_PASSWORD"},
+        "The password must come from the Compose secret, and that one from the environment",
+    )
