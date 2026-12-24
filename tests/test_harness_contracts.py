@@ -695,6 +695,14 @@ EXPECTED_BASE_GATEWAY = {
         },
     ],
 }
+EXPECTED_BANKED_TRACING = {
+    "host": "127.0.0.1:4318",
+    "protocol": "http",
+    "randomSampling": True,
+    "remove": ["agw.ai.original_model"],
+    "filter": 'request.pathAndQuery in ["/v1/chat/completions", "/v1/messages", "/v1/responses"]'
+    " && !has(proxy.error)",
+}
 EXPECTED_BANKED_LLM = {
     "gateways": ["banked-api-loopback"],
     "policies": {
@@ -1221,6 +1229,8 @@ def _gateway_hosts_and_ports(rel: str) -> tuple[set[str], set[int]]:
     assert gw["config"]["adminAddr"] == "off", rel
     addresses = [gw["config"][key] for key in ("statsAddr", "readinessAddr")]
     addresses += [b["host"] for route in gw["routes"] for b in route.get("backends", [])]
+    if "frontendPolicies" in gw:
+        addresses.append(gw["frontendPolicies"]["tracing"]["host"])
     pairs = [_split_host_port(address) for address in addresses]
     pairs += [(g["bindAddress"], int(g["port"])) for g in gw["gateways"].values()]
     return {host for host, _ in pairs}, {port for _, port in pairs}
@@ -2389,7 +2399,11 @@ def test_task_matched_effort_routing() -> None:
 
 def _check_banked_gateway(text: str) -> None:
     """Fail unless `text` is a banked gateway config with exactly the expected structure."""
-    expected = {**EXPECTED_BASE_GATEWAY, "llm": EXPECTED_BANKED_LLM}
+    expected = {
+        **EXPECTED_BASE_GATEWAY,
+        "frontendPolicies": {"tracing": EXPECTED_BANKED_TRACING},
+        "llm": EXPECTED_BANKED_LLM,
+    }
     try:
         loaded = _loads_gateway_yaml_strict(text, BANKED_GATEWAY)
     except ValueError as exc:
@@ -2415,6 +2429,14 @@ HEADER_RULE = (
         ("          - x-goog-api-key\n", ""),
         ('adminAddr: "off"', 'adminAddr: "127.0.0.1:15010"'),
         ('  adminAddr: "off"\n', ""),
+        ('host: "127.0.0.1:4318"', 'host: "collector.example:4318"'),
+        (" && !has(proxy.error)", ""),
+        ("request.pathAndQuery in", "request.path in"),
+        ("    remove:\n      - agw.ai.original_model\n", ""),
+        (
+            "    randomSampling: true\n",
+            "    randomSampling: true\n    attributes:\n      prompt: llm.prompt\n",
+        ),
     ],
 )
 def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> None:
@@ -2446,6 +2468,16 @@ def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str)
     assert text.count(old) == 1
     with pytest.raises(pytest.fail.Exception):
         _check_banked_gateway(text.replace(old, new))
+
+
+def test_banked_gateway_sends_traces_to_the_published_collector_port() -> None:
+    address = ("127.0.0.1", 4318)
+    tracing = _load_yaml_mapping(BANKED_GATEWAY)["frontendPolicies"]["tracing"]
+    assert _split_host_port(tracing["host"]) == address
+    assert address in _compose_hosts_and_ports(_load_yaml_mapping(COMPOSE))
+    # The OPA test gets its hosts and ports from this function, so the trace target must be there.
+    assert address[1] in _gateway_hosts_and_ports(BANKED_GATEWAY)[1]
+    assert address[1] not in _gateway_hosts_and_ports(BASE_GATEWAY)[1]
 
 
 def test_banked_gateway_and_eval_contract() -> None:

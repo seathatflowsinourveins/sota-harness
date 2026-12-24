@@ -44,6 +44,20 @@ routes:
     backends:
       - host: "127.0.0.1:11434"
 
+frontendPolicies:
+  # Traces go to the collector of ADR-0009 on this host. If it doesn't answer, they are lost and calls still work.
+  tracing:
+    host: "127.0.0.1:4318"
+    protocol: http
+    randomSampling: true
+    # The model name as the caller typed it, whatever it is. `gen_ai.request.model` has the name of a routed call.
+    remove:
+      - agw.ai.original_model
+    # Spans contain the URL with its query, and `remove` can't take it out of the spans for calls to a provider.
+    # The text of an error made by the gateway can quote a request or a reply. So only calls to exactly these URLs
+    # without such an error are exported. Otherwise a key in a URL or in a reply could reach the collector.
+    filter: 'request.pathAndQuery in ["/v1/chat/completions", "/v1/messages", "/v1/responses"] && !has(proxy.error)'
+
 llm:
   gateways:
     - banked-api-loopback
