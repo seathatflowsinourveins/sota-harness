@@ -18,15 +18,19 @@ uv sync --locked --all-groups
 
 ## 2. Run the gates
 
-They don't depend on each other. Each must exit `0`.
+They don't depend on each other. Each must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
 | `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
 | `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with `agentgateway` and a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
+| `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A wrong answer or a failed request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
+| `just eval-inspect` | Changes to `tests/eval_inspect_banked.py` | A real model answers every sample exactly through the running banked gateway. Only a reported `accuracy` of `1.0` is a pass (ADR-0008): the recipe exits `0` even after wrong answers or failed requests | The same gateway and `fnox` profile, and the synced `uv` environment |
 
-A cloud session usually lacks those programs, so `just doctor` and `just eval-promptfoo` can't pass there. Report them as not run, never as passed.
+The last two don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
+
+A cloud session usually lacks those programs and the live gateway, so `just doctor` and the three evals can't pass there. Report them as not run, never as passed.
 
 ## 3. Run the part that changed
 
