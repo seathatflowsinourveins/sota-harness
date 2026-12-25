@@ -118,7 +118,8 @@ trading_repo = "seathatflowsinourveins/noesis"
 freeze_until_utc = "2026-12-22T21:00:00Z" # The original earliest time. freeze_lift_not_before now applies.
 freeze_lift_not_before = "2026-12-24" # The owner's later hold, moved here from 2026-12-28 (ADR-0010), a date without a time. The freeze ends with freeze_lift_signal, not the clock alone.
 freeze_lift_signal = "comment on seathatflowsinourveins/noesis#622"
-freeze_lift_first_line = "FREEZE LIFTED: seathatflowsinourveins/noesis#622" # Not enough alone: ADR-0010 also sets who may post it and when.
+freeze_lift_first_line = "FREEZE LIFTED: seathatflowsinourveins/noesis#622" # Not enough alone: ADR-0010 also requires who posted it, when, and freeze_lift_owner_confirmation.
+freeze_lift_owner_confirmation = "independent_out_of_band" # Required alongside freeze_lift_signal because Mac and SOTA-Harness-VM use a full-access default GitHub credential (ADR-0010).
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 store_winner = "postgres/postgres"
 pins = { postgres = "18.7" }

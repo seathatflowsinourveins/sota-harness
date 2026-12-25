@@ -368,8 +368,8 @@ jobs:
           # Integer and timestamp string types are asserted on the TOML itself because JSON conversion can turn 2.0 into 2 or a datetime into a string.
           yq -e '[.target_ecosystem_front_door_bots, .transition_freeze_active_bot_cap, .mac_broker_ports, .review_plane.max_fix_rounds] | all_c(tag == "!!int")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
           yq -e '[.mac_broker_ports, .layers.L2.target_ecosystem_front_door_bots, .layers.L2.transition_freeze_active_bot_cap] | all_c(tag == "!!int")' UPSTREAM_MANIFEST.toml >/dev/null
-          yq -e '[.pools.wsl.freeze_until_utc, .pools.wsl.freeze_lift_not_before] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
-          yq -e '[.layers.L10_L11.freeze_until_utc, .layers.L10_L11.freeze_lift_not_before] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
+          yq -e '[.pools.wsl.freeze_until_utc, .pools.wsl.freeze_lift_not_before, .pools.wsl.freeze_lift_owner_confirmation] | all_c(tag == "!!str")' configs/fleet/ORCA_FLEET_MANIFEST.toml >/dev/null
+          yq -e '[.layers.L10_L11.freeze_until_utc, .layers.L10_L11.freeze_lift_not_before, .layers.L10_L11.freeze_lift_owner_confirmation] | all_c(tag == "!!str")' UPSTREAM_MANIFEST.toml >/dev/null
           # Mirrors the fleet assertions in tests/test_harness_contracts.py, including the ADR-0010 custody constants.
           WORKTREE_RULE="only if it is clean and all its commits are merged or pushed. Count only commits reachable from a merged PR's final head or a branch or PR head still on the remote. Keep worktrees with uncommitted or unpushed work (including ignored results, excluding caches, virtual environments and build output) and flag them for owner review before removal."
           grep -Fq "Execute each task in its own isolated ephemeral worktree. Remove it on merge or close (\`destroy_on_merge_or_close\`) $WORKTREE_RULE" configs/fleet/SOUL_BASE.md
@@ -383,13 +383,14 @@ jobs:
             def freeze_until_utc: "2026-12-22T21:00:00Z";
             def freeze_lift_not_before: "2026-12-24";
             def freeze_lift_signal: "comment on seathatflowsinourveins/noesis#622";
+            def freeze_lift_owner_confirmation: "independent_out_of_band";
             $m.layers.L2 as $l2 | $m.layers.L10_L11 as $l10
             | if ($f | has_keys(["schema_version","topology","target_ecosystem_front_door_bots","transition_freeze_active_bot_cap","ephemeral_worktree_lifecycle","cold_start_opposite_family_review","deterministic_sensor_gate","mac_broker_ports","lanes","review_plane","pools","local_embeddings"]))
               and ($f.lanes | has_keys(["harness_l0_l10","trading_l11"]))
               and ($f.review_plane | has_keys(["author_reviewer_rule","same_family_waiver_permitted","cold_start_required","max_fix_rounds","pass_threshold"]))
               and ($f.pools | has_keys(["mac","wsl"]))
               and ($f.pools.mac | has_keys(["host","worker_mode","primary_models"]))
-              and ($f.pools.wsl | has_keys(["host","worker_mode","primary_models","trading_repo_isolation","freeze_until_utc","freeze_lift_not_before","freeze_lift_signal"]))
+              and ($f.pools.wsl | has_keys(["host","worker_mode","primary_models","trading_repo_isolation","freeze_until_utc","freeze_lift_not_before","freeze_lift_signal","freeze_lift_owner_confirmation"]))
               and ($f.local_embeddings | has_keys(["runtime","endpoint","model","local_chat_models"]))
               and $f.schema_version == "3.0.0"
               and ($f | has("lead") | not)
@@ -422,7 +423,8 @@ jobs:
               and $f.pools.wsl.trading_repo_isolation == trading_repo
               and all($l10, $f.pools.wsl; .freeze_until_utc == freeze_until_utc
                 and .freeze_lift_not_before == freeze_lift_not_before
-                and .freeze_lift_signal == freeze_lift_signal)
+                and .freeze_lift_signal == freeze_lift_signal
+                and .freeze_lift_owner_confirmation == freeze_lift_owner_confirmation)
               and $f.local_embeddings.runtime == "ollama"
               and $f.local_embeddings.model == "embeddinggemma-2:740m"
               and ($f.local_embeddings.local_chat_models | is_bool(false))

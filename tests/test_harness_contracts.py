@@ -928,6 +928,7 @@ CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
 CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-24"
 CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
 CANONICAL_FREEZE_LIFT_FIRST_LINE = "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
+CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION = "independent_out_of_band"
 EXPECTED_FLEET_KEYS = {
     "schema_version",
     "topology",
@@ -964,6 +965,7 @@ EXPECTED_FLEET_POOL_KEYS = {
         "freeze_until_utc",
         "freeze_lift_not_before",
         "freeze_lift_signal",
+        "freeze_lift_owner_confirmation",
     },
 }
 WORKTREE_RULE = (
@@ -2157,6 +2159,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
         assert custody["freeze_lift_not_before"] == CANONICAL_FREEZE_LIFT_NOT_BEFORE
         assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
+        assert custody["freeze_lift_owner_confirmation"] == CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION
     assert l10_l11["freeze_lift_first_line"] == CANONICAL_FREEZE_LIFT_FIRST_LINE
 
     embeddings = fleet["local_embeddings"]
@@ -2197,19 +2200,60 @@ def test_freeze_date_and_signal_in_canonical_docs() -> None:
     repo_ref = "seathatflowsinourveins/noesis#622"
     checks = (
         (
+            "AGENTS.md",
+            f"under freeze until `{date}` at the earliest",
+        ),
+        (
+            "AGENTS.md",
+            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
+            "confirmation (ADR-0010), not by the clock or a GitHub query alone",
+        ),
+        (
+            "AGENTS.md",
+            "during the freeze never perform any GitHub write or mutation on "
+            f"`{CANONICAL_TRADING_REPO}` (including comments, reviews, pull requests, "
+            "issues, or pushes)",
+        ),
+        (
+            "configs/fleet/SOUL_BASE.md",
+            "under the `#622` freeze until the explicit freeze-lift comment there plus "
+            "independent out-of-band owner confirmation per ADR-0010, not by the clock "
+            "or a GitHub query alone",
+        ),
+        (
+            "configs/fleet/SOUL_BASE.md",
+            "during the freeze, never perform any GitHub write or mutation on "
+            f"`{CANONICAL_TRADING_REPO}`, including comments, reviews, pull requests, "
+            "issues, or pushes",
+        ),
+        (
             "HANDOFF_BOOTSTRAP.md",
             f"({date} at the earliest, and only after the freeze-lift "
-            f"{CANONICAL_FREEZE_LIFT_SIGNAL}, not by the clock alone)",
+            f"{CANONICAL_FREEZE_LIFT_SIGNAL} plus independent out-of-band owner "
+            "confirmation, not by the clock or a GitHub query alone; during the freeze, "
+            f"never perform any GitHub write or mutation on {CANONICAL_TRADING_REPO}, "
+            "including comments, reviews, pull requests, issues, or pushes)",
         ),
         (
             "docs/index.md",
             f"under freeze until `{date}` at the earliest, ending only with the "
-            f"freeze-lift comment on `{repo_ref}`, not by the clock alone",
+            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
+            "confirmation, not by the clock or a GitHub query alone (during the freeze, "
+            f"never perform any GitHub write or mutation on `{CANONICAL_TRADING_REPO}`, "
+            "including comments, reviews, pull requests, issues, or pushes)",
         ),
         (
             ".claude/agents/sota-architect.md",
             f"freeze until `{date}` at the earliest, ending only with the "
-            f"freeze-lift comment on `{repo_ref}`, not by the clock alone)",
+            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
+            "confirmation, not by the clock or a GitHub query alone; during the freeze, "
+            f"never perform any GitHub write or mutation on `{CANONICAL_TRADING_REPO}`, "
+            "including comments, reviews, pull requests, issues, or pushes)",
+        ),
+        (
+            "docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md",
+            f"explicit freeze-lift comment on `{repo_ref}` plus independent out-of-band "
+            "owner confirmation (ADR-0010), not by the clock or a GitHub query alone.",
         ),
     )
     for rel, clause in checks:
@@ -2231,6 +2275,13 @@ def test_freeze_date_and_signal_in_canonical_docs() -> None:
     date_prefix = f"- **Date:** It was posted on or after `{date}`."
     assert any(line.lstrip().startswith(date_prefix) for line in adr_lines), (
         "Missing canonical **Date:** line in ADR-0010"
+    )
+    confirmation_prefix = (
+        "- **Owner confirmation (independent channel, "
+        f'`freeze_lift_owner_confirmation = "{CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION}"`):**'
+    )
+    assert any(line.lstrip().startswith(confirmation_prefix) for line in adr_lines), (
+        "Missing canonical **Owner confirmation** line in ADR-0010"
     )
 
 
@@ -4660,6 +4711,7 @@ def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
         ("freeze_until_utc", CANONICAL_FREEZE_UNTIL_UTC),
         ("freeze_lift_not_before", CANONICAL_FREEZE_LIFT_NOT_BEFORE),
         ("freeze_lift_signal", CANONICAL_FREEZE_LIFT_SIGNAL),
+        ("freeze_lift_owner_confirmation", CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION),
     ):
         assert l11[key] == wsl[key] == value
         l11[key] = wsl[key] = f"{value}0"
