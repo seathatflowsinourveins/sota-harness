@@ -9,10 +9,12 @@ exact command. A wildcard also matches extra arguments: `Bash(just check:*)` wou
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -45,12 +47,6 @@ DANGEROUS_RE = re.compile(
     r"|--(?:no-verify|admin|force\S*|fix\S*|hard|output\S*|no-index|ext-diff|basetemp\S*"
     r"|update-all|unsafe-fixes))(?![\w-])"
     r"|\.env|age\.txt|\.ssh|id_rsa|secret|token|credential|auth\.json|\.claude|\.codex",
-    re.IGNORECASE,
-)
-SCRIPT_RE = re.compile(
-    r"\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|mts|cts|rb|pl|ps1)\b"
-    r"|(?<![\w-])(?:sh|bash|zsh|fish|dash|env|node|bun|deno|python[\d.]*|ruby|perl|osascript"
-    r"|xargs|jq)(?![\w-])|[/\\$`;&|<>]",
     re.IGNORECASE,
 )
 
@@ -95,15 +91,18 @@ def test_allow_rules_are_exact_commands_without_a_dangerous_part() -> None:
 
 
 def test_allowed_commands_are_what_just_check_runs() -> None:
-    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-    header = re.search(r"^check:(.*)$", justfile, re.MULTILINE)
-    assert header is not None
-    recipes = header[1].split()
-    ran = {"git status", "git diff", "git log", "just check", *(f"just {r}" for r in recipes)}
-    for recipe in recipes:
-        body = re.search(rf"^{recipe}:\n((?:    .*\n)+)", justfile, re.MULTILINE)
-        assert body is not None, recipe
-        ran |= {line.strip() for line in body[1].splitlines()}
+    just = shutil.which("just")
+    assert just is not None, "just CLI must be installed"
+    env = {name: value for name, value in os.environ.items() if not name.startswith("JUST_")}
+    dump = subprocess.check_output(
+        [just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=env
+    )
+    recipes = json.loads(dump)["recipes"]
+    names = [dependency["recipe"] for dependency in recipes["check"]["dependencies"]]
+    ran = {"git status", "git diff", "git log", "just check", *(f"just {name}" for name in names)}
+    # A line is a list of parts, and a line with a `{{ value }}` has a part that is not a string.
+    lines = [line for name in names for line in recipes[name]["body"]]
+    ran |= {line[0] for line in lines if len(line) == 1 and isinstance(line[0], str)}
     allow = _settings()["permissions"]["allow"]
     assert [rule for rule in allow if rule not in {f"Bash({command})" for command in ran}] == []
 
@@ -156,54 +155,58 @@ def test_unsafe_allow_rules_are_found(rule: str) -> None:
     assert _unsafe_allow_rules([rule]) == [rule]
 
 
-def test_the_hook_starts_only_the_pinned_ruff_without_a_script_or_shell() -> None:
+def _hook_handlers() -> list[dict]:
     hooks = _settings()["hooks"]
     assert set(hooks) == {"PostToolUse"}
-    assert [group["matcher"] for group in hooks["PostToolUse"]] == ["Edit|Write"]
-    handlers = hooks["PostToolUse"][0]["hooks"]
+    return [handler for group in hooks["PostToolUse"] for handler in group["hooks"]]
+
+
+def test_the_hook_starts_only_the_pinned_ruff_without_a_script_or_shell() -> None:
+    assert [group["matcher"] for group in _settings()["hooks"]["PostToolUse"]] == ["Edit|Write"]
+    pin = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]["ruff"]
+    # With `args`, Claude Code starts ruff itself. Without it, a shell gets the command. Other tools
+    # can start a shell too: `just lint` runs every line of the recipe in bash.
     # `Edit(...)` in an `if` does not match the Write tool, so both tools need a handler.
-    assert sorted(handler["if"] for handler in handlers) == [
-        "Edit(tests/**/*.py)",
-        "Write(tests/**/*.py)",
-    ]
-    for handler in handlers:
-        # Another pinned tool can start a shell: `just lint` runs every line of the recipe in bash.
-        assert (handler["type"], handler["command"]) == ("command", "ruff")
-        # With `args`, Claude Code starts the program itself. Without it, a shell gets the command.
-        assert isinstance(handler["args"], list) and "shell" not in handler
-        assert [word for word in handler["args"] if SCRIPT_RE.search(word)] == []
-    mise = (REPO_ROOT / "mise.toml").read_text(encoding="utf-8")
-    assert re.search(r"^ruff = \"[\d.]+\"$", mise, re.MULTILINE)
+    # The hook takes the first ruff in PATH, so it has to refuse every version but the pinned one.
+    assert _hook_handlers() == [
+        {
+            "type": "command",
+            "if": f"{tool}(tests/**/*.py)",
+            "command": "ruff",
+            "args": ["format", "--config", f'required-version = "=={pin}"', "tests"],
+            "timeout": 30,
+        }
+        for tool in ("Edit", "Write")
+    ], "A new ruff version in mise.toml also has to go into the hook and its copies"
 
 
-@pytest.mark.parametrize(
-    "word", ["bash", "sh", "a.sh", "python3", "node", "./lint", "$HOME", "a;b"]
-)
-def test_script_and_shell_words_are_found(word: str) -> None:
-    assert SCRIPT_RE.search(word)
-
-
-def test_each_hook_command_formats_and_reports_a_syntax_error(tmp_path: Path) -> None:
+def test_each_hook_command_formats_and_reports_what_went_wrong(tmp_path: Path) -> None:
     # With its own config in the folder, ruff ignores the one in the user's home.
     shutil.copy(REPO_ROOT / "pyproject.toml", tmp_path)
     source = tmp_path / "tests" / "nested" / "a.py"
     source.parent.mkdir(parents=True)
 
-    def run(handler: dict) -> subprocess.CompletedProcess[str]:
+    def run(command: str, args: list[str], text: str) -> tuple[int, str, str]:
         # The locked program next to this Python, because a mise shim finds no version here.
-        program = shutil.which(handler["command"], path=str(Path(sys.executable).parent))
-        assert program is not None, handler
-        return subprocess.run(
-            [program, *handler["args"]], cwd=tmp_path, text=True, capture_output=True, check=False
+        program = shutil.which(command, path=str(Path(sys.executable).parent))
+        assert program is not None, command
+        source.write_text(text, encoding="utf-8")
+        res = subprocess.run(
+            [program, *args], cwd=tmp_path, text=True, capture_output=True, check=False
         )
+        return res.returncode, res.stderr, source.read_text(encoding="utf-8")
 
-    handlers = [h for group in _settings()["hooks"]["PostToolUse"] for h in group["hooks"]]
-    assert handlers
-    for handler in handlers:
-        source.write_text("x = {  'a':1 }\n", encoding="utf-8")
-        assert run(handler).returncode == 0, handler
-        assert source.read_text(encoding="utf-8") == 'x = {"a": 1}\n', handler
+    unformatted = "x = {  'a':1 }\n"
+    for handler in _hook_handlers():
+        command, args = handler["command"], handler["args"]
+        code, _, after = run(command, args, unformatted)
+        assert (code, after) == (0, 'x = {"a": 1}\n'), handler
         # Without `onFailure`, Claude sees the message of this hook only after exit status 2.
-        source.write_text("def f(:\n", encoding="utf-8")
-        res = run(handler)
-        assert res.returncode == 2 and "Failed to parse" in res.stderr, handler
+        code, message, _ = run(command, args, "def f(:\n")
+        assert code == 2 and "Failed to parse" in message, handler
+        # The locked ruff is the wrong version once the hook asks for another one.
+        other = [re.sub(r"==[\d.]+", "==0.0.1", arg) for arg in args]
+        assert other != args, handler
+        code, message, after = run(command, other, unformatted)
+        assert (code, after) == (2, unformatted), handler
+        assert "Required version `==0.0.1` does not match the running version" in message, handler

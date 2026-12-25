@@ -68,14 +68,14 @@
             "type": "command",
             "if": "Edit(tests/**/*.py)",
             "command": "ruff",
-            "args": ["format", "tests"],
+            "args": ["format", "--config", "required-version = \"==0.17.8\"", "tests"],
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Write(tests/**/*.py)",
             "command": "ruff",
-            "args": ["format", "tests"],
+            "args": ["format", "--config", "required-version = \"==0.17.8\"", "tests"],
             "timeout": 30
           }
         ]
