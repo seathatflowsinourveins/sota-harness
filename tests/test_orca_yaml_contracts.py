@@ -1,23 +1,39 @@
 """Contracts for orca.yaml, which tells Orca how to set up a new workspace.
 
 `scripts.setup` is a command that Orca runs, so the parsed file is compared with the exact expected
-values, and the command has to be the one that `just sync` runs.
+values, and the `sync` recipe in the justfile has to have the same command.
+
+A failed test must not print either file, because someone could have pasted a key into it. pytest
+prints both sides of an assert, the arguments of the functions in a traceback, and the message of
+each error, and PyYAML quotes the file in its messages. So the text stays inside
+_orca_yaml_problems and _sync_problems, which describe a problem in fixed words.
 """
 
+import errno
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from test_harness_contracts import REPO_ROOT, _clean_just_env, _loads_yaml_strict
+
 ORCA_YAML = REPO_ROOT / "orca.yaml"
+JUSTFILE = REPO_ROOT / "justfile"
 SETUP_COMMAND = "uv sync --locked --all-groups --no-progress"
+EXPECTED_CONFIG = {
+    "scripts": {"setup": SETUP_COMMAND},
+    "setupAgentStartupPolicy": "wait-for-setup",
+}
+# A parameter without a default would make a plain `just sync` fail, and `[confirm]` would make it
+# wait for an answer. An exported parameter such as `$UV_PYTHON` would also reach uv.
+EXPECTED_SYNC = {"attributes": [], "body": [[SETUP_COMMAND]], "dependencies": [], "parameters": []}
 
 # These read the raw text, so they also cover comments, which the YAML parser drops.
 FORBIDDEN_TEXT = {
@@ -31,48 +47,199 @@ FORBIDDEN_TEXT = {
     ),
 }
 
+VALID = f"scripts:\n  setup: {SETUP_COMMAND}\nsetupAgentStartupPolicy: wait-for-setup\n"
+MARKER = "SYNTHETIC_API_KEY_MARKER"
+
 
 def _forbidden_text(text: str) -> list[str]:
     """Return the names of the FORBIDDEN_TEXT patterns that are found in the text."""
     return [name for name, pattern in FORBIDDEN_TEXT.items() if pattern.search(text)]
 
 
-def _orca_config() -> dict[str, object]:
-    config = yaml.safe_load(ORCA_YAML.read_text(encoding="utf-8"))
-    assert isinstance(config, dict)
-    return config
+def _read_orca_yaml(path: Path) -> bytes:
+    """Return the bytes of a regular file that is not a script. Only this reads orca.yaml here.
+
+    O_NOFOLLOW makes the open itself fail on a symlink. The checks look at the opened file, so it
+    can't be swapped for another one before the read. O_NONBLOCK keeps a named pipe from hanging.
+    """
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        mode = os.fstat(file.fileno()).st_mode
+        assert stat.S_ISREG(mode), "orca.yaml must be a regular file"
+        assert mode & 0o111 == 0, f"orca.yaml must not be executable: {stat.filemode(mode)}"
+        assert file.read(2) != b"#!", "orca.yaml must not have a shebang"
+        file.seek(0)
+        return file.read()
 
 
-def test_orca_yaml_is_a_plain_file_and_not_a_script() -> None:
-    # lstat does not follow a link, so a symlink to a regular file fails here.
-    mode = ORCA_YAML.lstat().st_mode
-    assert stat.S_ISREG(mode), "orca.yaml must be a regular file"
-    assert mode & 0o111 == 0, f"orca.yaml must not be executable: {stat.filemode(mode)}"
-    assert not ORCA_YAML.read_bytes().startswith(b"#!"), "orca.yaml must not have a shebang"
+def _orca_yaml_problems(path: Path) -> list[str]:
+    """Say in fixed words what is wrong with the file, without quoting it."""
+    raw = _read_orca_yaml(path)
+    try:
+        # The repr of a UnicodeDecodeError has all the bytes, so it must not get out either.
+        text = raw.decode("utf-8")
+        config = _loads_yaml_strict(text, path.name)
+    except Exception as error:  # PyYAML also lets a KeyError, TypeError or RecursionError out.
+        return [f"not strict YAML: {type(error).__name__}"]
+    problems = [f"forbidden {name}" for name in _forbidden_text(text)]
+    return problems if config == EXPECTED_CONFIG else [*problems, "unexpected values"]
 
 
-def test_orca_yaml_declares_only_the_setup_command_and_the_startup_policy() -> None:
-    config = _orca_config()
-    assert set(config) == {"scripts", "setupAgentStartupPolicy"}
-    assert config["scripts"] == {"setup": SETUP_COMMAND}
-    assert config["setupAgentStartupPolicy"] == "wait-for-setup"
+def _sync_problems(justfile: Path) -> list[str]:
+    """Say in fixed words how the `sync` recipe differs from EXPECTED_SYNC, without quoting it.
 
-
-def test_setup_command_is_what_just_sync_runs() -> None:
+    With `check=True`, a failure of `just` would print the environment as an argument of `run`.
+    """
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
-    env = {name: value for name, value in os.environ.items() if not name.startswith("JUST_")}
-    dump = subprocess.check_output(
-        [just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=env
+    command = [just, "--justfile", str(justfile), "--dump", "--dump-format", "json"]
+    # `just` can be a mise shim, which looks for its version in the working directory.
+    dump = subprocess.run(
+        command, cwd=REPO_ROOT, env=_clean_just_env(), capture_output=True, check=False
     )
-    recipe = json.loads(dump)["recipes"]["sync"]
-    assert recipe["body"] == [[SETUP_COMMAND]]
-    assert recipe["dependencies"] == []
-    assert _orca_config()["scripts"] == {"setup": recipe["body"][0][0]}
+    if dump.returncode != 0:
+        return [f"just --dump exited with {dump.returncode}"]
+    recipe = json.loads(dump.stdout)["recipes"].get("sync", {})
+    return [f"unexpected {key}" for key, value in EXPECTED_SYNC.items() if recipe.get(key) != value]
 
 
-def test_orca_yaml_has_no_broker_port_wildcard_bind_or_secret() -> None:
-    assert _forbidden_text(ORCA_YAML.read_text(encoding="utf-8")) == []
+def test_orca_yaml_is_a_plain_file_with_exactly_the_expected_values() -> None:
+    assert _orca_yaml_problems(ORCA_YAML) == []
+
+
+def test_just_sync_runs_the_setup_command_and_takes_no_arguments() -> None:
+    assert _sync_problems(JUSTFILE) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "problems"),
+    [
+        (VALID, []),
+        (VALID.replace("--locked", "--frozen"), ["unexpected values"]),
+        (VALID.replace("wait-for-setup", "start-immediately"), ["unexpected values"]),
+        (VALID.replace("  setup:", "  archive: x\n  setup:"), ["unexpected values"]),
+        (f"{VALID}issueCommand: x\n", ["unexpected values"]),
+        ("", ["unexpected values"]),
+        (f"{VALID}# password: x\n", ["forbidden secret"]),
+        (f"{VALID}---\n", ["not strict YAML: ComposerError"]),
+        ("!!bool x", ["not strict YAML: KeyError"]),
+    ],
+)
+def test_orca_yaml_problems_are_found(tmp_path: Path, text: str, problems: list[str]) -> None:
+    path = tmp_path / "orca.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert _orca_yaml_problems(path) == problems
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"setupAgentStartupPolicy: start-immediately\n{VALID}",
+        f"scripts:\n  setup: x\n{VALID}",
+        VALID.replace("  setup:", "  setup: x\n  setup:"),
+    ],
+)
+def test_repeated_key_is_refused(tmp_path: Path, text: str) -> None:
+    # The last value is the expected one, so a loader that keeps it would find nothing wrong.
+    assert yaml.safe_load(text) == EXPECTED_CONFIG
+    path = tmp_path / "orca.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert _orca_yaml_problems(path) == ["not strict YAML: ValueError"]
+
+
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_symlink_is_refused_without_reading_its_target(tmp_path: Path, target_exists: bool) -> None:
+    target = tmp_path / "target"
+    if target_exists:
+        target.write_text(VALID, encoding="utf-8")
+    link = tmp_path / "orca.yaml"
+    link.symlink_to(target)
+    # A missing target gives the same error, not ENOENT, so the open stops at the link itself.
+    with pytest.raises(OSError) as error:
+        _orca_yaml_problems(link)
+    assert error.value.errno == errno.ELOOP
+
+
+def test_executable_script_or_pipe_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "orca.yaml"
+    path.write_text(VALID, encoding="utf-8")
+    path.chmod(0o700)
+    with pytest.raises(AssertionError, match="must not be executable"):
+        _orca_yaml_problems(path)
+    path.chmod(0o600)
+    path.write_text(f"#!/bin/sh\n{VALID}", encoding="utf-8")
+    with pytest.raises(AssertionError, match="must not have a shebang"):
+        _orca_yaml_problems(path)
+    path.unlink()
+    os.mkfifo(path)
+    with pytest.raises(AssertionError, match="must be a regular file"):
+        _orca_yaml_problems(path)
+
+
+@pytest.mark.parametrize(
+    ("recipe", "problems"),
+    [
+        ("sync:", []),
+        ("sync $UV_PYTHON:", ["unexpected parameters"]),
+        ('sync $UV_PYTHON="3.12":', ["unexpected parameters"]),
+        ("sync *arguments:", ["unexpected parameters"]),
+        ("sync: lint", ["unexpected dependencies"]),
+        ("[confirm]\nsync:", ["unexpected attributes"]),
+        ("sync:\n    uv lock", ["unexpected body"]),
+        ("sync", ["just --dump exited with 1"]),
+    ],
+)
+def test_sync_problems_are_found(tmp_path: Path, recipe: str, problems: list[str]) -> None:
+    # The text is not put in a variable, because `pytest --showlocals` would print it.
+    (tmp_path / "justfile").write_text(
+        JUSTFILE.read_text(encoding="utf-8").replace("\nsync:\n", f"\n{recipe}\n"),
+        encoding="utf-8",
+    )
+    assert _sync_problems(tmp_path / "justfile") == problems
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (VALID.replace(SETUP_COMMAND, f"echo {MARKER}"), "unexpected values"),
+        (f"{VALID}# {MARKER}\n", "forbidden secret"),
+        (f'scripts: "{MARKER}\n', "not strict YAML: ScannerError"),
+        (f"{MARKER}: 1\n{MARKER}: 2\n", "not strict YAML: ValueError"),
+        (f"#!{MARKER}\n{VALID}", "orca.yaml must not have a shebang"),
+        # This is written as the byte 0xFF, which is not UTF-8.
+        (f"# {MARKER} \udcff\n{VALID}", "not strict YAML: UnicodeDecodeError"),
+    ],
+)
+def test_failed_checks_do_not_print_the_files(tmp_path: Path, text: str, problem: str) -> None:
+    """Run the other tests in a copy with a marker, with the options that print the most."""
+    this_file = f"tests/{Path(__file__).name}"
+    (tmp_path / "tests").mkdir()
+    for rel in (this_file, "tests/test_harness_contracts.py"):
+        shutil.copy(REPO_ROOT / rel, tmp_path / rel)
+    (tmp_path / "orca.yaml").write_bytes(text.encode("utf-8", errors="surrogateescape"))
+    (tmp_path / "justfile").write_text(f"sync:\n    echo {MARKER}\n", encoding="utf-8")
+    # The output could show the environment, so the copy gets only a PATH, with a stub for `just`.
+    dump = json.dumps({"recipes": {"sync": {"body": [[f"echo {MARKER}"]]}}})
+    stub = tmp_path / "bin" / "just"
+    stub.parent.mkdir()
+    stub.write_text(f"#!/bin/sh\necho '{dump}'\n", encoding="utf-8")
+    stub.chmod(0o700)
+    command = [sys.executable, "-m", "pytest", "-vvv", "--showlocals", "--full-trace"]
+    command += [f"--basetemp={tmp_path / 'tmp'}", this_file]
+    # Without this, the copy would run itself again and again.
+    command += [f"--deselect={this_file}::{test_failed_checks_do_not_print_the_files.__name__}"]
+    result = subprocess.run(
+        command,
+        cwd=tmp_path,
+        env={"PATH": f"{stub.parent}{os.pathsep}{os.defpath}"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert problem in output
+    assert "unexpected body" in output
+    assert MARKER not in output
 
 
 @pytest.mark.parametrize(
