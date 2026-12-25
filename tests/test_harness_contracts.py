@@ -1667,18 +1667,20 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
     )
     # The character after the last lane is checked, so a longer lane name can't match.
-    for rel, end, just_license in (
-        ("AGENTS.md", ")", "just (CC0-1.0,"),
-        ("REVIEW.md", ")", "just CC0-1.0,"),
-        ("HANDOFF_BOOTSTRAP.md", ";", "just CC0-1.0 and"),
-    ):
+    for rel, end in (("AGENTS.md", ")"), ("REVIEW.md", ")"), ("HANDOFF_BOOTSTRAP.md", ";")):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
-        for phrase in (rule + end, "license_exceptions", "xerj prebuilt binary"):
-            assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
-        # Leading boundary prevents `notjust` from matching `just`.
-        assert re.search(rf"(?<![a-z0-9_]){re.escape(just_license.lower())}", text), (
-            f"Missing exact {just_license!r} in {rel}"
-        )
+        for phrase in (
+            rule + end,
+            "license_exceptions",
+            "three bounded personal-workspace license",
+            "just (CC0-1.0, ADR-0001)",
+            "xerj prebuilt binary (ADR-0006)",
+            "openssh-server (SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)",
+        ):
+            # Leading boundary prevents `notjust` from matching `just`.
+            assert re.search(rf"(?<![a-z0-9_]){re.escape(phrase.lower())}", text), (
+                f"Missing {phrase!r} in {rel}"
+            )
 
 
 def test_removed_third_lane_stays_out_of_tracked_files() -> None:
@@ -2666,24 +2668,39 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     required_parts = (
         "127.0.0.1",
-        "sole exception",
+        "only two bounded host-bind exceptions",
+        "never 0.0.0.0 or a LAN address",
         "Mac Orca",
         "Tailscale CGNAT",
         "--bind",
         "ADR-0003",
+        "ADR-0010",
+        "post-freeze only",
+        "15 ACL deny rules",
+        "3 Defender Firewall blocks",
     )
-    port_re = re.compile(r"100\.64\.0\.0/10:6768(?![0-9-])")
+    # The end of each port is checked, so `192.168.77.2:2222` can't match.
+    endpoints = [
+        re.compile(rf"{re.escape(endpoint)}(?![0-9-])")
+        for endpoint in ("100.64.0.0/10:6768", "192.168.77.2:22")
+    ]
     for rel in (
+        "AGENTS.md",
+        "REVIEW.md",
         "README.md",
         "HANDOFF_BOOTSTRAP.md",
         "configs/fleet/SOUL_BASE.md",
         ".claude/agents/adversarial-verifier.md",
         ".claude/agents/sota-architect.md",
+        ".claude/agents/upstream-researcher.md",
     ):
-        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
         assert any(
-            all(part in line for part in required_parts) and port_re.search(line) for line in lines
-        ), f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
+            all(part in line for part in required_parts) and all(e.search(line) for e in endpoints)
+            for line in text.splitlines()
+        ), f"Incomplete bind exceptions beside the loopback rule in {rel}"
+        for stale in ("sole exception", "two bounded personal-workspace license"):
+            assert stale not in text.lower(), f"Stale {stale!r} in {rel}"
 
 
 def test_task_matched_effort_routing() -> None:
@@ -4416,6 +4433,12 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
             "source_spdx": "Apache-2.0",
             "release_binary_note": "proprietary_model_crates_since_rc101_accepted_personal_"
             "workspace_exception_source_build_fallback",
+        }
+    }
+    assert layers["L10_L11"]["license_exceptions"] == {
+        "openssh_server": {
+            "spdx": "SSH-OpenSSH",
+            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
         }
     }
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
