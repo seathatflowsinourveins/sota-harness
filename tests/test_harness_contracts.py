@@ -2690,9 +2690,10 @@ _COUNT_WORD = (
 )
 STALE_EXCEPTION_COUNT = re.compile(
     rf"sole exception"
-    rf"|\b(?!three\b|3\b){_COUNT_WORD}\b(?: [\w-]+){{0,3}} license[ _]exceptions?"
+    rf"|\b(?!three\b|3\b){_COUNT_WORD}\b(?: (?!of\b)[\w-]+){{0,3}} license[ _]exceptions?"
     rf"|\blicense[ _]exceptions are the (?:(?:only|following) )?(?!three\b|3\b){_COUNT_WORD}\b"
-    rf"|\b(?!two\b|2\b){_COUNT_WORD}\b(?: [\w-]+){{0,2}} host-bind exceptions?",
+    rf"|\b(?!two\b|2\b|both\b){_COUNT_WORD}\b(?: (?!of\b)[\w-]+){{0,2}} host-bind exceptions?"
+    rf"|\bhost-bind exceptions are the (?:(?:only|following) )?(?!two\b|2\b|both\b){_COUNT_WORD}\b",
     re.IGNORECASE,
 )
 
@@ -2818,6 +2819,30 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "only 10 bounded host-bind exceptions",
             "Stale exception count",
         ),
+        (
+            "REVIEW.md",
+            "",
+            "The only host-bind exceptions are the three named below.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "The only host-bind exceptions are the 3 named below.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Check one of the two license exceptions.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Check both license exceptions.",
+            "Stale exception count",
+        ),
         ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
     ],
 )
@@ -2836,6 +2861,14 @@ def test_the_current_exception_count_is_accepted() -> None:
     assert STALE_EXCEPTION_COUNT.findall(current) == []
     following = "license exceptions are the following three named below."
     assert STALE_EXCEPTION_COUNT.findall(following) == []
+    for accepted in (
+        "Check both host-bind exceptions.",
+        "Check both bounded host-bind exceptions.",
+        "Check one of the three license exceptions.",
+        "Check one of the two host-bind exceptions.",
+        "The only host-bind exceptions are the two named below.",
+    ):
+        assert STALE_EXCEPTION_COUNT.findall(accepted) == [], accepted
 
 
 def test_task_matched_effort_routing() -> None:

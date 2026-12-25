@@ -88,7 +88,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "283be6c55f0056a47a0fb5e5dc6cf32604c12a3e4720d009614442caecc695b1"
+REVIEWED_SHA256 = "6f2a884c443b0874521971adceb43803e2279d5492069d7cf17253f085a56e49"
 
 
 def _decision(adr: str) -> str:
@@ -414,7 +414,10 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 ORCA_ARCHIVE_SHA256,
                 "`127.0.0.1:6768`",
                 # Without `--environment local`, an inherited ORCA_ENVIRONMENT picks the server.
-                f"`{ORCA} pair --address 127.0.0.1 --environment local`",
+                f"`{ORCA} pair --address 127.0.0.1:16768 --environment local`",
+                "`127.0.0.1:16768`",
+                "-L 127.0.0.1:16768:127.0.0.1:6768",
+                "with zero non-loopback Orca listeners on the Mac",
                 f"`{ORCA} pair devices --environment local`",
                 f"`{ORCA} pair revoke <id> --environment local`",
                 f"`{ORCA} status --environment local --json`",
