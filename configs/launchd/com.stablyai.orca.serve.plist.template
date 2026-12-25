@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS LaunchAgent template for the paired Mac Orca runtime of ADR-0003. Flags checked with orca 1.4.319.
+  Copy outside git to ~/Library/LaunchAgents/com.stablyai.orca.serve.plist, then replace
+  REPLACE_WITH_HOME with the absolute path of your home folder and REPLACE_WITH_TAILSCALE_IP with this
+  Mac's own Tailscale address in 100.64.0.0/10, which `tailscale ip -4` prints. launchd does NOT
+  expand $HOME or ~ in plist strings.
+  Keep the bind address: without it, Orca listens on every interface. Never use a LAN address.
+  `orca serve service` uses the same label and file. Its status and uninstall commands also work with
+  this agent, and its install command replaces this file with upstream's own unit.
+  Only one Orca can serve a profile. While another one does, a start is refused, and launchd tries
+  again after 30 seconds. A clean exit is final until the next login.
+  Orca reads the PATH of your login shell itself, so the PATH here only has to start Orca.
+  ExitTimeOut is the value of upstream's own unit, so launchd doesn't kill Orca while it shuts down.
+  ProcessType Background gives Orca little CPU time while the Mac is busy, so it can answer slowly then.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stablyai.orca.serve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/Orca.app/Contents/Resources/bin/orca</string>
+    <string>serve</string>
+    <string>--port</string><string>6768</string>
+    <string>--bind</string><string>REPLACE_WITH_TAILSCALE_IP</string>
+    <string>--no-pairing</string>
+    <string>--refuse-public</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ExitTimeOut</key>
+  <integer>90</integer>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/com.stablyai.orca.serve.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/com.stablyai.orca.serve.log</string>
+</dict>
+</plist>

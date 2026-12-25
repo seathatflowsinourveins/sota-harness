@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Optional, loopback-only macOS LaunchAgent template that serves XERJ's read-only MCP tools at
+  http://127.0.0.1:9330/mcp, for local clients that accept only a URL. .mcp.json stays on stdio and
+  doesn't need it. Flags checked with xerj v1.0.0-rc.107.
+  1. Run this repository's own XERJ node at 127.0.0.1:9210 (README.md).
+  2. Create the bearer token, which only your account may read:
+     (umask 077; openssl rand -hex 32 > ~/.local/share/xerj/mcp.token)
+  3. Copy this file outside git to ~/Library/LaunchAgents/org.xerj.mcp-sota-harness.plist and replace
+     REPLACE_WITH_HOME with the absolute path of your home folder. launchd does NOT expand $HOME or ~
+     in plist strings.
+  Clients send the token as `Authorization: Bearer`. It is a secret of its own, never the node's
+  admin.key. XERJ finds that key by itself for a loopback node, so no key belongs in this file.
+  Without a token of at least 16 characters the server doesn't start, and launchd tries again after 30
+  seconds. Keep the endpoint on this machine: put no tunnel or proxy in front of it.
+  ProcessType Background gives the server little CPU time while the Mac is busy, so it can answer slowly
+  then.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.xerj.mcp-sota-harness</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>REPLACE_WITH_HOME/.local/bin/xerj</string>
+    <string>mcp</string>
+    <string>--http</string>
+    <string>--bind</string><string>127.0.0.1:9330</string>
+    <string>--url</string><string>http://127.0.0.1:9210</string>
+    <string>--no-autostart</string>
+    <string>--disable-feedback</string>
+    <string>--token-file</string><string>REPLACE_WITH_HOME/.local/share/xerj/mcp.token</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.mcp-sota-harness.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.mcp-sota-harness.log</string>
+</dict>
+</plist>

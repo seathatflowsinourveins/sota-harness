@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Loopback-only macOS LaunchAgent template for this repository's own XERJ node (README.md, ADR-0006).
+  Flags checked with xerj v1.0.0-rc.107. The node also listens on 127.0.0.1:9211 and 127.0.0.1:9212.
+  1. Create the data folder, because launchd can't start the node without its working directory:
+     mkdir -p ~/.local/share/xerj/sota-harness-data
+  2. Stage the config outside ~/Documents/, where macOS blocks launchd agents:
+     install -m 0644 configs/memory/xerj.sota-harness.toml ~/.local/share/xerj/xerj.sota-harness.toml
+  3. Copy this file outside git to ~/Library/LaunchAgents/org.xerj.node-sota-harness.plist and replace
+     REPLACE_WITH_HOME with the absolute path of your home folder. launchd does NOT expand $HOME or ~
+     in plist strings.
+  This is the hardened form of the agent that the `xerj service install` command in README.md writes,
+  with the same label and file. Use one of the two: that command replaces this file with its own.
+  Never add a flag that turns off the API key. ADR-0006 explains the attack.
+  ProcessType Background gives the node little CPU time while the Mac is busy. Under heavy load, a test
+  node then took seconds for an answer that otherwise took milliseconds.
+  The log is in ~/Library/Logs/ and not in node.log, so look there for the `embedding backend` line
+  that README.md mentions. On its first start, the node also logs a one-time owner link. Don't share it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.xerj.node-sota-harness</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>REPLACE_WITH_HOME/.local/bin/xerj</string>
+    <string>--bind</string><string>127.0.0.1</string>
+    <string>--port</string><string>9210</string>
+    <string>--config</string><string>REPLACE_WITH_HOME/.local/share/xerj/xerj.sota-harness.toml</string>
+    <string>--data-dir</string><string>REPLACE_WITH_HOME/.local/share/xerj/sota-harness-data</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>REPLACE_WITH_HOME/.local/share/xerj/sota-harness-data</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.node-sota-harness.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.node-sota-harness.log</string>
+</dict>
+</plist>
