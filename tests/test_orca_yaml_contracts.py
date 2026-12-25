@@ -1,4 +1,4 @@
-"""Orca's worktree setup runs `just sync`, which uv, just and mise settings keep on `.venv`."""
+"""Orca's worktree setup runs `uv sync` through mise, which the settings here keep on `.venv`."""
 
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ ORCA_YAML = REPO_ROOT / "orca.yaml"
 JUSTFILE = REPO_ROOT / "justfile"
 # Inherited variables that could redirect `uv` to another project, environment or Python, hide the
 # caller's uv config, or change what a sync installs. `justfile` and `mise.toml` both drop them, in
-# this order. Both keep UV_CONFIG_FILE, so a caller's own config, such as `offline = true`, applies.
+# this order. Both keep UV_CONFIG_FILE, so a caller's own config, such as `offline = true`, applies,
+# and UV_PYTHON_DOWNLOADS and UV_NO_MANAGED_PYTHON, so a caller can still forbid Python downloads.
 UNEXPORTED_UV_VARS = (
     "UV_PROJECT_ENVIRONMENT",
     "UV_PROJECT",
@@ -36,8 +37,6 @@ UNEXPORTED_UV_VARS = (
     "UV_PYTHON",
     "UV_PYTHON_PREFERENCE",
     "UV_MANAGED_PYTHON",
-    "UV_NO_MANAGED_PYTHON",
-    "UV_PYTHON_DOWNLOADS",
     "UV_NO_CONFIG",
     "UV_NO_PROJECT",
     "UV_NO_INSTALL_WORKSPACE",
@@ -47,12 +46,17 @@ UNEXPORTED_UV_VARS = (
 )
 LOCKED_PYTHON = "3.13.18"
 JUST_SYNC_COMMAND = "just --no-dotenv --justfile justfile --working-directory . sync"
-SETUP_COMMAND = f"env -u JUST_DRY_RUN {JUST_SYNC_COMMAND}"
 UV_SYNC_COMMAND = (
     f"uv sync --python {LOCKED_PYTHON} --python-preference only-system "
     "--locked --all-groups --no-progress"
 )
-DRY_RUN_COMMAND = f"{UV_SYNC_COMMAND} --offline --dry-run --output-format json"
+SETUP_COMMAND = f"test ! -L .venv && mise exec -- {UV_SYNC_COMMAND}"
+DRY_RUN_FLAGS = "--offline --dry-run --output-format json"
+DRY_RUN_COMMAND = f"{UV_SYNC_COMMAND} {DRY_RUN_FLAGS}"
+SETUP_DRY_RUN_COMMAND = f"{SETUP_COMMAND} {DRY_RUN_FLAGS}"
+# The first makes `just` only print its recipes, and the second conflicts with `--no-dotenv`, so the
+# setup does not run `just`.
+JUST_BREAKING_VARS = {"JUST_DRY_RUN": "true", "JUST_DOTENV_COMMAND": "true"}
 EXPECTED_ORCA_YAML = (
     f"scripts:\n  setup: {SETUP_COMMAND}\nsetupAgentStartupPolicy: wait-for-setup\n"
 )
@@ -161,7 +165,6 @@ def _uv_overrides(tmp_path: Path, ext_venv: Path) -> dict[str, str]:
         "UV_ENV_FILE": str(poison_env),
         "UV_PYTHON": "3.12",
         "UV_PYTHON_PREFERENCE": "only-managed",
-        "UV_PYTHON_DOWNLOADS": "automatic",
     }
     assert tuple(overrides) == UNEXPORTED_UV_VARS
     return overrides
@@ -177,13 +180,22 @@ def _project_copy(parent: Path, *extra: str) -> tuple[Path, Path]:
     return work, ext_venv
 
 
+def _global_mise_config(tmp_path: Path, variables: dict[str, str]) -> str:
+    """Write a global mise config that sets `variables`, and return its MISE_CONFIG_DIR."""
+    cfg = tmp_path / "mise-cfg"
+    cfg.mkdir()
+    lines = ["[env]", *(f"{name} = {json.dumps(value)}" for name, value in variables.items())]
+    (cfg / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(cfg)
+
+
 def _unexport_lines() -> list[str]:
     lines = JUSTFILE.read_text(encoding="utf-8").splitlines()
     return [line for line in lines if line.startswith("unexport ")]
 
 
 def _just_probe(
-    tmp_path: Path, cwd: Path, command: str, env: dict[str, str]
+    tmp_path: Path, cwd: Path, command: str, env: dict[str, str], *, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     """Run `command` in `cwd` as a recipe under the justfile's own `unexport` lines.
 
@@ -194,8 +206,13 @@ def _just_probe(
     probe.write_text(f"{text}\n", encoding="utf-8")
     just = [_real_just(), "--justfile", str(probe), "--working-directory", str(cwd), "probe"]
     res = _run(just, cwd, env)
-    assert res.returncode == 0, res.stderr
+    assert not check or res.returncode == 0, res.stderr
     return res
+
+
+def _run_setup(command: str, work: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run a setup command from `orca.yaml` as one shell line, the way Orca does."""
+    return _run(["/bin/sh", "-c", command], work, env)
 
 
 def _assert_targets_own_venv(stdout: str, work: Path) -> dict[str, Any]:
@@ -212,6 +229,14 @@ def _assert_refused_linked_venv(res: subprocess.CompletedProcess[str], ext_venv:
     assert "test ! -L .venv" in res.stderr, res.stderr
     assert "recipe `sync` failed" in res.stderr, res.stderr
     assert "uv sync" not in res.stderr
+    assert list(ext_venv.iterdir()) == []
+
+
+def _assert_setup_refused_linked_venv(
+    res: subprocess.CompletedProcess[str], ext_venv: Path
+) -> None:
+    """Check that the setup's own `test` stopped it. That is silent, unlike a mise or uv error."""
+    assert (res.returncode, res.stdout, res.stderr) == (1, "", "")
     assert list(ext_venv.iterdir()) == []
 
 
@@ -251,27 +276,25 @@ def test_just_sync_and_mise_env_lockstep() -> None:
     assert "workspace" in pyproject["tool"]["uv"]
 
 
-def test_setup_ignores_inherited_overrides_and_just_dry_run(tmp_path: Path) -> None:
-    work, ext_venv = _project_copy(tmp_path, "justfile")
+def test_setup_ignores_inherited_overrides_and_refuses_linked_venv(tmp_path: Path) -> None:
+    work, ext_venv = _project_copy(tmp_path, "justfile", "mise.toml", "mise.lock")
     env = _clean_just_env() | _uv_overrides(tmp_path, ext_venv) | {"FORCE_COLOR": "1"}
     env.pop("NO_COLOR", None)
-    res = _just_probe(tmp_path, work, DRY_RUN_COMMAND, env)
-    data = _assert_targets_own_venv(res.stdout, work)
+    # The probe is a recipe itself, so only the setup can run with JUST_BREAKING_VARS.
+    setup_env = env | JUST_BREAKING_VARS
+    setup = _run_setup(SETUP_DRY_RUN_COMMAND, work, setup_env)
+    assert setup.returncode == 0, setup.stderr
+    for res in (_just_probe(tmp_path, work, DRY_RUN_COMMAND, env), setup):
+        data = _assert_targets_own_venv(res.stdout, work)
+        assert {"pytest", "ruff", "ty", "zensical"} <= {c["name"] for c in data["sync"]["changes"]}
     assert not (work / ".venv").is_symlink()
-    assert {"pytest", "ruff", "ty", "zensical"} <= {c["name"] for c in data["sync"]["changes"]}
     assert not (ext_venv / "bin").exists()
 
     (work / ".venv").symlink_to(ext_venv)
-    # just 1.59.0 rejects "1" as a value, while "true" would skip the recipe and report success.
-    for dry_run in ("1", "true"):
-        just_overrides = {
-            "JUST_DRY_RUN": dry_run,
-            "JUST_JUSTFILE": "/nonexistent",
-            "JUST_WORKING_DIRECTORY": "/tmp",  # noqa: S108
-            "JUST_DOTENV_PATH": str(tmp_path / "poison.env"),
-        }
-        res = _run(["/bin/sh", "-c", SETUP_COMMAND], work, os.environ | just_overrides)
-        _assert_refused_linked_venv(res, ext_venv)
+    setup_env["MISE_CONFIG_DIR"] = _global_mise_config(tmp_path, JUST_BREAKING_VARS)
+    _assert_setup_refused_linked_venv(_run_setup(SETUP_COMMAND, work, setup_env), ext_venv)
+    just_sync = [_real_just(), *shlex.split(JUST_SYNC_COMMAND)[1:]]
+    _assert_refused_linked_venv(_run(just_sync, work, _clean_just_env()), ext_venv)
 
 
 def test_setup_ignores_enclosing_uv_workspace(tmp_path: Path) -> None:
@@ -297,8 +320,10 @@ def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None
     xdg_config = tmp_path / "xdg-config"
     (xdg_config / "uv").mkdir(parents=True)
     (xdg_config / "uv" / "uv.toml").write_text("offline = true\n", encoding="utf-8")
+    # Only the read-only HOME cases below may use the default cache. The rest must not need HOME.
+    cached = base | {"UV_CACHE_DIR": str(tmp_path / "offline-cache")}
     for offline in ({"XDG_CONFIG_HOME": str(xdg_config)}, {"UV_OFFLINE": "1"}):
-        res = _just_probe(tmp_path, work, f"{UV_SYNC_COMMAND} --show-settings", base | offline)
+        res = _just_probe(tmp_path, work, f"{UV_SYNC_COMMAND} --show-settings", cached | offline)
         assert "connectivity: Offline" in res.stdout, offline
 
     # UV_CONFIG_FILE replaces the project's [tool.uv] settings, so without the same `exclude-newer`
@@ -308,21 +333,41 @@ def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None
         'offline = true\npython-preference = "only-managed"\nexclude-newer = "7 days"\n',
         encoding="utf-8",
     )
-    mise_cfg = tmp_path / "mise-cfg"
-    mise_cfg.mkdir()
-    env = base | {"UV_CONFIG_FILE": str(cfg_file), "MISE_CONFIG_DIR": str(mise_cfg)}
+    cached["MISE_CONFIG_DIR"] = _global_mise_config(tmp_path, {})
 
-    def through_just(command: str) -> str:
+    def through_just(command: str, env: dict[str, str]) -> str:
         return _just_probe(tmp_path, work, command, env).stdout
 
-    def through_mise(command: str) -> str:
+    def through_mise(command: str, env: dict[str, str]) -> str:
         res = _run([_mise(), "exec", "--", *shlex.split(command)], work, env)
         assert res.returncode == 0, res.stderr
         return res.stdout
 
+    config_env = cached | {"UV_CONFIG_FILE": str(cfg_file)}
+    no_downloads = {"UV_PYTHON_DOWNLOADS": "never", "UV_NO_MANAGED_PYTHON": "1"}
+    show = "printf '%s\\n' " + " ".join(f'"${name}"' for name in no_downloads)
     for through in (through_just, through_mise):
-        assert "connectivity: Offline" in through(f"{UV_SYNC_COMMAND} --show-settings")
-        _assert_targets_own_venv(through(DRY_RUN_COMMAND), work)
+        assert "connectivity: Offline" in through(f"{UV_SYNC_COMMAND} --show-settings", config_env)
+        _assert_targets_own_venv(through(DRY_RUN_COMMAND, config_env), work)
+        kept = through(shlex.join(["sh", "-c", show]), cached | no_downloads)
+        assert kept.splitlines() == list(no_downloads.values())
+
+    # With no Python to find, uv must report the caller's `never` instead of downloading one.
+    bare_bin = tmp_path / "bare-bin"
+    bare_bin.mkdir()
+    for tool in ("sh", "uv"):
+        real = shutil.which(tool)
+        assert real is not None, tool
+        (bare_bin / tool).symlink_to(real)
+    no_python = {
+        "PATH": str(bare_bin),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_PYTHON_INSTALL_DIR": str(tmp_path / "no-pythons"),
+    }
+    res = _just_probe(tmp_path, work, "uv lock --check", cached | no_python, check=False)
+    assert res.returncode != 0
+    assert "never" in res.stderr, res.stderr
+    assert not (tmp_path / "no-pythons").exists()
 
     ro_home = tmp_path / "ro-home"
     ro_home.mkdir()
@@ -345,18 +390,15 @@ def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None
 
 def test_mise_env_blocks_global_mise_uv_overrides_in_sync_and_uv_run(tmp_path: Path) -> None:
     work, ext_venv = _project_copy(tmp_path, "mise.toml", "mise.lock", "justfile")
-    cfg, shims = tmp_path / "mise-cfg", tmp_path / "shims"
-    cfg.mkdir()
+    shims = tmp_path / "shims"
     shims.mkdir()
-    (cfg / "config.toml").write_text(
-        f"[env]\nUV_PROJECT_ENVIRONMENT = {json.dumps(str(ext_venv))}\n",
-        encoding="utf-8",
-    )
+    variables = {"UV_PROJECT_ENVIRONMENT": str(ext_venv), **JUST_BREAKING_VARS}
+    cfg = _global_mise_config(tmp_path, variables)
     # The autouse fixture has already isolated mise's state and trusted `work` and REPO_ROOT.
-    env = os.environ | {"MISE_CONFIG_DIR": str(cfg), "UV_PROJECT_ENVIRONMENT": str(ext_venv)}
+    env = os.environ | {"MISE_CONFIG_DIR": cfg, "UV_PROJECT_ENVIRONMENT": str(ext_venv)}
     shim_env = env | {"PATH": f"{shims}{os.pathsep}{env['PATH']}"}
 
-    res = _run([_mise(), "exec", "--", *shlex.split(DRY_RUN_COMMAND)], work, env)
+    res = _run_setup(SETUP_DRY_RUN_COMMAND, work, env)
     assert res.returncode == 0, res.stderr
     _assert_targets_own_venv(res.stdout, work)
     assert not (ext_venv / "bin").exists()
@@ -371,10 +413,9 @@ def test_mise_env_blocks_global_mise_uv_overrides_in_sync_and_uv_run(tmp_path: P
     assert res.returncode == 0, res.stderr
     assert str(marker) in res.stderr
     assert not marker.exists()
-    # Only orca.yaml's own `env -u` drops it, so the setup still runs and refuses the link.
+    # The setup does not run `just`, so neither JUST_* setting can affect its check for a link.
     (work / ".venv").symlink_to(ext_venv)
-    res = _run(["/bin/sh", "-c", SETUP_COMMAND], work, dry_run_env)
-    _assert_refused_linked_venv(res, ext_venv)
+    _assert_setup_refused_linked_venv(_run_setup(SETUP_COMMAND, work, dry_run_env), ext_venv)
 
     repo_venv = REPO_ROOT / ".venv"
     assert not repo_venv.is_symlink()
