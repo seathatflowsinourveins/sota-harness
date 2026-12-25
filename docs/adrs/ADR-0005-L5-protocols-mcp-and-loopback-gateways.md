@@ -8,17 +8,17 @@ layer: L5
 
 ## Context and Problem Statement
 
-Mixing consumer OAuth credentials onto shared proxy gateways violates fail-closed account boundaries, and several legacy LLM proxies carry severe CVEs, archival status, or maintenance risk.
+Mixing consumer OAuth credentials onto shared proxy gateways violates fail-closed account boundaries. Each of the other LLM proxies considered here has a problem of its own: `litellm` had malicious releases and critical advisories, `tensorzero` is archived, `Portkey-AI/gateway` has had no release since 2026-01-12, and `CLIProxyAPI` forwards consumer OAuth.
 
 ## Considered Options
 
 - **Official MCP SDKs + loopback `agentgateway/agentgateway` (`Apache-2.0`) for API-key-only Lane-2 routing** — Chosen for protocol standardization and clean OAuth separation.
-- **Legacy/compromised LLM proxies (`litellm`, archived `tensorzero`, stale `Portkey-AI/gateway`)** — Rejected on security, supply-chain, or maintenance grounds.
+- **Other LLM proxies (`litellm`, archived `tensorzero`, stale `Portkey-AI/gateway`)** — Rejected: `litellm` for its malicious releases and critical advisories, the other two for lack of maintenance.
 - **Consumer-OAuth proxying (`CLIProxyAPI`)** — Rejected because consumer OAuth stays strictly inside first-party native CLIs.
 
 ## Decision Outcome
 
-- Standardize tool transport on official **Model Context Protocol** SDKs (`modelcontextprotocol/python-sdk` `mcp>=2.3.0`, `modelcontextprotocol/typescript-sdk` v2).
+- Standardize tool transport on official **Model Context Protocol** SDKs (`modelcontextprotocol/python-sdk` `mcp>=2.3.0`, `modelcontextprotocol/typescript-sdk` v2). `mcp` `2.3.0` speaks the protocol revision `2026-07-28`, and `2025-11-25` and older ones through the earlier `initialize` handshake.
 - Wire project-scoped local MCP strictly via `.mcp.json` over `stdio` for `codebase-memory-mcp` and `xerj` (`--no-autostart --disable-feedback`, `XERJ_URL=http://127.0.0.1:9210`), bounded at `<= 3` eager servers with zero broker/CDP endpoints.
 - Keep Lane-1 consumer OAuth strictly inside first-party native CLIs (`0%` OAuth on shared gateways).
 - Route Lane-2 banked API keys strictly over loopback `127.0.0.1:20128` via **`agentgateway/agentgateway`** `v1.8.1` (`Apache-2.0`), pinned by release SHA-256 digests in `UPSTREAM_MANIFEST.toml` `[layers.L5]`:
@@ -69,7 +69,8 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
   - **Pinned tools:** The unit calls `just`, `yq`, and `fnox` by their full `mise` install paths, not through shims. Contract tests and CI compare those versions with `UPSTREAM_MANIFEST.toml` `[layers.L0]`.
   - **Environment:** `/usr/bin/env -i` starts `just` with only `PATH` and `HOME`, so an inherited `JUST_DRY_RUN` or other `JUST_*` variable cannot skip the checks. It starts `fnox` with only `PATH`, `HOME`, `NO_PROXY`, and `no_proxy`, because `fnox exec` passes the variables it inherits to the gateway. This keeps consumer OAuth tokens such as `CLAUDE_CODE_OAUTH_TOKEN`, proxy settings, and `ADMIN_ADDR` away from `agentgateway`. `UnsetEnvironment=` also drops `JUST_DRY_RUN`, proxy settings, `ADMIN_ADDR`, `STATS_ADDR`, and `READINESS_ADDR`.
   - **Keys:** `fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY` resolves only those four keys. The unit file holds none.
-- **Rejected:** `litellm` (supply-chain/OSV risk), archived `tensorzero`, stale `Portkey-AI/gateway`, and OAuth-proxying `CLIProxyAPI`.
+- **Tracked Candidates (Not Adopted Yet):** `a2aproject/A2A`.
+- **Rejected:** `litellm` (malicious releases, critical advisories), archived `tensorzero`, stale `Portkey-AI/gateway`, and OAuth-proxying `CLIProxyAPI`.
 
 ## Consequences
 
@@ -77,19 +78,19 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 UTC, and the options for traces on 2026-12-24 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-22 UTC, and the options for traces on 2026-12-24 UTC. A row that was checked again later gives its own date. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
-| [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0) | MIT | `2.3.0` | Released 2026-10-02. `mcp` is locked in `uv.lock`. |
-| [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | MIT, moving to Apache-2.0 | — | Transition described in its `LICENSE` file. No package in this repository uses it yet. |
-| [a2aproject/A2A](https://github.com/a2aproject/A2A/releases/tag/v1.0.1) | Apache-2.0 | — | Not adopted yet. `v1.0.1` (commit `3303592588e388e62e0f69f701af531d2f4e3991`, released 2026-05-28) is the latest release of the agent-to-agent protocol specification. Nothing here speaks it: the agents work through native CLIs, MCP, and Orca (ADR-0003). |
-| [agentgateway/agentgateway](https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1) | Apache-2.0 | `1.8.1` | Released 2026-12-01. Both digests above match the GitHub release assets. The banked file was run on the Mac on 2026-12-22 with placeholder keys and a local dummy upstream: `401` without the client key, `200` for all six models with it, `404` for other names, `403` for other paths. The file with the header rule and the admin port off was run on Linux on 2026-12-22 with other local ports, placeholder keys, and a made-up local provider, over HTTP/1.1 and HTTP/2: `200` for all three providers with the bearer key alone, `403` without a call to the provider as soon as one of the four refused headers was there. The uncounted replies and the background rule above were measured on the Mac on 2026-12-22 with a made-up local provider that reports 40 tokens per reply and a limit of 100: six truncated streams and, without the rule, six background requests all got `200`, while every counted form got `429` from the fourth call. |
+| [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0) | MIT | `2.3.0` | Adopted. Checked 2026-12-25. Released 2026-10-02. `mcp` is locked in `uv.lock`. No published [advisory](https://github.com/modelcontextprotocol/python-sdk/security/advisories) covers this version. `2.4.0` (on PyPI `2026-12-18T23:43:55Z`) clears the 7-day cooldown at `2026-12-25T23:43:55Z`, and `2.4.1` (on PyPI `2026-12-23T00:59:14Z`) at `2026-12-30T00:59:14Z`. |
+| [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | MIT, moving to Apache-2.0 | — | Adopted. Checked 2026-12-25. No package in this repository uses it yet. `2.6.0` was released 2026-12-17. Its [`LICENSE`](https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.6.0/LICENSE) file describes the transition. |
+| [a2aproject/A2A](https://github.com/a2aproject/A2A/releases/tag/v1.0.1) | Apache-2.0 | — | Candidate, not adopted. Checked 2026-12-25. `v1.0.1` (commit `3303592588e388e62e0f69f701af531d2f4e3991`, released 2026-05-28) is the latest release of the agent-to-agent protocol specification. The newer tag `v1.1.0-rc` has no release. Nothing here speaks it: the agents work through native CLIs, MCP, and Orca (ADR-0003). |
+| [agentgateway/agentgateway](https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1) | Apache-2.0 | `1.8.1` | Adopted. Released 2026-12-01. Checked 2026-12-25: only the prerelease `v1.9.0-alpha.1` is newer, both digests above match the GitHub release assets, and none of the 12 [advisories of the repository](https://github.com/agentgateway/agentgateway/security/advisories) covers this version. A query by package in OSV finds only one of them, so read that list before each update. The banked file was run on the Mac on 2026-12-22 with placeholder keys and a local dummy upstream: `401` without the client key, `200` for all six models with it, `404` for other names, `403` for other paths. The file with the header rule and the admin port off was run on Linux on 2026-12-22 with other local ports, placeholder keys, and a made-up local provider, over HTTP/1.1 and HTTP/2: `200` for all three providers with the bearer key alone, `403` without a call to the provider as soon as one of the four refused headers was there. The uncounted replies and the background rule above were measured on the Mac on 2026-12-22 with a made-up local provider that reports 40 tokens per reply and a limit of 100: six truncated streams and, without the rule, six background requests all got `200`, while every counted form got `429` from the fourth call. |
 | [agentgateway API key authentication](https://agentgateway.dev/docs/standalone/latest/documentation/configuration/security/authentication/apikey-authn/) | Vendor docs | — | Documents `llm.policies.apiKey` and its modes. Only `strict` requires a key; the default, `optional`, lets requests without one through. |
-| [BerriAI/litellm](https://github.com/BerriAI/litellm) | MIT outside `litellm/enterprise/`, per its `LICENSE` file | — | Rejected. PyPI releases 1.82.7, 1.82.8 and 1.107.0 carried malicious code ([MAL-2026-2144](https://osv.dev/vulnerability/MAL-2026-2144)). Critical proxy takeover published 2026-12-18 ([GHSA-pr9m-xfj5-j534](https://github.com/BerriAI/litellm/security/advisories/GHSA-pr9m-xfj5-j534)). |
-| [tensorzero/tensorzero](https://github.com/tensorzero/tensorzero) | Apache-2.0 | — | Rejected. The repository is archived. |
-| [Portkey-AI/gateway](https://github.com/Portkey-AI/gateway) | MIT | — | Rejected as stale. Latest release 2026-01-12. |
-| [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | MIT | — | Rejected on policy: it proxies consumer OAuth. Not a license finding. |
+| [BerriAI/litellm](https://github.com/BerriAI/litellm) | MIT outside `litellm/enterprise/`, per its `LICENSE` file | — | Rejected. Checked 2026-12-25. PyPI releases 1.82.7, 1.82.8 and 1.107.0 carried malicious code ([MAL-2026-2144](https://osv.dev/vulnerability/MAL-2026-2144)). Critical proxy takeover published 2026-12-18 ([GHSA-pr9m-xfj5-j534](https://github.com/BerriAI/litellm/security/advisories/GHSA-pr9m-xfj5-j534)). |
+| [tensorzero/tensorzero](https://github.com/tensorzero/tensorzero) | Apache-2.0 | — | Rejected. Checked 2026-12-25. The repository was archived 2026-06-12. |
+| [Portkey-AI/gateway](https://github.com/Portkey-AI/gateway) | MIT | — | Rejected. Checked 2026-12-25. Stale: the latest release is from 2026-01-12, and the last [commit on `main`](https://github.com/Portkey-AI/gateway/commit/669825cbe89ee51569918b8f78a9db486fd69dd4) from 2026-05-25. Not archived. |
+| [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | MIT | — | Rejected. Checked 2026-12-25. On policy: its [README](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/README.md) offers Codex and Claude Code through OAuth login. Not a license or maintenance finding. |
 
 Falsification table for the limit on the client key:
 
