@@ -24,7 +24,7 @@ from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import pytest
 import tomli
@@ -1695,8 +1695,9 @@ IPV6_LOOPBACK_DOCS = (
 IPV6_LOOPBACK_RULE = re.compile(r"(?<![\w.])127\.0\.0\.1(?: / | or | \(or )::1(?=[;,)])")
 # What could be an IPv6 address with its prefix length, such as `::/0`. A time of day looks alike.
 IPV6_CANDIDATE = re.compile(r"(?<![\w:])((?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f.]*)(/\d+)?")
-# A whole word with an IPv4 address in it, so that `127.0.0.10` never counts as `127.0.0.1`.
-IPV4_ADDRESS = re.compile(r"[\w.-]*\d\.\d+\.\d+\.\d[\w-]*(?:\.[\w-]+)*(?:/\d+)?")
+# An IPv4 address with all that follows it in the word, so that `127.0.0.10` never counts as
+# `127.0.0.1`. A version tag with four parts, such as `v10.4.0.0`, is no address.
+IPV4_ADDRESS = re.compile(r"(?<![A-Za-z\d._-])\d+\.\d+\.\d+\.\d[\w-]*(?:\.[\w-]+)*(?:/\d+)?")
 # These docs also say which host address a published container port may name.
 CONTAINER_PORT_DOCS = ("AGENTS.md", "REVIEW.md")
 CONTAINER_PORT_RULE = "every published port names 127.0.0.1 or ::1 as its host address, and"
@@ -1767,14 +1768,16 @@ def _check_exception_doc(rel: str, text: str) -> None:
     assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, (
         f"Endpoints outside the two host-bind exceptions in {rel}: {sorted(endpoints)}"
     )
-    # Only the reviewed sentences may name another IPv4 address. A link target counts as well.
+    # Only the reviewed sentences may name another IPv4 address. The host of a link counts as well,
+    # but not its path, which may hold a version. A target without a host counts as a whole.
     if rel in CONTAINER_PORT_DOCS:
         assert plain.count(CONTAINER_PORT_RULE) == 1, f"Published container ports in {rel}"
     rest = plain.replace(HOST_BIND_EXCEPTIONS, "")
     if rel == "REVIEW.md":
         rest = rest.replace("**", "").replace(WILDCARD_BAN, "", 1)
     targets = re.findall(r"\]\(([^)]+)\)", text)
-    ipv4 = set(IPV4_ADDRESS.findall("\n".join((rest, *targets))))
+    hosts = [urlsplit(target).netloc or target for target in targets]
+    ipv4 = set(IPV4_ADDRESS.findall("\n".join((rest, *hosts))))
     assert ipv4 <= {"127.0.0.1"}, f"IPv4 address other than 127.0.0.1 in {rel}: {sorted(ipv4)}"
     stale = STALE_EXCEPTION_COUNT.findall(plain)
     assert stale == [], f"Outdated number of exceptions in {rel}: {stale}"
@@ -2912,6 +2915,40 @@ def test_an_address_of_an_exception_outside_its_clause_is_refused(rel: str, extr
     for line in (f"Orca may use `{extra}`.", f"[another service](http://{extra})"):
         with pytest.raises(AssertionError, match=r"IPv4 address other than 127\.0\.0\.1"):
             _check_exception_doc(rel, f"{text}\n{line}\n")
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The Windows package is v10.4.0.0.",
+        "[Windows OpenSSH](https://github.com/PowerShell/openssh-portable/blob/v10.4.0.0/ssh.c)",
+        "[tag](https://example.com/releases/tag/10.4.0.0)",
+    ],
+)
+def test_a_version_with_four_parts_is_not_an_ipv4_address(rel: str, line: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    _check_exception_doc(rel, f"{text}\n{line}\n")
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[bad](http://127.0.0.1.nip.io/)",
+        "[bad](ssh://10.0.0.5:22)",
+        "[bad](http://user@10.0.0.5:80/)",
+        # Without a scheme there is no host, so the whole target counts.
+        "[bad](example.com/10.0.0.5)",
+        "It uses http://127.0.0.1.nip.io/ as well.",
+        "It uses ssh://10.0.0.5:22 as well.",
+        "It uses 127.0.0.1a as well.",
+    ],
+)
+def test_another_ipv4_host_in_a_canonical_doc_is_refused(rel: str, line: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"IPv4 address other than 127\.0\.0\.1"):
+        _check_exception_doc(rel, f"{text}\n{line}\n")
 
 
 @pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)

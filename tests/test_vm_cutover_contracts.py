@@ -93,7 +93,10 @@ ORCA_INSTALL = (
 # every address, so each command needs its own one.
 SERVE_BINDS = {"orca": "<tailscale-ip>", "orca-ide": "127.0.0.1"}
 SERVE_COMMAND = re.compile(
-    r"(?<![\w-])(orca(?:-ide)?)(?:[ \t]+-\S+)*\s+serve(?![\w-])([^`\n;&|#]*)"
+    r"(?<![\w-])(orca(?:-ide)?)"
+    # Options before `serve`, each with an optional value that is neither an option nor `serve`.
+    r"(?:[ \t]+-[A-Za-z-]\S*(?:[ \t]+(?!-|serve(?![\w-]))[^\s`;&|#]+)?)*"
+    r"\s+serve(?![\w-])([^`\n;&|#]*)"
 )
 # These sentences only name the command. A bare command anywhere else counts as one to run.
 SERVE_MENTIONS = (
@@ -123,7 +126,7 @@ PAIRED_LIST_SENTENCES = [
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "9a61219d8a0d82988bcbdeb3a574c6df61d399293f59ce203de337dc972924c9"
+REVIEWED_SHA256 = "40596e3617f1bc345b9d5925e29c5fd9d95fee0ae8233709ea442bd0af37059b"
 
 
 def _decision(adr: str) -> str:
@@ -453,7 +456,7 @@ def _check_loopback_orca_server(adr: str) -> None:
     _assert_has(
         adr,
         "Access link:",
-        "`orca-ide pair --address 127.0.0.1`",
+        "`/opt/orca-server/bin/orca-ide pair --address 127.0.0.1`",
         "with the forward open and checked, the owner opens **Settings → Remote Orca Servers → "
         "Add server** in the Orca desktop app, pastes the link into the **Access link** field, "
         "and enters the name `sota-harness-vm`",
@@ -464,7 +467,8 @@ def _check_loopback_orca_server(adr: str) -> None:
         "The command `orca environment add` is not used, because it takes the link only as an "
         "argument.",
         "it is treated like a password and never goes into Git, an issue, or a log",
-        "`orca-ide pair devices` and `orca-ide pair revoke <id>`",
+        "`/opt/orca-server/bin/orca-ide pair devices` and "
+        "`/opt/orca-server/bin/orca-ide pair revoke <id>`",
     )
     # No place in the ADR may hand the link to a command, not even as an alternative.
     for leak in ("--pairing-code", "ORCA_PAIRING_CODE", "pbpaste", "orca://", "environment add --"):
@@ -478,8 +482,8 @@ def _check_loopback_orca_server(adr: str) -> None:
         "`orca host name --environment sota-harness-vm` must print the name that `hostname` prints "
         "in the virtual machine, and the platform `linux`",
         "the `runtimeId` in `orca status --environment sota-harness-vm --json` must be the one "
-        "that `orca-ide status --json` prints in the virtual machine, and it must differ from the "
-        "one of the Mac in `orca status --environment local --json`",
+        "that `/opt/orca-server/bin/orca-ide status --json` prints in the virtual machine, and it "
+        "must differ from the one of the Mac in `orca status --environment local --json`",
         "If either check fails, the owner removes the server with `orca environment rm "
         "--environment sota-harness-vm`, revokes the link in the virtual machine, and closes the "
         "forward.",
@@ -487,7 +491,8 @@ def _check_loopback_orca_server(adr: str) -> None:
     _assert_has(
         adr,
         "Accounts and work:",
-        "It refuses `--environment`, so the owner runs it in a shell of the virtual machine",
+        "It refuses `--environment`, so the owner runs it in a shell of the virtual machine, "
+        "where the program is `/opt/orca-server/bin/orca-ide`.",
         "`orca worktree create --environment sota-harness-vm --agent <id> "
         "--repo <selector> --name <name>`",
     )
@@ -577,7 +582,10 @@ def _check_loopback_orca_server(adr: str) -> None:
 
 
 def _check_serve_binds(adr: str) -> None:
-    """Fail unless every single command that starts an Orca server has its own `--bind`."""
+    """Fail unless every command that starts an Orca server has its own reviewed address and port.
+
+    An option counts on both sides of `serve`, and both `--port <n>` and `--port=<n>` are read.
+    """
     # In a code block, a backslash continues the command on the next line.
     text = re.sub(r"\\\n\s*", " ", adr)
     for mention in SERVE_MENTIONS:
@@ -590,6 +598,16 @@ def _check_serve_binds(adr: str) -> None:
         # The values of `--bind <address>` and of `--bind=<address>`.
         binds = re.findall(r"(?<!\S)--bind(?:[ \t]+|=)(\S+)", command)
         assert binds == [SERVE_BINDS[program]], f"Wrong or missing --bind: {command}"
+        ports = re.findall(r"(?<!\S)--port(?:[ \t]+|=)(\S+)", command)
+        short_ports = re.findall(r"(?<!\S)-p(?:[ \t]+|=)?(\S+)", command)
+        assert short_ports == [], f"Wrong or missing --port: {command}"
+        # The exception of the Mac covers port 6768 only, so its command must name the port. So
+        # must the installed service. Any other command in the virtual machine may leave it out.
+        if program == "orca" or args[:2] == ["service", "install"] or ports:
+            assert ports == ["6768"], f"Wrong or missing --port: {command}"
+        pairing_addrs = re.findall(r"(?<!\S)--pairing-address(?:[ \t]+|=)(\S+)", command)
+        if pairing_addrs:
+            assert set(pairing_addrs) == {"127.0.0.1"}, f"Wrong --pairing-address: {command}"
 
 
 def _check_orca_server_in_adr_0003(adr: str) -> None:
@@ -608,6 +626,7 @@ def _check_orca_server_in_adr_0003(adr: str) -> None:
         assert sentence in adr, f"ADR-0003 lacks: {sentence}"
     binds = set(re.findall(r"--bind[ =]`?([^\s`]+)", adr))
     assert binds == {"127.0.0.1", "<tailscale-ip>", "<literal-ip>"}
+    assert set(re.findall(r"--(?:pairing-)?address[ =]`?([^\s`]+)", adr)) == {"127.0.0.1"}
     assert set(re.findall(r"([^\s`(\"]+):6768(?!\d)", adr)) == {"127.0.0.1"}
     assert "--allow-public" not in adr
 
@@ -947,7 +966,13 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
         ("exactly one listener on `127.0.0.1:6768`", "a listener on `127.0.0.1:6768`"),
         ("must be the one of this `ssh` process", "does not matter"),
         ("forward and neither pairs nor uses the saved server", "forward later"),
-        ("`orca-ide pair --address 127.0.0.1`", "`orca-ide pair --address 192.168.77.2`"),
+        ("bin/orca-ide pair --address 127.0.0.1`", "bin/orca-ide pair --address 192.168.77.2`"),
+        # Each command names the program by the same full path as the install command.
+        ("`/opt/orca-server/bin/orca-ide pair --address", "`orca-ide pair --address"),
+        ("`/opt/orca-server/bin/orca-ide pair devices`", "`orca-ide pair devices`"),
+        ("`/opt/orca-server/bin/orca-ide pair revoke <id>`", "`orca-ide pair revoke <id>`"),
+        ("`/opt/orca-server/bin/orca-ide status --json`", "`orca-ide status --json`"),
+        ("the program is `/opt/orca-server/bin/orca-ide`.", "the program is `orca-ide`."),
         ("is treated like a password and never goes", "goes"),
         # The link would be an argument of a process, or in the shell history.
         ("pastes the link into the **Access link** field", "passes the link to `orca`"),
@@ -962,7 +987,11 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
         ("only after two checks on the Mac", "once the server is saved"),
         ("must print the name that `hostname` prints in the virtual machine", "must print a name"),
         ("and the platform `linux`", "and any platform"),
-        ("be the one that `orca-ide status --json` prints in the virtual machine", "exist"),
+        (
+            "be the one that `/opt/orca-server/bin/orca-ide status --json` prints in the virtual "
+            "machine",
+            "exist",
+        ),
         ("it must differ from the one of the Mac", "it may equal the one of the Mac"),
         ("If either check fails, the owner removes the server", "The owner may keep the server"),
         # Whoever is paired with the Mac, or still can pair with it, gets to the virtual machine.
@@ -1027,6 +1056,14 @@ def test_a_wider_orca_server_is_refused(old: str, new: str) -> None:
         ("--port 6768 --bind 127.0.0.1 --refuse-public`", "--port 6768 --refuse-public`"),
         ("--port 6768 --bind <tailscale-ip> --no-pairing", "--port 6768 --no-pairing"),
         ("--bind <tailscale-ip> --no-pairing", "--bind 127.0.0.1 --no-pairing"),
+        ("orca serve --port 6768 --bind", "orca serve --bind"),
+        ("orca serve --port 6768 --bind", "orca serve --port 6769 --bind"),
+        ("orca serve --port 6768 --bind", "orca serve --port 6768 --port 6769 --bind"),
+        ("orca serve --port 6768 --bind", "orca serve -p 6768 --bind"),
+        ("orca serve --port 6768 --bind", "orca --port 6769 serve --bind"),
+        ("--pairing-address 127.0.0.1", "--pairing-address 192.168.77.2"),
+        ("--pairing-address 127.0.0.1", "--pairing-address 127.0.0.10"),
+        ("--pairing-address 127.0.0.1", "--pairing-address 0.0.0.0"),
         (
             "serve --bind 127.0.0.1 --pairing-address",
             "serve --bind <tailscale-ip> --pairing-address",
@@ -1062,6 +1099,10 @@ def test_a_wider_orca_server_in_adr_0003_is_refused(old: str, new: str) -> None:
         "`orca-ide serve --bind 127.0.0.10`",
         "`orca-ide serve --bind 127.0.0.1 --bind 0.0.0.0`",
         "`orca serve --bind 127.0.0.1`",
+        # An option with a value before `serve` must not hide the command.
+        "`orca --port 6768 serve service install --refuse-public`",
+        "`orca-ide --port 6768 serve service install --refuse-public`",
+        "`orca -p 6768 serve --refuse-public`",
         "\n```bash\norca-ide serve \\\n  --port 6768\n```",
         "\n```bash\norca-ide serve --bind 127.0.0.1 && orca-ide serve --port 6769\n```",
     ],
@@ -1073,12 +1114,54 @@ def test_a_serve_command_without_its_own_bind_is_refused(adr: str, command: str)
 
 @pytest.mark.parametrize("adr", [ADR, ADR_0003])
 @pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        *(
+            (command, "Wrong or missing --port")
+            for command in (
+                "`orca serve --bind <tailscale-ip>`",
+                "`orca serve --port 6769 --bind <tailscale-ip>`",
+                "`orca serve --port=6769 --bind <tailscale-ip>`",
+                "`orca serve --port 6768 --port 6769 --bind <tailscale-ip>`",
+                "`orca serve -p 6768 --bind <tailscale-ip>`",
+                "`orca serve --port 6768 -p6769 --bind <tailscale-ip>`",
+                "`orca --port 6769 serve --bind <tailscale-ip>`",
+                "`orca -p 6768 serve --bind <tailscale-ip>`",
+                "`orca --port 6769 serve --port 6768 --bind <tailscale-ip>`",
+                "`orca-ide serve --port 6769 --bind 127.0.0.1`",
+                "`orca-ide serve -p 6768 --bind 127.0.0.1`",
+                "`orca-ide --port 6769 serve --bind 127.0.0.1`",
+                "`orca-ide serve service install --bind 127.0.0.1`",
+            )
+        ),
+        *(
+            (command, "Wrong --pairing-address")
+            for command in (
+                "`orca-ide serve --bind 127.0.0.1 --pairing-address 192.168.77.2`",
+                "`orca-ide serve --bind 127.0.0.1 --pairing-address=127.0.0.10`",
+                "`orca-ide --pairing-address 192.168.77.2 serve --bind 127.0.0.1`",
+                "`orca serve --port 6768 --bind <tailscale-ip> --pairing-address 192.168.77.2`",
+            )
+        ),
+    ],
+)
+def test_a_serve_command_with_another_port_or_pairing_address_is_refused(
+    adr: str, command: str, error: str
+) -> None:
+    with pytest.raises(AssertionError, match=error):
+        _check_serve_binds(f"{adr}\nThe owner runs {command}\n")
+
+
+@pytest.mark.parametrize("adr", [ADR, ADR_0003])
+@pytest.mark.parametrize(
     "command",
     [
         "`orca-ide serve service status`",
         "`orca-ide serve service uninstall`",
         "`orca-ide serve --bind=127.0.0.1`",
-        "`orca serve --bind <tailscale-ip> --refuse-public`",
+        "`orca serve --port 6768 --bind <tailscale-ip> --refuse-public`",
+        "`orca --port 6768 --bind <tailscale-ip> serve --refuse-public`",
+        "`orca serve --port=6768 --bind=<tailscale-ip>`",
         "\n```bash\n/opt/orca-server/bin/orca-ide serve \\\n  --bind 127.0.0.1\n```",
     ],
 )
