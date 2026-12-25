@@ -31,10 +31,10 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    uv sync --locked --all-groups --no-progress
+    env -u UV_PROJECT_ENVIRONMENT -u UV_PROJECT -u UV_WORKING_DIR -u VIRTUAL_ENV uv sync --locked --all-groups --no-progress
 
 sync-all:
-    uv sync --locked --all-groups --no-progress
+    env -u UV_PROJECT_ENVIRONMENT -u UV_PROJECT -u UV_WORKING_DIR -u VIRTUAL_ENV uv sync --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json

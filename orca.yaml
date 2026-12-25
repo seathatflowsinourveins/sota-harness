@@ -1,0 +1,3 @@
+scripts:
+  setup: env -u UV_PROJECT_ENVIRONMENT -u UV_PROJECT -u UV_WORKING_DIR -u VIRTUAL_ENV uv sync --locked --all-groups --no-progress
+setupAgentStartupPolicy: wait-for-setup
