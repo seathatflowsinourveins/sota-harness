@@ -65,8 +65,12 @@ ORCA_INSTALL = (
     f"{ORCA} serve service install --command {ORCA} --port 6768 --bind 127.0.0.1 --refuse-public"
 )
 ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
-# A named environment rejects an inherited pairing code, so these Mac commands clear both variables.
-CLEAR_PAIRING = "env -u ORCA_PAIRING_CODE -u ORCA_REMOTE_PAIRING"
+# A named environment rejects an inherited pairing code, and an inherited profile path makes
+# Orca look it up in another profile. So these Mac commands clear all five variables.
+MAC_NAMED_ENV = (
+    "env -u ORCA_PAIRING_CODE -u ORCA_REMOTE_PAIRING -u ORCA_USER_DATA_PATH "
+    "-u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT -u ORCA_DEV_USER_DATA_PATH"
+)
 TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 # The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
 BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
@@ -88,7 +92,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "80eff865e7232c3d8fd25534a8771f316467628e6b797da48dd905a2226c06ae"
+REVIEWED_SHA256 = "20910f292a244addc4e1f666a985d121968a84ac9c959f2613a59d46c04128de"
 
 
 def _decision(adr: str) -> str:
@@ -421,10 +425,19 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 f"`{ORCA} pair devices --environment local`",
                 f"`{ORCA} pair revoke <id> --environment local`",
                 f"`{ORCA} status --environment local --json`",
-                f"`{CLEAR_PAIRING} orca host name --environment sota-harness-vm`",
-                f"`{CLEAR_PAIRING} orca status --environment sota-harness-vm --json`",
-                f"`{CLEAR_PAIRING} orca environment rm --environment sota-harness-vm`",
-                f"`{CLEAR_PAIRING} orca worktree create --environment sota-harness-vm ",
+                f"`{MAC_NAMED_ENV} orca host name --environment sota-harness-vm`",
+                f"`{MAC_NAMED_ENV} orca status --environment sota-harness-vm --json`",
+                f"`{MAC_NAMED_ENV} orca environment rm --environment sota-harness-vm`",
+                f"`{MAC_NAMED_ENV} orca worktree create --environment sota-harness-vm ",
+                f"`{MAC_NAMED_ENV} orca status --environment local --json`",
+                # A guest reset changes the host key, so the saved server blocks the new link.
+                "fails with `nameTaken`",
+                "must first remove this stale entry on the Mac, before adding the replacement link",
+                f"the command for the default profile is `{MAC_NAMED_ENV} orca environment rm "
+                "--environment sota-harness-vm`",
+                "`resolveEnvironmentSelectorForStore()` looks up the name of a saved server",
+                "gets the explicitly verified `ORCA_USER_DATA_PATH` that matches the data "
+                "directory of the intended Mac desktop runtime",
                 "ExitOnForwardFailure=yes",
                 "lastSeenAt > 0",
                 "zero surviving remote-origin terminal or agent processes and zero pending",

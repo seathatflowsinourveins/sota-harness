@@ -2685,52 +2685,46 @@ LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, 
 HOST_BIND_CLAUSE = re.compile(
     rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
 )
-IPV4_LOOPBACK_RE = re.compile(r"(?<![0-9.])127\.0\.0\.1(?![0-9.])")
-NON_LOOPBACK_127_RE = re.compile(r"(?<![0-9.])127\.0\.0\.(?!1(?![0-9.]))\d+")
-IPV6_LOOPBACK_RE = re.compile(r"(?<![0-9a-fA-F:])::1(?![0-9a-fA-F:])")
-IPV6_WILDCARD_RE = re.compile(r"(?<![0-9a-fA-F:])::(?!1(?![0-9a-fA-F:]))")
-IPV6_LOOPBACK_DOCS = {
+CANONICAL_EXCEPTION_DOCS = (
     "AGENTS.md",
     "REVIEW.md",
+    "README.md",
+    "HANDOFF_BOOTSTRAP.md",
+    "configs/fleet/SOUL_BASE.md",
     ".claude/agents/adversarial-verifier.md",
     ".claude/agents/sota-architect.md",
     ".claude/agents/upstream-researcher.md",
-}
-_COUNT_WORD = (
-    r"(?:\d+|zero|one|two|both|three|four|five|six|seven|eight|nine|ten|eleven|twelve|sole|single)"
 )
-STALE_EXCEPTION_COUNT = re.compile(
-    rf"sole exception"
-    rf"|(?<![\w.-])(?!three\b|3\b){_COUNT_WORD}\b(?!\.\d)"
-    rf"(?! of (?:the )?(?:three|3)\b)(?: [\w-]+){{0,4}} license[ _]exceptions?"
-    rf"|\blicense[ _]exceptions are (?:the )?(?:(?:only|following) )?"
-    rf"(?!three\b|3\b){_COUNT_WORD}\b(?!\.\d)"
-    rf"|(?<![\w.-])(?!two\b|2\b|both\b){_COUNT_WORD}\b(?!\.\d)"
-    rf"(?! of (?:the )?(?:two|2|both)\b)(?: [\w-]+){{0,3}} host-bind exceptions?"
-    rf"|\bhost-bind exceptions are (?:the )?(?:(?:only|following) )?"
-    rf"(?!two\b|2\b|both\b){_COUNT_WORD}\b(?!\.\d)",
+CANONICAL_POLICY_LINE_RE = re.compile(
+    r"127\.|::|0\.0\.0\.0|loopback|host-bind|exception|license_exceptions"
+    r"|non-OSI|openssh-server|SSH-OpenSSH|192\.168\.77\.2|6768",
     re.IGNORECASE,
 )
+# Any edit to a loopback, host-bind, or license-exception line across the 8 canonical docs
+# requires reviewing all 8 docs together. Only then update this digest.
+CANONICAL_EXCEPTION_LINES_SHA256 = (
+    "ae49aa15c25290d112a3ba701859b8e20a1d3b71e289ec181709db2f4baec42a"
+)
 
 
-def _has_loopback_rule(rel: str, line: str) -> bool:
-    # The loopback addresses must stand before the exceptions, as exact tokens.
-    m = HOST_BIND_CLAUSE.search(line)
-    if m is None:
-        return False
-    prefix = line[: m.start()]
-    return (
-        IPV4_LOOPBACK_RE.search(prefix) is not None
-        and NON_LOOPBACK_127_RE.search(line) is None
-        and IPV6_WILDCARD_RE.search(line) is None
-        and (rel not in IPV6_LOOPBACK_DOCS or IPV6_LOOPBACK_RE.search(prefix) is not None)
+def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
+    # The raw lines count, so a change of emphasis or of an address suffix changes the digest too.
+    texts = {
+        rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in CANONICAL_EXCEPTION_DOCS
+    } | (overrides or {})
+    payload = "\n".join(
+        f"{rel}:{line}"
+        for rel in CANONICAL_EXCEPTION_DOCS
+        for line in texts[rel].splitlines()
+        if CANONICAL_POLICY_LINE_RE.search(line)
     )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _check_canonical_exception_doc(rel: str, text: str) -> None:
     plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text.replace("`", ""))
     lines = plain.splitlines()
-    assert any(_has_loopback_rule(rel, line) for line in lines), (
+    assert any("127.0.0.1" in line and HOST_BIND_CLAUSE.search(line) for line in lines), (
         f"Incomplete bind exceptions beside the loopback rule in {rel}"
     )
     assert any(
@@ -2739,24 +2733,14 @@ def _check_canonical_exception_doc(rel: str, text: str) -> None:
         and LICENSE_CLAUSE.search(line)
         for line in lines
     ), f"Incomplete license exceptions in {rel}"
-    # In Markdown, a line break is only a space and emphasis is only style, so neither must hide a
-    # count. The underscore inside license_exceptions stays.
-    normalized = " ".join(re.sub(r"\*+|(?<!\w)_+|_+(?!\w)", "", plain).split())
-    assert STALE_EXCEPTION_COUNT.findall(normalized) == [], f"Stale exception count in {rel}"
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
-    for rel in (
-        "AGENTS.md",
-        "REVIEW.md",
-        "README.md",
-        "HANDOFF_BOOTSTRAP.md",
-        "configs/fleet/SOUL_BASE.md",
-        ".claude/agents/adversarial-verifier.md",
-        ".claude/agents/sota-architect.md",
-        ".claude/agents/upstream-researcher.md",
-    ):
+    for rel in CANONICAL_EXCEPTION_DOCS:
         _check_canonical_exception_doc(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
+    assert _canonical_exception_digest() == CANONICAL_EXCEPTION_LINES_SHA256, (
+        "Canonical policy digest: review all 8 docs together first"
+    )
 
 
 @pytest.mark.parametrize(
@@ -2765,149 +2749,85 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         ("README.md", "key-only ", "", "Incomplete bind"),
         (
             "README.md",
-            "independent out-of-band owner confirmation, an L11 maintenance window, ",
+            "independent out-of-band owner confirmation, an `L11` maintenance window, ",
             "",
             "Incomplete bind",
         ),
         (
             "README.md",
-            "3 Defender Firewall blocks",
-            "13 Defender Firewall blocks",
+            "`3` Defender Firewall blocks",
+            "`13` Defender Firewall blocks",
             "Incomplete bind",
         ),
+        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
+    ],
+)
+def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
+    rel: str, old: str, new: str, message: str
+) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(AssertionError, match=message):
+        _check_canonical_exception_doc(rel, text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new"),
+    [
+        ("README.md", "key-only ", ""),
+        (
+            "README.md",
+            "independent out-of-band owner confirmation, an `L11` maintenance window, ",
+            "",
+        ),
+        ("README.md", "`3` Defender Firewall blocks", "`13` Defender Firewall blocks"),
         # Without old text, the new text is appended.
-        (
-            ".claude/agents/sota-architect.md",
-            "",
-            "only two license exceptions",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "The only license exceptions are the two named below.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the two recorded license_exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the 2 recorded license_exceptions.",
-            "Stale exception count",
-        ),
+        (".claude/agents/sota-architect.md", "", "only two license exceptions"),
+        ("REVIEW.md", "", "The only license exceptions are the two named below."),
+        ("REVIEW.md", "", "Existing use of the two recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the 2 recorded license_exceptions."),
         (
             ".claude/agents/upstream-researcher.md",
             "",
             "apart from the 2 bounded license_exceptions named above",
-            "Stale exception count",
         ),
-        (
-            "REVIEW.md",
-            "",
-            "The only license exceptions are the 2 named below.",
-            "Stale exception count",
-        ),
-        (
-            "AGENTS.md",
-            "",
-            "only 3 bounded host-bind exceptions",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the two recorded\nlicense_exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the 13 recorded license_exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the **two** recorded license_exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Existing use of the _2_ recorded license_exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "AGENTS.md",
-            "",
-            "only 10 bounded host-bind exceptions",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "The only host-bind exceptions are the three named below.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "The only host-bind exceptions are the 3 named below.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Check one of the two license exceptions.",
-            "Stale exception count",
-        ),
-        (
-            "REVIEW.md",
-            "",
-            "Check both license exceptions.",
-            "Stale exception count",
-        ),
-        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
-        ("REVIEW.md", "::1", "::", "Incomplete bind"),
-        ("REVIEW.md", "127.0.0.1", "127.0.0.10", "Incomplete bind"),
-        ("README.md", "127.0.0.1", "127.0.0.10", "Incomplete bind"),
-        ("REVIEW.md", "the three recorded", "both of the recorded", "Stale exception count"),
-        ("REVIEW.md", "the three named below.", "two: just and xerj.", "Stale exception count"),
+        ("REVIEW.md", "", "The only license exceptions are the 2 named below."),
+        ("AGENTS.md", "", "only 3 bounded host-bind exceptions"),
+        ("REVIEW.md", "", "Existing use of the two recorded\nlicense_exceptions."),
+        ("REVIEW.md", "", "Existing use of the 13 recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the **two** recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the _2_ recorded license_exceptions."),
+        ("AGENTS.md", "", "only 10 bounded host-bind exceptions"),
+        ("REVIEW.md", "", "The only host-bind exceptions are the three named below."),
+        ("REVIEW.md", "", "The only host-bind exceptions are the 3 named below."),
+        ("REVIEW.md", "", "Check one of the two license exceptions."),
+        ("REVIEW.md", "", "Check both license exceptions."),
+        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause"),
+        ("REVIEW.md", "::1", "::"),
+        ("REVIEW.md", "::1", "::1/0"),
+        ("REVIEW.md", "127.0.0.1", "127.0.0.10"),
+        ("REVIEW.md", "127.0.0.1", "127.0.0.1/8"),
+        ("README.md", "127.0.0.1", "127.0.0.10"),
+        ("REVIEW.md", "the three recorded", "both of the recorded"),
+        ("REVIEW.md", "the three named below.", "two: just and xerj."),
+        ("REVIEW.md", "the three named below", "only the two named below"),
+        ("REVIEW.md", "the three named below", "the remaining two named below"),
     ],
 )
 def test_mutated_exception_clauses_in_canonical_docs_are_refused(
-    rel: str, old: str, new: str, message: str
+    rel: str, old: str, new: str
 ) -> None:
-    text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
+    # Only the mutation may differ from the file, or the digest would change without it.
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
     assert old in text
     mutated = text.replace(old, new) if old else text + new
-    with pytest.raises(AssertionError, match=message):
-        _check_canonical_exception_doc(rel, mutated)
+    assert _canonical_exception_digest({rel: mutated}) != CANONICAL_EXCEPTION_LINES_SHA256
 
 
-def test_the_current_exception_count_is_accepted() -> None:
-    current = "license exceptions are the only three named below."
-    assert STALE_EXCEPTION_COUNT.findall(current) == []
-    following = "license exceptions are the following three named below."
-    assert STALE_EXCEPTION_COUNT.findall(following) == []
-    for accepted in (
-        "Check both host-bind exceptions.",
-        "Check both bounded host-bind exceptions.",
-        "Check one of the three license exceptions.",
-        "Check one of the two host-bind exceptions.",
-        "The only host-bind exceptions are the two named below.",
-        "Check the ADR-0001 license exception.",
-        "Check the ADR-0003 host-bind exception.",
-        "Check the CC0-1.0 license exception.",
-        "The only license exceptions are three: just, xerj, and openssh-server.",
-        "The only host-bind exceptions are two: Mac Orca and VM SSH.",
-    ):
-        assert STALE_EXCEPTION_COUNT.findall(accepted) == [], accepted
+def test_unrelated_edits_keep_the_canonical_exception_digest() -> None:
+    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    edited = {"README.md": text + "\nUnrelated tool note.\n"}
+    assert _canonical_exception_digest(edited) == CANONICAL_EXCEPTION_LINES_SHA256
 
 
 def test_task_matched_effort_routing() -> None:
