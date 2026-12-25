@@ -88,7 +88,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "6f2a884c443b0874521971adceb43803e2279d5492069d7cf17253f085a56e49"
+REVIEWED_SHA256 = "80eff865e7232c3d8fd25534a8771f316467628e6b797da48dd905a2226c06ae"
 
 
 def _decision(adr: str) -> str:
@@ -433,6 +433,13 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 "revokes the Mac's pairing grant inside the virtual machine",
                 "independently verified invalidation",
                 "orca serve reset-identity",
+                "ORCA_USER_DATA_PATH",
+                "ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT",
+                "ORCA_DEV_USER_DATA_PATH",
+                "userDataPath",
+                "different `runtimeId`",
+                "env -u ORCA_USER_DATA_PATH -u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT "
+                "-u ORCA_DEV_USER_DATA_PATH",
                 "terminates any unauthorized guest terminal or agent processes",
                 'the owner also applies the complete guest recovery gate from "As long as the '
                 'access lasts" below before reopening the forward',

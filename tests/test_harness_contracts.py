@@ -2685,23 +2685,52 @@ LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, 
 HOST_BIND_CLAUSE = re.compile(
     rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
 )
+IPV4_LOOPBACK_RE = re.compile(r"(?<![0-9.])127\.0\.0\.1(?![0-9.])")
+NON_LOOPBACK_127_RE = re.compile(r"(?<![0-9.])127\.0\.0\.(?!1(?![0-9.]))\d+")
+IPV6_LOOPBACK_RE = re.compile(r"(?<![0-9a-fA-F:])::1(?![0-9a-fA-F:])")
+IPV6_WILDCARD_RE = re.compile(r"(?<![0-9a-fA-F:])::(?!1(?![0-9a-fA-F:]))")
+IPV6_LOOPBACK_DOCS = {
+    "AGENTS.md",
+    "REVIEW.md",
+    ".claude/agents/adversarial-verifier.md",
+    ".claude/agents/sota-architect.md",
+    ".claude/agents/upstream-researcher.md",
+}
 _COUNT_WORD = (
     r"(?:\d+|zero|one|two|both|three|four|five|six|seven|eight|nine|ten|eleven|twelve|sole|single)"
 )
 STALE_EXCEPTION_COUNT = re.compile(
     rf"sole exception"
-    rf"|\b(?!three\b|3\b){_COUNT_WORD}\b(?: (?!of\b)[\w-]+){{0,3}} license[ _]exceptions?"
-    rf"|\blicense[ _]exceptions are the (?:(?:only|following) )?(?!three\b|3\b){_COUNT_WORD}\b"
-    rf"|\b(?!two\b|2\b|both\b){_COUNT_WORD}\b(?: (?!of\b)[\w-]+){{0,2}} host-bind exceptions?"
-    rf"|\bhost-bind exceptions are the (?:(?:only|following) )?(?!two\b|2\b|both\b){_COUNT_WORD}\b",
+    rf"|(?<![\w.-])(?!three\b|3\b){_COUNT_WORD}\b(?!\.\d)"
+    rf"(?! of (?:the )?(?:three|3)\b)(?: [\w-]+){{0,4}} license[ _]exceptions?"
+    rf"|\blicense[ _]exceptions are (?:the )?(?:(?:only|following) )?"
+    rf"(?!three\b|3\b){_COUNT_WORD}\b(?!\.\d)"
+    rf"|(?<![\w.-])(?!two\b|2\b|both\b){_COUNT_WORD}\b(?!\.\d)"
+    rf"(?! of (?:the )?(?:two|2|both)\b)(?: [\w-]+){{0,3}} host-bind exceptions?"
+    rf"|\bhost-bind exceptions are (?:the )?(?:(?:only|following) )?"
+    rf"(?!two\b|2\b|both\b){_COUNT_WORD}\b(?!\.\d)",
     re.IGNORECASE,
 )
+
+
+def _has_loopback_rule(rel: str, line: str) -> bool:
+    # The loopback addresses must stand before the exceptions, as exact tokens.
+    m = HOST_BIND_CLAUSE.search(line)
+    if m is None:
+        return False
+    prefix = line[: m.start()]
+    return (
+        IPV4_LOOPBACK_RE.search(prefix) is not None
+        and NON_LOOPBACK_127_RE.search(line) is None
+        and IPV6_WILDCARD_RE.search(line) is None
+        and (rel not in IPV6_LOOPBACK_DOCS or IPV6_LOOPBACK_RE.search(prefix) is not None)
+    )
 
 
 def _check_canonical_exception_doc(rel: str, text: str) -> None:
     plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text.replace("`", ""))
     lines = plain.splitlines()
-    assert any("127.0.0.1" in line and HOST_BIND_CLAUSE.search(line) for line in lines), (
+    assert any(_has_loopback_rule(rel, line) for line in lines), (
         f"Incomplete bind exceptions beside the loopback rule in {rel}"
     )
     assert any(
@@ -2844,6 +2873,11 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "Stale exception count",
         ),
         ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
+        ("REVIEW.md", "::1", "::", "Incomplete bind"),
+        ("REVIEW.md", "127.0.0.1", "127.0.0.10", "Incomplete bind"),
+        ("README.md", "127.0.0.1", "127.0.0.10", "Incomplete bind"),
+        ("REVIEW.md", "the three recorded", "both of the recorded", "Stale exception count"),
+        ("REVIEW.md", "the three named below.", "two: just and xerj.", "Stale exception count"),
     ],
 )
 def test_mutated_exception_clauses_in_canonical_docs_are_refused(
@@ -2867,6 +2901,11 @@ def test_the_current_exception_count_is_accepted() -> None:
         "Check one of the three license exceptions.",
         "Check one of the two host-bind exceptions.",
         "The only host-bind exceptions are the two named below.",
+        "Check the ADR-0001 license exception.",
+        "Check the ADR-0003 host-bind exception.",
+        "Check the CC0-1.0 license exception.",
+        "The only license exceptions are three: just, xerj, and openssh-server.",
+        "The only host-bind exceptions are two: Mac Orca and VM SSH.",
     ):
         assert STALE_EXCEPTION_COUNT.findall(accepted) == [], accepted
 
