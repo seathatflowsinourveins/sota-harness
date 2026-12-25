@@ -92,7 +92,7 @@ ORCA_INSTALL = (
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "2d6e018ead4a18a955820cf082d933f6a314eb33563fe2de5e68fc421582eb41"
+REVIEWED_SHA256 = "8119d77a9345273b14407065d91a2413e96c79a084d635c8276dad24fd373c61"
 
 
 def _decision(adr: str) -> str:
@@ -403,15 +403,55 @@ def _check_loopback_orca_server(adr: str) -> None:
         adr,
         "Pairing from the Mac:",
         "Only after the freeze, and only once the SSH exception is in force",
-        f"uses `ssh -F none` with one `-L` forward from its own `{ORCA_ENDPOINT}` to "
-        f"`{ORCA_ENDPOINT}` of the virtual machine",
+        'and the condition under "Other clients and open links of the Mac" is met.',
+        "uses `ssh -F none` with `-o ExitOnForwardFailure=yes` and one `-L` forward from its own "
+        f"`{ORCA_ENDPOINT}` to `{ORCA_ENDPOINT}` of the virtual machine",
         "The Windows host still never uses `-L` or `-D`, because of the mirrored networking of "
         "WSL.",
+    )
+    # Another program on the Mac could have the port, and `ssh` alone would only warn about it.
+    _assert_has(
+        adr,
+        "Check of the forward:",
+        "before the access link is pasted, and again after every new start of the forward, the "
+        "owner runs `lsof -nP -iTCP -sTCP:LISTEN` on the Mac.",
+        f"It must show exactly one listener on `{ORCA_ENDPOINT}`, and its process ID must be the "
+        "one of this `ssh` process.",
+        "Otherwise, the owner closes the forward and neither pairs nor uses the saved server.",
+    )
+    _assert_has(
+        adr,
+        "Access link:",
         "`orca-ide pair --address 127.0.0.1`",
-        "`orca environment add --name sota-harness-vm`",
+        "with the forward open and checked, the owner opens **Settings → Remote Orca Servers → "
+        "Add server** in the Orca desktop app, pastes the link into the **Access link** field, "
+        "and enters the name `sota-harness-vm`",
+        # Without this option, the dialog refuses the loopback address of the forward.
+        "until the option **I reach this address through an SSH tunnel** is on",
+        "The link is pasted nowhere else. So it gets neither into the shell history nor into the "
+        "arguments of a process",
+        "The command `orca environment add` is not used, because it takes the link only as an "
+        "argument.",
         "it is treated like a password and never goes into Git, an issue, or a log",
-        'from the clipboard (`"$(pbpaste)"`), so that it does not get into the shell history',
         "`orca-ide pair devices` and `orca-ide pair revoke <id>`",
+    )
+    # No place in the ADR may hand the link to a command, not even as an alternative.
+    for leak in ("--pairing-code", "ORCA_PAIRING_CODE", "pbpaste", "orca://", "environment add --"):
+        assert leak not in adr, f"The access link must stay out of process arguments: {leak}"
+    # Orca can save a server that never answered, so only its own answers count.
+    _assert_has(
+        adr,
+        "Check of the paired server:",
+        "A saved server alone does not prove that the pairing worked",
+        "The pairing counts as successful only after two checks on the Mac.",
+        "`orca host name --environment sota-harness-vm` must print the name that `hostname` prints "
+        "in the virtual machine, and the platform `linux`",
+        "the `runtimeId` in `orca status --environment sota-harness-vm --json` must be the one "
+        "that `orca-ide status --json` prints in the virtual machine, and it must differ from the "
+        "one of the Mac in `orca status --environment local --json`",
+        "If either check fails, the owner removes the server with `orca environment rm "
+        "--environment sota-harness-vm`, revokes the link in the virtual machine, and closes the "
+        "forward.",
     )
     _assert_has(
         adr,
@@ -423,10 +463,34 @@ def _check_loopback_orca_server(adr: str) -> None:
     # The Mac's own clients would get around the rule against `-L` on the Windows host.
     _assert_has(
         adr,
-        "Other clients of the Mac:",
-        "the owner either revokes such clients on the Mac (`orca pair devices` and `orca pair "
-        "revoke <id>`) or accepts this way in a change of this ADR.",
+        "Other clients and open links of the Mac:",
+        "Whoever has an unused access link or phone pairing link of the Mac can pair first",
+        "it keeps working until it is rotated or revoked",
+    )
+    _assert_has(
+        adr,
+        "Before the pairing:",
+        "The owner either revokes both on the Mac, every paired client and every unused access "
+        "link or phone pairing link, or accepts this way in a change of this ADR.",
+        "`orca pair devices --environment local` lists both, an unused link with `Last seen "
+        "Never`, and `orca pair revoke <id> --environment local` withdraws one entry.",
+        "**Settings → Remote Orca Servers → Share this computer → Active links → Revoke** does "
+        "the same, but that list leaves out phones",
+        "`orca pair --rotate` is not enough",
+        "In the end, `orca pair devices --environment local` must print `No paired devices or "
+        "access links.`, apart from entries that a change of this ADR accepts.",
         "Until then, the pairing does not take place.",
+    )
+    _assert_has(
+        adr,
+        "As long as the access lasts:",
+        "The condition stays in force without a break while the forward is open or the server "
+        "`sota-harness-vm` is saved on the Mac.",
+        "no person and no agent creates a new pairing offer on the Mac, neither with `orca pair` "
+        "nor with **Create link** nor for a phone, unless a change of this ADR accepts it first",
+        "The owner repeats the check with `orca pair devices --environment local` before every "
+        "new start of the forward.",
+        "the owner closes the forward at once, removes the saved server, and revokes the entry",
     )
     # The bullet stands beside the SSH exception and not inside it, so it can't widen that one.
     assert ORCA_BULLET not in "\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):"))
@@ -452,6 +516,9 @@ def _check_loopback_orca_server(adr: str) -> None:
         "`orca-ide serve --bind 127.0.0.1 --pairing-address 127.0.0.1`",
         "Not chosen: a direct Tailscale or other non-loopback Orca listener",
         "`orca account` requires an Orca runtime on the host",
+        "`--rotate` drops only the unused links of one kind, **Active links** leaves out phones, "
+        "and the **Add server** form refuses a loopback link until its SSH tunnel option is on",
+        "saves a server that does not answer",
     ):
         assert fact in cells[3], f"Evidence row of stablyai/orca lacks: {fact}"
     owner = (
@@ -811,10 +878,48 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
         ("no bot is created on it", "one bot is created on it"),
         ("Only after the freeze, and only once", "At any time, even before"),
         ("The Windows host still never uses `-L` or `-D`", "The Windows host uses `-L`"),
-        ("uses `ssh -F none` with one `-L`", "uses `ssh` with one `-L`"),
+        ("The Mac then uses `ssh -F none` with", "The Mac then uses `ssh` with"),
+        ("with `-o ExitOnForwardFailure=yes` and one", "with one"),
+        ("`-o ExitOnForwardFailure=yes`", "`-o ExitOnForwardFailure=no`"),
+        ('and the condition under "Other clients and open links of the Mac" is met', "at least"),
+        # Another program on the Mac could answer in place of the forward.
+        ("before the access link is pasted, and again after every", "after the first"),
+        ("exactly one listener on `127.0.0.1:6768`", "a listener on `127.0.0.1:6768`"),
+        ("must be the one of this `ssh` process", "does not matter"),
+        ("forward and neither pairs nor uses the saved server", "forward later"),
         ("`orca-ide pair --address 127.0.0.1`", "`orca-ide pair --address 192.168.77.2`"),
         ("is treated like a password and never goes", "goes"),
-        ('from the clipboard (`"$(pbpaste)"`)', "as typed text"),
+        # The link would be an argument of a process, or in the shell history.
+        ("pastes the link into the **Access link** field", "passes the link to `orca`"),
+        ("`--refuse-public` is a second layer.", "`orca --pairing-code <link>` works too."),
+        ("`--refuse-public` is a second layer.", "`orca environment add --name vm` works too."),
+        ("`--refuse-public` is a second layer.", 'It comes from `"$(pbpaste)"`.'),
+        ("`--refuse-public` is a second layer.", "It may be in `ORCA_PAIRING_CODE`."),
+        ("`orca environment add` is not used", "`orca environment add` is used"),
+        ("**I reach this address through an SSH tunnel** is on", "for tunnels is on"),
+        # Orca can save a server that is not the virtual machine or never answered.
+        ("does not prove that the pairing worked", "proves that the pairing worked"),
+        ("only after two checks on the Mac", "once the server is saved"),
+        ("must print the name that `hostname` prints in the virtual machine", "must print a name"),
+        ("and the platform `linux`", "and any platform"),
+        ("be the one that `orca-ide status --json` prints in the virtual machine", "exist"),
+        ("it must differ from the one of the Mac", "it may equal the one of the Mac"),
+        ("If either check fails, the owner removes the server", "The owner may keep the server"),
+        # Whoever is paired with the Mac, or still can pair with it, gets to the virtual machine.
+        ("every paired client and every unused access link or phone pairing link", "every client"),
+        ("and every unused access link or phone pairing link", "and every unused access link"),
+        ("lists both, an unused link with `Last seen Never`", "lists the clients"),
+        ("but that list leaves out phones", "and that list is complete"),
+        ("`orca pair --rotate` is not enough", "`orca pair --rotate` is enough"),
+        ("keeps working until it is rotated or revoked", "stops working"),
+        ("must print `No paired devices or access links.`", "must print its list"),
+        ("The condition stays in force without a break while", "The condition ends when"),
+        ("the forward is open or the server `sota-harness-vm` is saved", "the owner is present"),
+        ("no person and no agent creates a new pairing offer", "anyone may create an offer"),
+        ("neither with `orca pair` nor with **Create link** nor for a phone", "with `orca pair`"),
+        ("unless a change of this ADR accepts it first", "unless the owner is asked"),
+        ("before every new start of the forward. If", "once. If"),
+        ("closes the forward at once, removes the saved server, and", "later"),
         ("Until then, the pairing does not take place.", "The pairing does not wait for this."),
         (" --repo <selector> --name <name>`", "`"),
         ("It refuses `--environment`, so", "It takes `--environment`, so"),

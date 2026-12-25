@@ -1684,6 +1684,22 @@ HOST_BIND_EXCEPTIONS = (
     "independent out-of-band owner confirmation, an L11 maintenance window, the 15 ACL deny rules, "
     "and the 3 Defender Firewall blocks"
 )
+# These docs also name the IPv6 loopback address in the loopback rule. The others name only IPv4.
+IPV6_LOOPBACK_DOCS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    ".claude/agents/sota-architect.md",
+    ".claude/agents/adversarial-verifier.md",
+    ".claude/agents/upstream-researcher.md",
+)
+IPV6_LOOPBACK_RULE = re.compile(r"127\.0\.0\.1(?: / | or | \(or )::1(?=[;,)])")
+# Any IPv6 address with its prefix length, such as `::`, `::/0`, or `fd7a:115c:a1e0::1`.
+IPV6_ADDRESS = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f.]*(?:/\d+)?")
+# Private addresses of the guest network, and all of 100.64.0.0/10 (RFC 6598), which Tailscale uses.
+PRIVATE_ENDPOINT = re.compile(
+    r"(?<![\d.])(?:192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}"
+    r"(?:/\d+)?(?::[\d-]+)?"
+)
 # Wording from when there were fewer exceptions, or that would allow more of them.
 STALE_EXCEPTION_COUNT = re.compile(
     r"sole exception"
@@ -1714,6 +1730,18 @@ def _check_exception_doc(rel: str, text: str) -> None:
     assert len(named) == 1, f"Host-bind exceptions in {rel}: {len(named)} complete lists"
     assert "127.0.0.1" in named[0].partition(HOST_BIND_EXCEPTIONS)[0], (
         f"The host-bind exceptions in {rel} are not beside the loopback rule"
+    )
+    if rel in IPV6_LOOPBACK_DOCS:
+        assert IPV6_LOOPBACK_RULE.search(named[0].partition(HOST_BIND_EXCEPTIONS)[0]), (
+            f"The loopback rule in {rel} does not name ::1"
+        )
+    # `::` listens on every address, so it is no form of `::1`. A link target counts as well.
+    ipv6 = set(IPV6_ADDRESS.findall(text))
+    assert ipv6 <= {"::1"}, f"IPv6 address other than ::1 in {rel}: {sorted(ipv6)}"
+    # No other address or port of either exception, such as a second port of the guest.
+    endpoints = set(PRIVATE_ENDPOINT.findall(text))
+    assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, (
+        f"Endpoints outside the two host-bind exceptions in {rel}: {sorted(endpoints)}"
     )
     stale = STALE_EXCEPTION_COUNT.findall(plain)
     assert stale == [], f"Outdated number of exceptions in {rel}: {stale}"
@@ -2747,9 +2775,6 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             for line in text.splitlines()
         ), f"Incomplete ADR-0003 or ADR-0010 bind exception beside the loopback rule in {rel}"
         _check_exception_doc(rel, text)
-        # No other address or port of either exception, such as a second port of the guest.
-        endpoints = set(re.findall(r"(?:192\.168|100\.64)(?:\.\d+){2}(?:/\d+)?(?::[\d-]+)?", text))
-        assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, rel
     adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
     for sentence in (
         "This is the sole `L2` non-loopback host-bind exception, and it exists solely for paired "
@@ -2788,6 +2813,59 @@ def test_a_changed_exception_in_a_canonical_doc_is_refused(rel: str, old: str, n
     assert old in text
     with pytest.raises(AssertionError):
         _check_exception_doc(rel, text.replace(old, new))
+
+
+@pytest.mark.parametrize("rel", IPV6_LOOPBACK_DOCS)
+@pytest.mark.parametrize("new", ["::", "::/0", "::1/0", "[::]", "::2", "0:0:0:0:0:0:0:0"])
+def test_an_ipv6_wildcard_in_place_of_the_loopback_address_is_refused(rel: str, new: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    places = [match.start() for match in re.finditer("::1", text)]
+    assert places
+    # One changed place is enough, such as the host address of a published container port.
+    for start in places:
+        changed = f"{text[:start]}{new}{text[start + len('::1') :]}"
+        with pytest.raises(AssertionError, match="::1"):
+            _check_exception_doc(rel, changed)
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+def test_the_ipv6_loopback_address_is_required_where_a_doc_lists_it(rel: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert ("::1" in text) == (rel in IPV6_LOOPBACK_DOCS)
+    if rel in IPV6_LOOPBACK_DOCS:
+        with pytest.raises(AssertionError, match="does not name ::1"):
+            _check_exception_doc(rel, text.replace("::1", "localhost"))
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "100.90.0.7:6769",
+        # The first and the last address of the range, and the ends of each part of the pattern.
+        "100.64.0.0",
+        "100.69.1.2:6768",
+        "100.70.1.2:6768",
+        "100.99.1.2:22",
+        "100.100.100.100",
+        "100.119.1.2:6768",
+        "100.120.1.2:6768",
+        "100.127.255.255:6768",
+        "[a second runtime](http://100.90.0.7:6769)",
+        "192.168.77.3:22",
+        "[::]:6768",
+        "fd7a:115c:a1e0::7",
+    ],
+)
+def test_an_additional_endpoint_in_a_canonical_doc_is_refused(rel: str, extra: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    with pytest.raises(AssertionError, match="Endpoints outside|IPv6 address other than"):
+        _check_exception_doc(rel, f"{text}\nAlso {extra} is allowed.\n")
+
+
+def test_the_cgnat_pattern_ends_at_the_borders_of_the_range() -> None:
+    for outside in ("100.63.255.255", "100.128.0.0", "100.6.4.1", "1100.90.0.7", "10.100.90.0"):
+        assert PRIVATE_ENDPOINT.findall(outside) == [], outside
 
 
 def test_an_outdated_exception_count_beside_the_current_list_is_refused() -> None:
