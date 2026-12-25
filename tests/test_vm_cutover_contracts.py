@@ -64,6 +64,10 @@ ORCA = "/opt/orca-server/bin/orca-ide"
 ORCA_INSTALL = (
     f"{ORCA} serve service install --command {ORCA} --port 6768 --bind 127.0.0.1 --refuse-public"
 )
+# Every guest command needs the same profile, or an inherited variable picks another one.
+GUEST_ENV = (
+    "env -u ORCA_USER_DATA_PATH -u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT -u ORCA_DEV_USER_DATA_PATH"
+)
 ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
 # A named environment rejects an inherited pairing code, and an inherited profile path makes
 # Orca look it up in another profile. So these Mac commands clear all five variables.
@@ -92,7 +96,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "20910f292a244addc4e1f666a985d121968a84ac9c959f2613a59d46c04128de"
+REVIEWED_SHA256 = "6858c4644c7e26088563cf4277d0d5fcb120e4ecc28a90a91703f4b2cd46bc4b"
 
 
 def _decision(adr: str) -> str:
@@ -414,17 +418,18 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "ADR-0010",
             ADR,
             (
-                f"`{ORCA_INSTALL}`",
+                ORCA_INSTALL,
+                f"`{GUEST_ENV} {ORCA_INSTALL}`",
                 ORCA_ARCHIVE_SHA256,
                 "`127.0.0.1:6768`",
                 # Without `--environment local`, an inherited ORCA_ENVIRONMENT picks the server.
-                f"`{ORCA} pair --address 127.0.0.1:16768 --environment local`",
+                f"`{GUEST_ENV} {ORCA} pair --address 127.0.0.1:16768 --environment local`",
                 "`127.0.0.1:16768`",
                 "-L 127.0.0.1:16768:127.0.0.1:6768",
                 "with zero non-loopback Orca listeners on the Mac",
-                f"`{ORCA} pair devices --environment local`",
-                f"`{ORCA} pair revoke <id> --environment local`",
-                f"`{ORCA} status --environment local --json`",
+                f"`{GUEST_ENV} {ORCA} pair devices --environment local`",
+                f"`{GUEST_ENV} {ORCA} pair revoke <id> --environment local`",
+                f"`{GUEST_ENV} {ORCA} status --environment local --json`",
                 f"`{MAC_NAMED_ENV} orca host name --environment sota-harness-vm`",
                 f"`{MAC_NAMED_ENV} orca status --environment sota-harness-vm --json`",
                 f"`{MAC_NAMED_ENV} orca environment rm --environment sota-harness-vm`",
@@ -451,8 +456,9 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 "ORCA_DEV_USER_DATA_PATH",
                 "userDataPath",
                 "different `runtimeId`",
-                "env -u ORCA_USER_DATA_PATH -u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT "
-                "-u ORCA_DEV_USER_DATA_PATH",
+                f"`{GUEST_ENV}`",
+                f"`{GUEST_ENV} {ORCA} account`",
+                f"`{GUEST_ENV} {ORCA} serve reset-identity`",
                 "terminates any unauthorized guest terminal or agent processes",
                 'the owner also applies the complete guest recovery gate from "As long as the '
                 'access lasts" below before reopening the forward',
@@ -475,6 +481,57 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         for phrase in phrases:
             assert phrase in adr, f"{name} lacks: {phrase}"
         assert "--allow-public" not in adr, name
+    assert f"`{ORCA} " not in ADR, "ADR-0010 has a guest command without its profile environment"
+    for title, sentences in {
+        "User service:": (
+            "Every guest lifecycle step needs the same verified guest profile environment: service "
+            "installation, initial pairing, `status`, `pair devices`, `pair revoke`, account "
+            "management, and recovery with `serve reset-identity`.",
+            "gets an explicitly verified `ORCA_USER_DATA_PATH` that matches the data directory of "
+            "the intended guest server",
+        ),
+        "Loopback only:": (
+            "Before the initial pairing offer, the owner also confirms that this listener belongs "
+            "to the process of the verified guest runtime.",
+            "must report `runtime.reachable: true` and a nonempty `runtime.runtimeId` UUID, and "
+            "its `app.pid` must be the process ID that `ss -ltnp` shows for port `6768`",
+        ),
+        "Access link:": (
+            'Once the listener and status checks under "Loopback only" above have passed',
+            "from a fresh terminal opened by the restarted guest runtime or from an independent "
+            "shell",
+        ),
+        "Before the pairing:": (
+            # An offline answer has no runtime ID, which also differs from the recorded one.
+            "(1) While the intended runtime is running, `status --environment local --json` must "
+            "report `runtime.reachable` as `true` and `runtime.runtimeId` as a nonempty UUID.",
+            "again reports `runtime.reachable` as `true` and `runtime.runtimeId` as a nonempty "
+            "UUID, and that it is a different `runtimeId` than before the reset",
+            '`runtime.reachable: false`, `runtime.runtimeId: null`, and `_meta.runtimeId: "none"`',
+            "**Offline answers never count**, neither in step (1) nor in step (3)",
+            "for all subsequent pairing, `pair devices`, and `pair revoke` commands, and runs them "
+            "from a fresh terminal opened by the restarted runtime or from an independent shell",
+            "They never run from a terminal launched by the pre-reset Orca.",
+            "`RuntimeSourceFence.check()` rejects `pairing.createOffer` and other local RPCs from "
+            "there with `runtime_source_mismatch`, even though `status.get` still succeeds",
+        ),
+        "As long as the access lasts:": (
+            "a reachable runtime with a nonempty `runtimeId` UUID before the stop and after the "
+            "restart, a different `runtimeId` after the restart, and later commands only from a "
+            "fresh terminal or an independent shell",
+        ),
+        "Accounts and work:": (
+            'with the same verified guest profile environment as under "User service" above',
+        ),
+    }.items():
+        _assert_has(ADR, title, *sentences)
+    evidence = _evidence_row(ADR, "stablyai/orca")[1][0]
+    for source in (
+        "src/cli/runtime/status/status.ts",
+        "src/cli/runtime/connection/runtime-source-fence.ts",
+        "src/cli/server/serve-service.ts",
+    ):
+        assert f"https://github.com/stablyai/orca/blob/v1.4.319/{source})" in evidence, source
     # An access link works like a password, so no command may take or print it this way.
     # Only clearing the two variables is allowed, never setting them.
     for banned in (
