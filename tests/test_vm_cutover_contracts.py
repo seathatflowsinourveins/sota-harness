@@ -9,6 +9,7 @@ No test sees the Windows host or the virtual machine, so none of them proves wha
 import copy
 import hashlib
 import re
+import shlex
 import tomllib
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -93,9 +94,10 @@ ORCA_INSTALL = (
 # every address, so each command needs its own one.
 SERVE_BINDS = {"orca": "<tailscale-ip>", "orca-ide": "127.0.0.1"}
 SERVE_COMMAND = re.compile(
-    r"(?<![\w-])(orca(?:-ide)?)"
+    # The program, whose path may be in quotes.
+    r"(?<![\w-])(orca(?:-ide)?)[\"']?"
     # Options before `serve`, each with an optional value that is neither an option nor `serve`.
-    r"(?:[ \t]+-[A-Za-z-]\S*(?:[ \t]+(?!-|serve(?![\w-]))[^\s`;&|#]+)?)*"
+    r"((?:[ \t]+-[A-Za-z-]\S*(?:[ \t]+(?!-|serve(?![\w-]))[^\s`;&|#]+)?)*)"
     r"\s+serve(?![\w-])([^`\n;&|#]*)"
 )
 # These sentences only name the command. A bare command anywhere else counts as one to run.
@@ -581,6 +583,21 @@ def _check_loopback_orca_server(adr: str) -> None:
         assert kept in rows[0], f"The owner directive lacks: {kept}"
 
 
+def _shell_words(text: str) -> list[str]:
+    """Split a part of a command as a shell does, so that quotes can't hide an option or a value."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        # A quote without its partner, as in `bash -c "orca-ide serve"`, belongs to no word.
+        return re.sub(r"[\"']", "", text).split()
+
+
+def _option_values(words: list[str], option: str) -> list[str]:
+    """Return the values of `<option> <value>` and `<option>=<value>`, empty if one is missing."""
+    values = [value for word, value in zip(words, [*words[1:], ""], strict=True) if word == option]
+    return values + [word.partition("=")[2] for word in words if word.startswith(f"{option}=")]
+
+
 def _check_serve_binds(adr: str) -> None:
     """Fail unless every command that starts an Orca server has its own reviewed address and port.
 
@@ -590,22 +607,26 @@ def _check_serve_binds(adr: str) -> None:
     text = re.sub(r"\\\n\s*", " ", adr)
     for mention in SERVE_MENTIONS:
         text = text.replace(mention, "")
-    commands = [(m[0], m[1], m[2].split()) for m in SERVE_COMMAND.finditer(text)]
+    commands = [
+        (m[0], m[1], _shell_words(m[2]), _shell_words(m[3])) for m in SERVE_COMMAND.finditer(text)
+    ]
     assert commands, "No command that starts an Orca server"
-    for command, program, args in commands:
+    for command, program, options, args in commands:
         if args[:2] in (["service", "status"], ["service", "uninstall"]):
             continue
-        # The values of `--bind <address>` and of `--bind=<address>`.
-        binds = re.findall(r"(?<!\S)--bind(?:[ \t]+|=)(\S+)", command)
+        words = [*options, "serve", *args]
+        binds = _option_values(words, "--bind")
         assert binds == [SERVE_BINDS[program]], f"Wrong or missing --bind: {command}"
-        ports = re.findall(r"(?<!\S)--port(?:[ \t]+|=)(\S+)", command)
-        short_ports = re.findall(r"(?<!\S)-p(?:[ \t]+|=)?(\S+)", command)
+        ports = _option_values(words, "--port")
+        short_ports = [word for word in words if word.startswith("-p")]
         assert short_ports == [], f"Wrong or missing --port: {command}"
         # The exception of the Mac covers port 6768 only, so its command must name the port. So
         # must the installed service. Any other command in the virtual machine may leave it out.
-        if program == "orca" or args[:2] == ["service", "install"] or ports:
+        # Options may stand before, between, or after the words `service` and `install`.
+        is_service_install = "service" in args and "install" in args[args.index("service") + 1 :]
+        if program == "orca" or is_service_install or ports:
             assert ports == ["6768"], f"Wrong or missing --port: {command}"
-        pairing_addrs = re.findall(r"(?<!\S)--pairing-address(?:[ \t]+|=)(\S+)", command)
+        pairing_addrs = _option_values(words, "--pairing-address")
         if pairing_addrs:
             assert set(pairing_addrs) == {"127.0.0.1"}, f"Wrong --pairing-address: {command}"
 
@@ -1103,6 +1124,14 @@ def test_a_wider_orca_server_in_adr_0003_is_refused(old: str, new: str) -> None:
         "`orca --port 6768 serve service install --refuse-public`",
         "`orca-ide --port 6768 serve service install --refuse-public`",
         "`orca -p 6768 serve --refuse-public`",
+        # Quotes around the program or an option must not hide the command or the option.
+        '`"/opt/orca-server/bin/orca-ide" serve --port 6768`',
+        "`'/opt/orca-server/bin/orca-ide' serve --port 6768`",
+        '`"orca" serve --port 6768`',
+        '`"/opt/orca-server/bin/orca-ide" --port 6768 serve --refuse-public`',
+        '`orca-ide serve --bind "0.0.0.0"`',
+        '`orca-ide serve --bind 127.0.0.1 "--bind=0.0.0.0"`',
+        "`bash -c \"orca-ide serve --bind 127.0.0.1 '--bind=0.0.0.0'\"`",
         "\n```bash\norca-ide serve \\\n  --port 6768\n```",
         "\n```bash\norca-ide serve --bind 127.0.0.1 && orca-ide serve --port 6769\n```",
     ],
@@ -1132,6 +1161,11 @@ def test_a_serve_command_without_its_own_bind_is_refused(adr: str, command: str)
                 "`orca-ide serve -p 6768 --bind 127.0.0.1`",
                 "`orca-ide --port 6769 serve --bind 127.0.0.1`",
                 "`orca-ide serve service install --bind 127.0.0.1`",
+                # An option on either side of `service` must not hide the installation.
+                "`orca-ide serve --bind 127.0.0.1 service install --refuse-public`",
+                "`orca-ide serve service --bind 127.0.0.1 install --refuse-public`",
+                "`orca-ide --bind 127.0.0.1 serve service install --refuse-public`",
+                "`orca-ide serve --bind 127.0.0.1 --port '6769'`",
             )
         ),
         *(
@@ -1162,6 +1196,9 @@ def test_a_serve_command_with_another_port_or_pairing_address_is_refused(
         "`orca serve --port 6768 --bind <tailscale-ip> --refuse-public`",
         "`orca --port 6768 --bind <tailscale-ip> serve --refuse-public`",
         "`orca serve --port=6768 --bind=<tailscale-ip>`",
+        '`"/opt/orca-server/bin/orca-ide" serve --bind "127.0.0.1" --port="6768"`',
+        "`'orca' serve --port '6768' --bind '<tailscale-ip>'`",
+        "`orca-ide serve --bind 127.0.0.1 --port 6768 service install --refuse-public`",
         "\n```bash\n/opt/orca-server/bin/orca-ide serve \\\n  --bind 127.0.0.1\n```",
     ],
 )

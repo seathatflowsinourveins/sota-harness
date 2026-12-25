@@ -1700,6 +1700,9 @@ IPV6_CANDIDATE = re.compile(r"(?<![\w:])((?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f.]*)
 IPV4_ADDRESS = re.compile(r"[\w.-]*\d\.\d+\.\d+\.\d[\w-]*(?:\.[\w-]+)*(?:/\d+)?")
 # A whole match of this form, such as `v10.4.0.0`, is a version tag and no address.
 VERSION_TAG = re.compile(r"[vV]\d+\.\d+\.\d+\.\d+")
+# Such a tag within a text, but only if it stands alone: neither `v100.100.0.0.nip.io` nor
+# `v100.100.0.0:6768` counts.
+VERSION_TOKEN = re.compile(r"(?<![\w.-])[vV]\d+\.\d+\.\d+\.\d+(?!(?:\.\w|[\w:/-]))")
 # These docs also say which host address a published container port may name.
 CONTAINER_PORT_DOCS = ("AGENTS.md", "REVIEW.md")
 CONTAINER_PORT_RULE = "every published port names 127.0.0.1 or ::1 as its host address, and"
@@ -1773,20 +1776,21 @@ def _check_exception_doc(rel: str, text: str) -> None:
     # `::` listens on every address, so it is no form of `::1`. A link target counts as well.
     ipv6 = _ipv6_addresses(text)
     assert ipv6 <= {"::1"}, f"IPv6 address other than ::1 in {rel}: {sorted(ipv6)}"
+    # The host of a link counts as well, but not its path, which may hold a version. A target
+    # without a host counts as a whole.
+    targets = re.findall(r"\]\(([^)]+)\)", text)
+    hosts = [_link_host(target) for target in targets]
     # No other address or port of either exception, such as a second port of the guest.
-    endpoints = set(PRIVATE_ENDPOINT.findall(text))
+    endpoints = set(PRIVATE_ENDPOINT.findall(VERSION_TOKEN.sub("", "\n".join((plain, *hosts)))))
     assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, (
         f"Endpoints outside the two host-bind exceptions in {rel}: {sorted(endpoints)}"
     )
-    # Only the reviewed sentences may name another IPv4 address. The host of a link counts as well,
-    # but not its path, which may hold a version. A target without a host counts as a whole.
+    # Only the reviewed sentences may name another IPv4 address.
     if rel in CONTAINER_PORT_DOCS:
         assert plain.count(CONTAINER_PORT_RULE) == 1, f"Published container ports in {rel}"
     rest = plain.replace(HOST_BIND_EXCEPTIONS, "")
     if rel == "REVIEW.md":
         rest = rest.replace("**", "").replace(WILDCARD_BAN, "", 1)
-    targets = re.findall(r"\]\(([^)]+)\)", text)
-    hosts = [_link_host(target) for target in targets]
     ipv4 = {
         match
         for match in IPV4_ADDRESS.findall("\n".join((rest, *hosts)))
@@ -2802,6 +2806,20 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
             )
 
 
+def _check_adr_0003_bind_exception(adr: str) -> None:
+    """Fail unless ADR-0003 states the reviewed sentences of both host-bind exceptions."""
+    for sentence in (
+        "- **Mac Orca paired-runtime bind exception:** the Orca runtime on the Mac may listen on "
+        "port `6768` of the host's private Tailscale `utun` interface (CGNAT `100.64.0.0/10`), "
+        "never on `0.0.0.0` or a LAN address.",
+        "This is the sole `L2` non-loopback host-bind exception, and it exists solely for paired "
+        "Mac↔WSL remote orchestration.",
+        "The only other host-bind exception is at `L10`: the key-only SSH server of "
+        "`SOTA-Harness-VM` on `192.168.77.2:22`,",
+    ):
+        assert sentence in adr, f"ADR-0003 lacks: {sentence}"
+
+
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     required_parts = (
         "127.0.0.1",
@@ -2826,13 +2844,23 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         ), f"Incomplete ADR-0003 or ADR-0010 bind exception beside the loopback rule in {rel}"
         _check_exception_doc(rel, text)
     adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
-    for sentence in (
-        "This is the sole `L2` non-loopback host-bind exception, and it exists solely for paired "
-        "Mac↔WSL remote orchestration.",
-        "The only other host-bind exception is at `L10`: the key-only SSH server of "
-        "`SOTA-Harness-VM` on `192.168.77.2:22`,",
-    ):
-        assert sentence in adr, f"ADR-0003 lacks: {sentence}"
+    _check_adr_0003_bind_exception(adr)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("100.64.0.0/10", "100.64.0.0/8"),
+        ("port `6768`", "port `6769`"),
+        ("192.168.77.2:22", "192.168.77.2:2222"),
+    ],
+)
+def test_a_changed_bind_exception_in_adr_0003_is_refused(old: str, new: str) -> None:
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
+    _check_adr_0003_bind_exception(adr)
+    assert old in adr
+    with pytest.raises(AssertionError, match="ADR-0003 lacks"):
+        _check_adr_0003_bind_exception(adr.replace(old, new))
 
 
 @pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
@@ -2927,7 +2955,10 @@ def test_a_wider_bind_policy_at_one_site_is_refused(
 def test_an_address_of_an_exception_outside_its_clause_is_refused(rel: str, extra: str) -> None:
     text = (REPO_ROOT / rel).read_text(encoding="utf-8")
     for line in (f"Orca may use `{extra}`.", f"[another service](http://{extra})"):
-        with pytest.raises(AssertionError, match=r"IPv4 address other than 127\.0\.0\.1"):
+        # The host of the link to the CGNAT range is a bare `100.64.0.0`, which is no exception.
+        with pytest.raises(
+            AssertionError, match=r"Endpoints outside|IPv4 address other than 127\.0\.0\.1"
+        ):
             _check_exception_doc(rel, f"{text}\n{line}\n")
 
 
@@ -2939,6 +2970,11 @@ def test_an_address_of_an_exception_outside_its_clause_is_refused(rel: str, extr
         "The Windows package is V10.4.0.0.",
         "[Windows OpenSSH](https://github.com/PowerShell/openssh-portable/blob/v10.4.0.0/ssh.c)",
         "[tag](https://example.com/releases/tag/10.4.0.0)",
+        # Version tags that look like an address of a private range.
+        "The package is v100.100.0.0.",
+        "The package is v192.168.1.1.",
+        "[tag](https://example.com/releases/tag/v100.80.1.7)",
+        "[tag](https://example.com/releases/tag/100.80.1.7)",
     ],
 )
 def test_a_version_with_four_parts_is_not_an_ipv4_address(rel: str, line: str) -> None:
@@ -3016,6 +3052,10 @@ def test_the_ipv6_loopback_address_is_required_where_a_doc_lists_it(rel: str) ->
         "100.120.1.2:6768",
         "100.127.255.255:6768",
         "[a second runtime](http://100.90.0.7:6769)",
+        # A version tag is only exempt when it stands alone.
+        "v100.100.0.0.nip.io",
+        "v100.100.0.0:6768",
+        "100.100.0.0",
         "192.168.77.3:22",
         "[::]:6768",
         "fd7a:115c:a1e0::7",
