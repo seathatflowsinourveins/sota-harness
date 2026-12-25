@@ -19,8 +19,9 @@ from test_harness_contracts import REPO_ROOT, _clean_just_env, _loads_yaml_stric
 
 ORCA_YAML = REPO_ROOT / "orca.yaml"
 JUSTFILE = REPO_ROOT / "justfile"
-# Inherited variables that could redirect `uv` to another project, environment, Python or config
-# file, or change what a sync installs. `justfile` and `mise.toml` both drop them, in this order.
+# Inherited variables that could redirect `uv` to another project, environment or Python, hide the
+# caller's uv config, or change what a sync installs. `justfile` and `mise.toml` both drop them, in
+# this order. Both keep UV_CONFIG_FILE, so a caller's own config, such as `offline = true`, applies.
 UNEXPORTED_UV_VARS = (
     "UV_PROJECT_ENVIRONMENT",
     "UV_PROJECT",
@@ -37,7 +38,6 @@ UNEXPORTED_UV_VARS = (
     "UV_MANAGED_PYTHON",
     "UV_NO_MANAGED_PYTHON",
     "UV_PYTHON_DOWNLOADS",
-    "UV_CONFIG_FILE",
     "UV_NO_CONFIG",
     "UV_NO_PROJECT",
     "UV_NO_INSTALL_WORKSPACE",
@@ -116,13 +116,29 @@ def _mise_uv() -> str | None:
     return None
 
 
+# Host settings that are legitimate but would change what the probes print, run or cache.
+CLEARED_HOST_VARS = (
+    "JUST_QUIET",
+    "UV_NO_CACHE",
+    "JUST_DRY_RUN",
+    "JUST_NO_DEPS",
+    "JUST_DOTENV_COMMAND",
+    "JUST_DOTENV_PATH",
+    "JUST_DOTENV_FILENAME",
+    "JUST_JUSTFILE",
+    "JUST_WORKING_DIRECTORY",
+    "UV_CONFIG_FILE",
+)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep mise off its real trust store and installs, and put real tools, not shims, on PATH."""
     trusted = ((tmp_path / "work").resolve(), REPO_ROOT.resolve())
     monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", os.pathsep.join(map(str, trusted)))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.delenv("MISE_STATE_DIR", raising=False)
+    for name in ("MISE_STATE_DIR", *CLEARED_HOST_VARS):
+        monkeypatch.delenv(name, raising=False)
     for name in ("MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL"):
         monkeypatch.setenv(name, "false")
     uv = _mise_uv() or shutil.which("uv")
@@ -146,7 +162,6 @@ def _uv_overrides(tmp_path: Path, ext_venv: Path) -> dict[str, str]:
         "UV_PYTHON": "3.12",
         "UV_PYTHON_PREFERENCE": "only-managed",
         "UV_PYTHON_DOWNLOADS": "automatic",
-        "UV_CONFIG_FILE": str(tmp_path / "nonexistent.toml"),
     }
     assert tuple(overrides) == UNEXPORTED_UV_VARS
     return overrides
@@ -228,7 +243,7 @@ def test_just_sync_and_mise_env_lockstep() -> None:
     mise_env = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["env"]
     # `false` makes mise unset a variable. The integer 0 would equal False but set it to "0".
     assert all(value is False for value in mise_env.values())
-    assert tuple(mise_env) == (*UNEXPORTED_UV_VARS, "JUST_DRY_RUN")
+    assert tuple(mise_env) == UNEXPORTED_UV_VARS
     mise_lock = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))
     assert mise_lock["tools"]["python"][0]["version"] == LOCKED_PYTHON
     # An explicit workspace root stops uv from adopting a workspace in a parent directory.
@@ -274,7 +289,7 @@ def test_setup_ignores_enclosing_uv_workspace(tmp_path: Path) -> None:
 
 
 def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None:
-    work, _ = _project_copy(tmp_path)
+    work, _ = _project_copy(tmp_path, "mise.toml", "mise.lock")
     base = _clean_just_env()
     for name in ("UV_OFFLINE", "UV_CACHE_DIR", "XDG_CACHE_HOME"):
         base.pop(name, None)
@@ -285,6 +300,29 @@ def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None
     for offline in ({"XDG_CONFIG_HOME": str(xdg_config)}, {"UV_OFFLINE": "1"}):
         res = _just_probe(tmp_path, work, f"{UV_SYNC_COMMAND} --show-settings", base | offline)
         assert "connectivity: Offline" in res.stdout, offline
+
+    # UV_CONFIG_FILE replaces the project's [tool.uv] settings, so without the same `exclude-newer`
+    # `--locked` would reject uv.lock. The command line still wins over `only-managed`.
+    cfg_file = tmp_path / "uv-offline.toml"
+    cfg_file.write_text(
+        'offline = true\npython-preference = "only-managed"\nexclude-newer = "7 days"\n',
+        encoding="utf-8",
+    )
+    mise_cfg = tmp_path / "mise-cfg"
+    mise_cfg.mkdir()
+    env = base | {"UV_CONFIG_FILE": str(cfg_file), "MISE_CONFIG_DIR": str(mise_cfg)}
+
+    def through_just(command: str) -> str:
+        return _just_probe(tmp_path, work, command, env).stdout
+
+    def through_mise(command: str) -> str:
+        res = _run([_mise(), "exec", "--", *shlex.split(command)], work, env)
+        assert res.returncode == 0, res.stderr
+        return res.stdout
+
+    for through in (through_just, through_mise):
+        assert "connectivity: Offline" in through(f"{UV_SYNC_COMMAND} --show-settings")
+        _assert_targets_own_venv(through(DRY_RUN_COMMAND), work)
 
     ro_home = tmp_path / "ro-home"
     ro_home.mkdir()
@@ -311,7 +349,7 @@ def test_mise_env_blocks_global_mise_uv_overrides_in_sync_and_uv_run(tmp_path: P
     cfg.mkdir()
     shims.mkdir()
     (cfg / "config.toml").write_text(
-        f'[env]\nUV_PROJECT_ENVIRONMENT = {json.dumps(str(ext_venv))}\nJUST_DRY_RUN = "true"\n',
+        f"[env]\nUV_PROJECT_ENVIRONMENT = {json.dumps(str(ext_venv))}\n",
         encoding="utf-8",
     )
     # The autouse fixture has already isolated mise's state and trusted `work` and REPO_ROOT.
@@ -324,9 +362,18 @@ def test_mise_env_blocks_global_mise_uv_overrides_in_sync_and_uv_run(tmp_path: P
     assert not (ext_venv / "bin").exists()
 
     (shims / "just").symlink_to(_mise())
+    dry_run_env = shim_env | {"JUST_DRY_RUN": "true"}
+    # mise.toml must not drop JUST_DRY_RUN for the whole project: a caller's preview stays one.
+    marker, marker_just = tmp_path / "marker", tmp_path / "marker.just"
+    marker_just.write_text(f"touch:\n    touch {shlex.quote(str(marker))}\n", encoding="utf-8")
+    preview = [str(shims / "just"), "--justfile", str(marker_just), "--working-directory", "."]
+    res = _run([*preview, "touch"], work, dry_run_env)
+    assert res.returncode == 0, res.stderr
+    assert str(marker) in res.stderr
+    assert not marker.exists()
+    # Only orca.yaml's own `env -u` drops it, so the setup still runs and refuses the link.
     (work / ".venv").symlink_to(ext_venv)
-    just_sync = ["/bin/sh", "-c", JUST_SYNC_COMMAND]
-    res = _run(just_sync, work, shim_env | {"JUST_DRY_RUN": "true"})
+    res = _run(["/bin/sh", "-c", SETUP_COMMAND], work, dry_run_env)
     _assert_refused_linked_venv(res, ext_venv)
 
     repo_venv = REPO_ROOT / ".venv"
