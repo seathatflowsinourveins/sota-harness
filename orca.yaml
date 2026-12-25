@@ -1,0 +1,3 @@
+scripts:
+  setup: uv sync --locked --all-groups --no-progress
+setupAgentStartupPolicy: wait-for-setup
