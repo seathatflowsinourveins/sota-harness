@@ -64,10 +64,12 @@ ORCA = "/opt/orca-server/bin/orca-ide"
 ORCA_INSTALL = (
     f"{ORCA} serve service install --command {ORCA} --port 6768 --bind 127.0.0.1 --refuse-public"
 )
-# Every guest command needs the same profile, or an inherited variable picks another one.
-GUEST_ENV = (
+MAC_ENV = (
     "env -u ORCA_USER_DATA_PATH -u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT -u ORCA_DEV_USER_DATA_PATH"
 )
+# Every guest command needs the same profile, or an inherited variable picks another one. Orca
+# reads XDG_CONFIG_HOME for its default profile on Linux, but not on macOS.
+GUEST_ENV = f"{MAC_ENV} -u XDG_CONFIG_HOME"
 ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
 # A named environment rejects an inherited pairing code, and an inherited profile path makes
 # Orca look it up in another profile. So these Mac commands clear all five variables.
@@ -96,7 +98,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "6858c4644c7e26088563cf4277d0d5fcb120e4ecc28a90a91703f4b2cd46bc4b"
+REVIEWED_SHA256 = "90253f33a1af460c53070cfdcce733b46be6d10c3be2c31dbd799e925a582cc2"
 
 
 def _decision(adr: str) -> str:
@@ -457,7 +459,9 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 "userDataPath",
                 "different `runtimeId`",
                 f"`{GUEST_ENV}`",
-                f"`{GUEST_ENV} {ORCA} account`",
+                f"`{GUEST_ENV} {ORCA} account add`",
+                f"`{GUEST_ENV} {ORCA} account list`",
+                f"`{GUEST_ENV} {ORCA} account select --agent <agent> --account <id>`",
                 f"`{GUEST_ENV} {ORCA} serve reset-identity`",
                 "terminates any unauthorized guest terminal or agent processes",
                 'the owner also applies the complete guest recovery gate from "As long as the '
@@ -472,7 +476,7 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 "port `6768`",
                 "CGNAT `100.64.0.0/10`",
                 "`orca serve --port 6768 --bind <tailscale-ip> --no-pairing --refuse-public`",
-                f"`{ORCA_INSTALL}`",
+                f"`{GUEST_ENV} {ORCA_INSTALL}`",
                 "`127.0.0.1:6768`",
                 f"`{GUEST_IP}:22`",
             ),
@@ -481,7 +485,14 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         for phrase in phrases:
             assert phrase in adr, f"{name} lacks: {phrase}"
         assert "--allow-public" not in adr, name
-    assert f"`{ORCA} " not in ADR, "ADR-0010 has a guest command without its profile environment"
+        assert f"`{ORCA} " not in adr, f"{name} has a guest command without its environment"
+        assert f"{MAC_ENV} {ORCA}" not in adr, f"{name} has a guest command with the Mac prefix"
+        assert "XDG_CONFIG_HOME orca " not in adr, f"{name} has a Mac command with the guest prefix"
+    # Without a subcommand, `account` only prints help and exits 0.
+    assert f"`{GUEST_ENV} {ORCA} account`" not in ADR
+    # `status --json` prints the whole response, so these fields sit under `result`.
+    bare_paths = r"(?<!result\.)\b(?:runtime\.(?:reachable|runtimeId)|app\.pid)\b"
+    assert re.findall(bare_paths, ADR) == []
     for title, sentences in {
         "User service:": (
             "Every guest lifecycle step needs the same verified guest profile environment: service "
@@ -489,25 +500,39 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "management, and recovery with `serve reset-identity`.",
             "gets an explicitly verified `ORCA_USER_DATA_PATH` that matches the data directory of "
             "the intended guest server",
+            f"every such command is prefixed with `{GUEST_ENV}`",
+            "`getPlatformUserDataPath()` puts the default profile into `$XDG_CONFIG_HOME/orca`",
         ),
         "Loopback only:": (
             "Before the initial pairing offer, the owner also confirms that this listener belongs "
             "to the process of the verified guest runtime.",
-            "must report `runtime.reachable: true` and a nonempty `runtime.runtimeId` UUID, and "
-            "its `app.pid` must be the process ID that `ss -ltnp` shows for port `6768`",
+            "must report `result.runtime.reachable: true` and a nonempty "
+            "`result.runtime.runtimeId` UUID, and its `result.app.pid` must be the process ID that "
+            "`ss -ltnp` shows for port `6768`",
         ),
         "Access link:": (
             'Once the listener and status checks under "Loopback only" above have passed',
             "from a fresh terminal opened by the restarted guest runtime or from an independent "
             "shell",
         ),
+        "Check of the paired server:": (
+            f"the `result.runtime.runtimeId` in `{MAC_NAMED_ENV} orca status --environment "
+            "sota-harness-vm --json` must be the one that",
+            'with the `result.app.pid` check from "Before the pairing" below',
+        ),
         "Before the pairing:": (
+            f"every command of this procedure on the Linux guest is prefixed with `{GUEST_ENV}`, "
+            f"which clears all four variables, and every one on the Mac with `{MAC_ENV}`, which "
+            "clears the three `ORCA_*` variables, because macOS ignores `XDG_CONFIG_HOME`.",
             # An offline answer has no runtime ID, which also differs from the recorded one.
             "(1) While the intended runtime is running, `status --environment local --json` must "
-            "report `runtime.reachable` as `true` and `runtime.runtimeId` as a nonempty UUID.",
-            "again reports `runtime.reachable` as `true` and `runtime.runtimeId` as a nonempty "
-            "UUID, and that it is a different `runtimeId` than before the reset",
-            '`runtime.reachable: false`, `runtime.runtimeId: null`, and `_meta.runtimeId: "none"`',
+            "report `result.runtime.reachable` as `true` and `result.runtime.runtimeId` as a "
+            "nonempty UUID.",
+            "on the Mac also confirms that `result.app.pid` matches the intended desktop process",
+            "again reports `result.runtime.reachable` as `true` and `result.runtime.runtimeId` as "
+            "a nonempty UUID, and that it is a different `runtimeId` than before the reset",
+            "`result.runtime.reachable: false`, `result.runtime.runtimeId: null`, and "
+            '`_meta.runtimeId: "none"`',
             "**Offline answers never count**, neither in step (1) nor in step (3)",
             "for all subsequent pairing, `pair devices`, and `pair revoke` commands, and runs them "
             "from a fresh terminal opened by the restarted runtime or from an independent shell",
@@ -522,16 +547,23 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         ),
         "Accounts and work:": (
             'with the same verified guest profile environment as under "User service" above',
+            "A bare `account` only prints help and exits `0`",
         ),
     }.items():
         _assert_has(ADR, title, *sentences)
-    evidence = _evidence_row(ADR, "stablyai/orca")[1][0]
+    cells = _evidence_row(ADR, "stablyai/orca")[1]
+    evidence = cells[0]
     for source in (
         "src/cli/runtime/status/status.ts",
         "src/cli/runtime/connection/runtime-source-fence.ts",
         "src/cli/server/serve-service.ts",
+        "src/cli/output/command-result-output.ts",
+        "src/cli/runtime/profile/metadata.ts",
+        "src/cli/specs/account.ts",
     ):
         assert f"https://github.com/stablyai/orca/blob/v1.4.319/{source})" in evidence, source
+    envelope = "`runtime.*` and `app.*` sit under `result`, while `_meta.runtimeId` is top-level"
+    assert envelope in cells[3]
     # An access link works like a password, so no command may take or print it this way.
     # Only clearing the two variables is allowed, never setting them.
     for banned in (
