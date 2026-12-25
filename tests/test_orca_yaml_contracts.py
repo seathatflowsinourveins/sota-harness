@@ -40,11 +40,16 @@ UNEXPORTED_UV_VARS = (
 LOCKED_PYTHON = "3.13.18"
 SETUP_COMMAND = (
     'test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && '
-    'case "$uv" in */shims/*) exit 1;; esac && '
-    'case "$(readlink "$uv" 2>/dev/null || true)" in mise|*/mise) exit 1;; esac && '
+    'real_uv="$(realpath "$uv")" && '
+    'case "$uv" in */shims/*|mise|*/mise) exit 1;; esac && '
+    'case "$real_uv" in */shims/*|mise|*/mise) exit 1;; esac && '
+    'py="$(mise where python@3.13.18 2>/dev/null || true)" && '
+    '{ test -x "${py:+$py/bin/python}" && py="$py/bin/python" || py=3.13.18; } && '
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    '${XDG_DATA_HOME:+"XDG_DATA_HOME=$XDG_DATA_HOME"} '
+    '${MISE_DATA_DIR:+"MISE_DATA_DIR=$MISE_DATA_DIR"} '
     '${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} '
-    '"$uv" sync --python 3.13.18 --python-preference only-system '
+    '"$real_uv" sync --python "$py" --python-preference only-system '
     "--locked --all-groups --no-progress"
 )
 EXPECTED_ORCA_YAML = (
@@ -263,8 +268,19 @@ def test_setup_command_refuses_unresolved_mise_shim(tmp_path: Path) -> None:
     _write_stub(tmp_path / "bin" / "mise", body)
     plain_dir.mkdir()
     (plain_dir / "uv").symlink_to(tmp_path / "bin" / "mise")
+    # Links that reach mise or a shim only through a second link are refused too.
+    indirect_mise, shims_link, indirect_shim = (
+        tmp_path / name for name in ("indirect_mise", "shims_link", "indirect_shim")
+    )
+    for link_dir, target in (
+        (shims_link, tmp_path / "bin" / "mise"),
+        (indirect_mise, shims_link / "uv"),
+        (indirect_shim, shims / "uv"),
+    ):
+        link_dir.mkdir()
+        (link_dir / "uv").symlink_to(target)
     command = ["/bin/sh", "-c", f"{SETUP_COMMAND} --offline --dry-run --output-format json"]
-    for stub_dir in (shims, plain_dir):
+    for stub_dir in (shims, plain_dir, indirect_mise, indirect_shim):
         env = os.environ | {"PATH": f"{stub_dir}:/usr/bin:/bin"}
         res = subprocess.run(
             command, cwd=work, env=env, capture_output=True, text=True, check=False
@@ -278,6 +294,39 @@ def test_setup_command_refuses_unresolved_mise_shim(tmp_path: Path) -> None:
     python_dir = Path(sys.base_prefix) / "bin"
     data = _dry_run_setup(work, os.environ | {"PATH": f"{standalone}:{python_dir}:/usr/bin:/bin"})
     assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
+
+
+def test_setup_command_preserves_custom_mise_data_dirs(tmp_path: Path) -> None:
+    work, _ = _project_copy(tmp_path)
+    mise_bin = shutil.which("mise")
+    assert mise_bin is not None
+    base_python = Path(sys.base_prefix)
+    xdg_dir, mise_dir = tmp_path / "xdg data", tmp_path / "mise data"
+    for data_dir in (xdg_dir / "mise", mise_dir):
+        installs = data_dir / "installs" / "python"
+        installs.mkdir(parents=True)
+        (installs / LOCKED_PYTHON).symlink_to(base_python)
+    # This PATH lacks the locked Python, so only `mise where` in the custom directory finds it.
+    bin_a = tmp_path / "bin-a"
+    bin_a.mkdir()
+    (bin_a / "uv").symlink_to(_real_uv())
+    (bin_a / "mise").symlink_to(mise_bin)
+    # Without mise on PATH, uv runs this wrapper, which needs both variables to pass `env -i`.
+    shim_only_bin = tmp_path / "shim-only-bin"
+    _write_stub(
+        shim_only_bin / "python3.13",
+        f'[ "$XDG_DATA_HOME" = {shlex.quote(str(xdg_dir))} ] && '
+        f'[ "$MISE_DATA_DIR" = {shlex.quote(str(mise_dir))} ] || exit 1\n'
+        f'exec {shlex.quote(str(base_python / "bin" / "python3.13"))} "$@"\n',
+    )
+    (shim_only_bin / "uv").symlink_to(_real_uv())
+    xdg, mise = {"XDG_DATA_HOME": str(xdg_dir)}, {"MISE_DATA_DIR": str(mise_dir)}
+    base_env = {k: v for k, v in os.environ.items() if k not in xdg | mise}
+    for bin_dir, data_dirs in ((bin_a, xdg), (bin_a, mise), (shim_only_bin, xdg | mise)):
+        env = base_env | {"PATH": f"{bin_dir}:/usr/bin:/bin", "MISE_PYTHON_VERSION": "3.12"}
+        data = _dry_run_setup(work, env | data_dirs)
+        assert data["sync"]["environment"]["python"]["version"] == LOCKED_PYTHON, data_dirs
+        assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve(), data_dirs
 
 
 def test_setup_command_preserves_uv_offline(tmp_path: Path) -> None:
