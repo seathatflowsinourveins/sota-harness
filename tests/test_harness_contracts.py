@@ -2192,6 +2192,48 @@ def test_configs_parse_and_stay_loopback_only() -> None:
                 assert assertion["type"] in {"contains", "not-contains"}, rel
 
 
+def test_freeze_date_and_signal_in_canonical_docs() -> None:
+    date = CANONICAL_FREEZE_LIFT_NOT_BEFORE
+    repo_ref = "seathatflowsinourveins/noesis#622"
+    checks = (
+        (
+            "HANDOFF_BOOTSTRAP.md",
+            f"({date} at the earliest, and only after the freeze-lift "
+            f"{CANONICAL_FREEZE_LIFT_SIGNAL}, not by the clock alone)",
+        ),
+        (
+            "docs/index.md",
+            f"under freeze until `{date}` at the earliest, ending only with the "
+            f"freeze-lift comment on `{repo_ref}`, not by the clock alone",
+        ),
+        (
+            ".claude/agents/sota-architect.md",
+            f"freeze until `{date}` at the earliest, ending only with the "
+            f"freeze-lift comment on `{repo_ref}`, not by the clock alone)",
+        ),
+    )
+    for rel, clause in checks:
+        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+        assert any(clause in line for line in lines), (
+            f"Missing canonical freeze clause {clause!r} in {rel}"
+        )
+    adr_lines = (
+        (REPO_ROOT / "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    wording_prefix = (
+        f"- **Wording:** Its first line is exactly `{CANONICAL_FREEZE_LIFT_FIRST_LINE}`."
+    )
+    assert any(line.lstrip().startswith(wording_prefix) for line in adr_lines), (
+        "Missing canonical **Wording:** line in ADR-0010"
+    )
+    date_prefix = f"- **Date:** It was posted on or after `{date}`."
+    assert any(line.lstrip().startswith(date_prefix) for line in adr_lines), (
+        "Missing canonical **Date:** line in ADR-0010"
+    )
+
+
 def test_zero_personal_home_literals_tracked_only() -> None:
     bad_homes = ("/Us" + "ers/", "/ho" + "me/")
     hits: list[str] = []
