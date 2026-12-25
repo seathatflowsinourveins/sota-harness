@@ -9,6 +9,7 @@ each error, and PyYAML quotes the file in its messages. So the text stays inside
 _orca_yaml_problems and _sync_problems, which describe a problem in fixed words.
 """
 
+import contextlib
 import errno
 import json
 import os
@@ -17,13 +18,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import FunctionType
 
 import pytest
 import yaml
 
-from test_harness_contracts import REPO_ROOT, _clean_just_env, _loads_yaml_strict
+from test_harness_contracts import REPO_ROOT, _clean_just_env, _loads_yaml_strict, _stub_parent
 
 ORCA_YAML = REPO_ROOT / "orca.yaml"
 JUSTFILE = REPO_ROOT / "justfile"
@@ -71,6 +73,8 @@ SET_SHELL = 'set shell := ["bash", "-euo", "pipefail", "-c"]\n'
 BASE_JUSTFILE = f"{SET_SHELL}\nlint:\n    true\n\nsync:\n    {SETUP_COMMAND}\n"
 PYTEST_CONFIG = '[tool.pytest.ini_options]\npythonpath = ["tests"]\n'
 MARKER = "SYNTHETIC_API_KEY_MARKER"
+# The pytest options that print the most.
+LOUD_OPTIONS = ("-vvv", "--showlocals", "--full-trace")
 VALID_DUMP = {
     "settings": EXPECTED_SETTINGS,
     "assignments": {},
@@ -126,17 +130,22 @@ def _orca_yaml_problems(path: Path) -> list[str]:
 def _sync_problems(justfile: Path) -> list[str]:
     """Say in fixed words what could make `just sync` differ from SETUP_COMMAND, without quoting it.
 
-    That is the recipe itself, and the top-level settings and exports that change how it runs.
+    That is the recipe itself, and the top-level settings, assignments and unexports, which can
+    change how it runs.
 
-    With `check=True`, a failure of `just` would print the environment as an argument of `run`.
+    An error that gets out of `run` would print the environment, which is one of its arguments. So
+    `check` is False, and an OSError, such as for a missing interpreter, is caught.
     """
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
     command = [just, "--justfile", str(justfile), "--dump", "--dump-format", "json"]
     # `just` can be a mise shim, which looks for its version in the working directory.
-    dump = subprocess.run(
-        command, cwd=REPO_ROOT, env=_clean_just_env(), capture_output=True, check=False
-    )
+    try:
+        dump = subprocess.run(
+            command, cwd=REPO_ROOT, env=_clean_just_env(), capture_output=True, check=False
+        )
+    except OSError as error:
+        return [f"just --dump failed to start: {type(error).__name__}"]
     if dump.returncode != 0:
         return [f"just --dump exited with {dump.returncode}"]
     try:
@@ -155,12 +164,12 @@ def _sync_problems(justfile: Path) -> list[str]:
             for key, expected in EXPECTED_SETTINGS.items()
             if settings.get(key, "missing") != expected
         ]
-        # `set export` does not mark the assignments, so the settings above have to catch it.
-        if unexports or any(
-            not isinstance(value, dict) or value.get("export") is not False
-            for value in assignments.values()
-        ):
-            problems.append("unexpected export")
+        # `just` evaluates every assignment before it runs the recipe, so even one that is not
+        # exported can make `just sync` fail before uv starts.
+        if assignments:
+            problems.append("unexpected assignments")
+        if unexports:
+            problems.append("unexpected unexports")
         return problems + [
             f"unexpected {key}" for key in EXPECTED_SYNC if recipe.get(key) != EXPECTED_SYNC[key]
         ]
@@ -169,7 +178,11 @@ def _sync_problems(justfile: Path) -> list[str]:
 
 
 def _run_check_in_copy(
-    root: Path, check: FunctionType, files: dict[str, str], *options: str
+    root: Path,
+    check: FunctionType,
+    files: dict[str, str],
+    *options: str,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run pytest for one test of this file, in a copy of the tests that has its own config.
 
@@ -178,30 +191,53 @@ def _run_check_in_copy(
     copy can never run itself again.
     """
     this_file = f"tests/{Path(__file__).name}"
-    for name in ("tests", "bin"):
-        (root / name).mkdir(parents=True)
+    (root / "tests").mkdir(parents=True)
     for rel in (this_file, "tests/test_harness_contracts.py"):
         shutil.copy(REPO_ROOT / rel, root / rel)
-    defaults = {
-        "pyproject.toml": PYTEST_CONFIG,
-        "orca.yaml": VALID,
-        "justfile": BASE_JUSTFILE,
-        "bin/just": "#!/bin/sh\nexit 1\n",
-    }
-    for rel, text in (defaults | files).items():
+    defaults = {"pyproject.toml": PYTEST_CONFIG, "orca.yaml": VALID, "justfile": BASE_JUSTFILE}
+    contents = defaults | files
+    stub_body = contents.pop("bin/just", "#!/bin/sh\nexit 1\n")
+    for rel, text in contents.items():
         (root / rel).write_bytes(text.encode("utf-8", errors="surrogateescape"))
-    (root / "bin" / "just").chmod(0o700)
     command = [sys.executable, "-m", "pytest", "-c", str(root / "pyproject.toml")]
     command += ["--rootdir", str(root), f"--basetemp={root / 'tmp'}", *options]
-    return subprocess.run(
-        [*command, f"{this_file}::{check.__name__}"],
-        cwd=root,
-        # The output could show the environment, so the copy gets only a PATH, with the `just` stub.
-        env={"PATH": f"{root / 'bin'}{os.pathsep}{os.defpath}"},
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    with contextlib.ExitStack() as stack:
+        if os.pathsep in str(root / "bin"):
+            # PATH would split this folder, and the host's `just` would run instead of the stub.
+            temp = tempfile.TemporaryDirectory(dir=_stub_parent())
+            bin_dir = Path(stack.enter_context(temp))
+        else:
+            bin_dir = root / "bin"
+            bin_dir.mkdir(parents=True)
+        assert os.pathsep not in str(bin_dir), "PATH would split the stub folder"
+        stub_path = bin_dir / "just"
+        stub_path.write_bytes(stub_body.encode("utf-8", errors="surrogateescape"))
+        stub_path.chmod(0o700)
+        # PATH lookup skips a stub it cannot execute, and the host's `just` would run instead.
+        assert os.access(stub_path, os.X_OK), f"Stub is not executable: {stub_path}"
+        return subprocess.run(
+            [*command, f"{this_file}::{check.__name__}"],
+            cwd=root,
+            # The output could show the environment, so the copy gets only a PATH, with the `just`
+            # stub, and the synthetic values of the caller.
+            env={"PATH": f"{bin_dir}{os.pathsep}{os.defpath}", **(extra_env or {})},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+
+def _assert_fails_without_marker(
+    result: subprocess.CompletedProcess[str], check: FunctionType, problem: str
+) -> None:
+    """Check that the one test failed with the problem, and that MARKER is nowhere in the output."""
+    lines = (result.stdout + result.stderr).splitlines()
+    assert result.returncode == 1
+    node_id = f"tests/{Path(__file__).name}::{check.__name__}"
+    summary = [line for line in lines if line.startswith(f"FAILED {node_id} ")]
+    assert len(summary) == 1
+    assert problem in summary[0]
+    assert [line for line in lines if MARKER in line] == []
 
 
 def test_orca_yaml_is_a_plain_file_with_exactly_the_expected_values() -> None:
@@ -293,19 +329,20 @@ def test_executable_script_or_pipe_is_refused(tmp_path: Path) -> None:
         (SET_SHELL, "[confirm]\nsync:", ["unexpected attributes"]),
         (SET_SHELL, "sync:\n    uv lock", ["unexpected body"]),
         (SET_SHELL, "sync", ["just --dump exited with 1"]),
-        # An assignment that is not exported stays inside `just`, so uv never sees it.
-        (f'{SET_SHELL}UV_PROJECT_ENVIRONMENT := ".venv-alt"\n', "sync:", []),
-        (
-            f'{SET_SHELL}export UV_PROJECT_ENVIRONMENT := ".venv-alt"\n',
-            "sync:",
-            ["unexpected export"],
+        *(
+            (f"{SET_SHELL}{assignment}\n", "sync:", ["unexpected assignments"])
+            for assignment in (
+                'UV_PROJECT_ENVIRONMENT := ".venv-alt"',
+                'VERSION := env_var("SYNTHETIC_VERSION_NOT_SET")',
+                'export UV_PROJECT_ENVIRONMENT := ".venv-alt"',
+            )
         ),
         (
             f'{SET_SHELL}set export\nUV_PROJECT_ENVIRONMENT := ".venv-alt"\n',
             "sync:",
-            ["unexpected setting export"],
+            ["unexpected setting export", "unexpected assignments"],
         ),
-        (f"{SET_SHELL}unexport UV_INDEX\n", "sync:", ["unexpected export"]),
+        (f"{SET_SHELL}unexport UV_INDEX\n", "sync:", ["unexpected unexports"]),
         (f"{SET_SHELL}set dotenv-load\n", "sync:", ["unexpected setting dotenv_load"]),
         (
             f'{SET_SHELL}set working-directory := "/tmp"\n',
@@ -360,7 +397,7 @@ def test_sync_problems_are_found(
             )
             for stub, problem in (
                 (f"echo '{MARKED_DUMP}'", "['unexpected body']"),
-                (f"echo '{MARKED_EXPORT_DUMP}'", "['unexpected export']"),
+                (f"echo '{MARKED_EXPORT_DUMP}'", "['unexpected assignments']"),
                 (f"echo {MARKER}\necho {MARKER} >&2\nexit 1", "['just --dump exited with 1']"),
                 (f"echo {MARKER}", "['just --dump printed unexpected JSON']"),
                 (f"""echo '["{MARKER}"]'""", "['just --dump printed unexpected JSON']"),
@@ -379,15 +416,24 @@ def test_failed_checks_do_not_print_the_files(
     tmp_path: Path, check: FunctionType, files: dict[str, str], problem: str
 ) -> None:
     """Run the check in a copy with a marker, with the options that print the most."""
-    options = ("-vvv", "--showlocals", "--full-trace")
-    result = _run_check_in_copy(tmp_path, check, files, *options)
-    lines = (result.stdout + result.stderr).splitlines()
-    assert result.returncode == 1
-    node_id = f"tests/{Path(__file__).name}::{check.__name__}"
-    summary = [line for line in lines if line.startswith(f"FAILED {node_id} ")]
-    assert len(summary) == 1
-    assert problem in summary[0]
-    assert [line for line in lines if MARKER in line] == []
+    result = _run_check_in_copy(tmp_path, check, files, *LOUD_OPTIONS)
+    _assert_fails_without_marker(result, check, problem)
+
+
+def test_just_that_cannot_start_does_not_print_the_environment(tmp_path: Path) -> None:
+    """An OSError from `run` would show the environment, which is one of its arguments."""
+    check = test_just_sync_runs_the_setup_command_and_takes_no_arguments
+    files = {"bin/just": "#!/nonexistent/interpreter\n"}
+    extra_env = {"SYNTHETIC_SECRET_ENV": MARKER}
+    result = _run_check_in_copy(tmp_path, check, files, *LOUD_OPTIONS, extra_env=extra_env)
+    _assert_fails_without_marker(result, check, "just --dump failed to start: FileNotFoundError")
+
+
+def test_copy_in_a_folder_that_would_split_path_still_runs_the_stub(tmp_path: Path) -> None:
+    check = test_just_sync_runs_the_setup_command_and_takes_no_arguments
+    files = {"bin/just": f"#!/bin/sh\necho '{MARKED_DUMP}'\n"}
+    result = _run_check_in_copy(tmp_path / "dir:with:colon", check, files, *LOUD_OPTIONS)
+    _assert_fails_without_marker(result, check, "['unexpected body']")
 
 
 def test_copy_inside_another_project_collects_only_the_one_check(tmp_path: Path) -> None:
