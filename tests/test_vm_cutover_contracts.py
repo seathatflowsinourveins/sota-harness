@@ -1,4 +1,5 @@
-"""Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
+"""Contract tests for the guest versions, the SSH exception, and the loopback-only Orca server of
+SOTA-Harness-VM (ADR-0010).
 
 They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A
 digest of the whole ADR and of the manifest table refuses every other edit of the reviewed text.
@@ -21,6 +22,7 @@ MANIFEST_TEXT = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8
 MANIFEST = tomllib.loads(MANIFEST_TEXT)
 L10_L11 = MANIFEST["layers"]["L10_L11"]
 ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+ADR_0003 = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
 
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
@@ -75,10 +77,22 @@ ACL_RULES = [
     "every port.",
 ]
 
+# The headless Orca server has no exception to the loopback rule and must never need one.
+ORCA_VERSION = "1.4.319"
+ORCA_ARCHIVE = "orca-server-linux-x64.tar.gz"
+ORCA_ARCHIVE_BYTES = "70,595,359"
+ORCA_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
+ORCA_ENDPOINT = "127.0.0.1:6768"
+ORCA_BULLET = "Headless Orca runtime (`orca-ide serve`, loopback-only):"
+ORCA_INSTALL = (
+    "/opt/orca-server/bin/orca-ide serve service install "
+    "--command /opt/orca-server/bin/orca-ide --port 6768 --bind 127.0.0.1 --refuse-public"
+)
+
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "866442c8c60943c299c51d852c22be6113b74a3f991b9cf7fdea28e983c7acf8"
+REVIEWED_SHA256 = "2d6e018ead4a18a955820cf082d933f6a314eb33563fe2de5e68fc421582eb41"
 
 
 def _decision(adr: str) -> str:
@@ -299,7 +313,7 @@ def _check_ssh_exception(adr: str) -> None:
         f"`ss -ltnp` must show port `22` on `{GUEST_IP}` only",
     )
 
-    _assert_has(
+    when = _assert_has(
         adr,
         "When it applies:",
         "Not during the freeze.",
@@ -308,9 +322,22 @@ def _check_ssh_exception(adr: str) -> None:
         f"The `{2 * len(BROKER_PORTS) + 1}` deny rules and the three block rules under "
         '"Broker-port blocks" below must be in place and checked before the virtual machine '
         "first starts.",
-        "The SSH server is not installed until a pull request adds this one to all of them.",
-        "also needs the owner's decision on the license of `openssh-server`",
+        "The canonical host-bind docs now list this exception alongside the one in [ADR-0003]",
+        "`AGENTS.md`, `REVIEW.md`, and the six other docs (`README.md`, `HANDOFF_BOOTSTRAP.md`, "
+        "`configs/fleet/SOUL_BASE.md`, and the three files in `.claude/agents/`)",
+        "on 2026-12-25 the owner approved the bounded personal-workspace license exception for "
+        "`openssh-server` that `UPSTREAM_MANIFEST.toml` records under `[layers.L10_L11]`",
+        "it covers only the SSH server of this virtual machine",
+        # The closed prerequisites must not read as if the exception applied now.
+        "Neither step puts the exception in force.",
+        "The SSH server is not installed until all of these are in place: the freeze-lift comment, "
+        "the independent out-of-band owner confirmation, the `L11` maintenance window, the "
+        f"`{2 * len(BROKER_PORTS) + 1}` ACL deny rules, and the `3` Defender Firewall blocks.",
     )
+    assert L10_L11["license_exceptions"].keys() == {"openssh_server"}
+    assert f"`{L10_L11['license_exceptions']['openssh_server']['spdx']}`" in when
+    assert "sole exception" not in adr
+    assert "decision on this is still open" not in adr
     for title in ("Installer:", "Mac-to-VM SSH reachability:"):
         _assert_has(adr, title, INSTALLER_BOOT_LINE)
 
@@ -330,6 +357,135 @@ def _check_ssh_exception(adr: str) -> None:
         "`tunnel false`. Otherwise, the owner does not connect.",
     )
     assert (REPO_ROOT / TUNNEL_TEMPLATE).is_file()
+
+
+def _check_loopback_orca_server(adr: str) -> None:
+    text = _assert_has(
+        adr,
+        ORCA_BULLET,
+        "not installed or tested yet",
+        "upstream `stablyai/orca` (`MIT`) on its own loopback",
+        "It is `upstream_stable_per_machine` per [ADR-0003]",
+        "not among the pins in `[layers.L10_L11.sota_harness_vm]`",
+    )
+    _assert_has(
+        adr,
+        "Server archive:",
+        f"`{ORCA_ARCHIVE}` holds the server without the desktop app",
+        "(zero GTK, X11, or Xvfb)",
+        "checks it against the `orca-server-sha256sums.txt` of the same release",
+        f"for `v{ORCA_VERSION}`: `{ORCA_ARCHIVE_BYTES}` bytes and the SHA-256 `{ORCA_SHA256}`",
+    )
+    _assert_has(
+        adr,
+        "User service:",
+        f"As the user `sota`, the owner runs `{ORCA_INSTALL}`.",
+        "needs no unit file of its own in `configs/systemd/`",
+        "`loginctl enable-linger sota`",
+    )
+    _assert_has(
+        adr,
+        "Loopback only:",
+        f"listens on `{ORCA_ENDPOINT}` of the virtual machine and on no other address",
+        "zero non-loopback listeners, zero Hyper-V ACL allow rules, and zero Tailscale on "
+        "`SOTA-Harness-VM`, and it does not change the SSH exception",
+        "`--bind` is required",
+        "`ss -ltnp` must show port `6768` on `127.0.0.1` only. Otherwise, the owner stops the "
+        "service at once.",
+    )
+    _assert_has(
+        adr,
+        "No bots:",
+        "`target_ecosystem_front_door_bots = 0` stays.",
+        "stateless ephemeral worktrees only, and no bot is created on it",
+    )
+    _assert_has(
+        adr,
+        "Pairing from the Mac:",
+        "Only after the freeze, and only once the SSH exception is in force",
+        f"uses `ssh -F none` with one `-L` forward from its own `{ORCA_ENDPOINT}` to "
+        f"`{ORCA_ENDPOINT}` of the virtual machine",
+        "The Windows host still never uses `-L` or `-D`, because of the mirrored networking of "
+        "WSL.",
+        "`orca-ide pair --address 127.0.0.1`",
+        "`orca environment add --name sota-harness-vm`",
+        "it is treated like a password and never goes into Git, an issue, or a log",
+        'from the clipboard (`"$(pbpaste)"`), so that it does not get into the shell history',
+        "`orca-ide pair devices` and `orca-ide pair revoke <id>`",
+    )
+    _assert_has(
+        adr,
+        "Accounts and work:",
+        "It refuses `--environment`, so the owner runs it in a shell of the virtual machine",
+        "`orca worktree create --environment sota-harness-vm --agent <id> "
+        "--repo <selector> --name <name>`",
+    )
+    # The Mac's own clients would get around the rule against `-L` on the Windows host.
+    _assert_has(
+        adr,
+        "Other clients of the Mac:",
+        "the owner either revokes such clients on the Mac (`orca pair devices` and `orca pair "
+        "revoke <id>`) or accepts this way in a change of this ADR.",
+        "Until then, the pairing does not take place.",
+    )
+    # The bullet stands beside the SSH exception and not inside it, so it can't widen that one.
+    assert ORCA_BULLET not in "\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):"))
+
+    # The rest holds for the whole ADR, so no other place can name a second address or option.
+    assert set(re.findall(r"--bind[ =]`?([^\s`]+)", adr)) == {"127.0.0.1"}
+    assert set(re.findall(r"--(?:pairing-)?address[ =]`?([^\s`]+)", adr)) == {"127.0.0.1"}
+    assert set(re.findall(r"([^\s`(\"]+):6768(?!\d)", adr)) == {"127.0.0.1"}
+    assert adr.count("serve service install --") == 1
+    assert "--allow-public" not in adr
+    assert set(re.findall(r"target_ecosystem_front_door_bots = (\w+)", adr)) == {"0"}
+    assert re.findall(r"[0-9a-f]{32,}", text) == [ORCA_SHA256]
+    assert _versions(text) == {ORCA_VERSION}
+
+    linked, cells = _evidence_row(adr, "stablyai/orca")
+    assert (linked, cells[1:3]) == (f"v{ORCA_VERSION}", ["MIT", f"`{ORCA_VERSION}`"])
+    release = f"https://github.com/stablyai/orca/releases/download/v{ORCA_VERSION}"
+    assert f"({release}/orca-server-sha256sums.txt)" in cells[0], "Checksums of another release"
+    for fact in (
+        "Checked 2026-12-25. Released 2026-12-22T11:31:19Z.",
+        f"We downloaded `{ORCA_ARCHIVE}`: it has `{ORCA_ARCHIVE_BYTES}` bytes",
+        f"`{ORCA_SHA256}`",
+        "`orca-ide serve --bind 127.0.0.1 --pairing-address 127.0.0.1`",
+        "Not chosen: a direct Tailscale or other non-loopback Orca listener",
+        "`orca account` requires an Orca runtime on the host",
+    ):
+        assert fact in cells[3], f"Evidence row of stablyai/orca lacks: {fact}"
+    owner = (
+        "| Owner directive of 2026-12-25 (SSH-OpenSSH license exception and loopback headless Orca)"
+    )
+    rows = [line for line in adr.splitlines() if line.startswith(owner)]
+    assert len(rows) == 1
+    for kept in (
+        "`openssh-server` on `SOTA-Harness-VM` only",
+        f"loopback-only `orca-ide serve` (`{ORCA_ENDPOINT}`)",
+        "Preserves the freeze-lift comment, independent out-of-band owner confirmation, the `L11` "
+        f"maintenance window, `{2 * len(BROKER_PORTS) + 1}` ACL deny rules, `3` Defender Firewall "
+        "blocks, `target_ecosystem_front_door_bots = 0`, and `MAC_BROKER_PORTS=0`.",
+    ):
+        assert kept in rows[0], f"The owner directive lacks: {kept}"
+
+
+def _check_orca_server_in_adr_0003(adr: str) -> None:
+    """Check the second copy of the install command, which the owner could run just as well."""
+    for sentence in (
+        "`SOTA-Harness-VM` on `192.168.77.2:22`, which [ADR-0010]",
+        "defines and which is not in force during the freeze.",
+        f"Then the upstream command `{ORCA_INSTALL}` writes and starts a systemd unit",
+        f"It listens on `{ORCA_ENDPOINT}` of the virtual machine only, so it adds zero "
+        "non-loopback listeners.",
+        "zero standing bots (`target_ecosystem_front_door_bots = 0`)",
+        "non-loopback address of the virtual machine:** Rejected,",
+        "plain SSH target of the Mac's Orca:** Rejected,",
+    ):
+        assert sentence in adr, f"ADR-0003 lacks: {sentence}"
+    binds = set(re.findall(r"--bind[ =]`?([^\s`]+)", adr))
+    assert binds == {"127.0.0.1", "<tailscale-ip>", "<literal-ip>"}
+    assert set(re.findall(r"([^\s`(\"]+):6768(?!\d)", adr)) == {"127.0.0.1"}
+    assert "--allow-public" not in adr
 
 
 def _check_acl_rules(adr: str) -> None:
@@ -379,6 +535,15 @@ def test_containerd_upgrade_is_tracked() -> None:
 
 def test_ssh_exception_is_narrow_and_key_only() -> None:
     _check_ssh_exception(ADR)
+
+
+def test_headless_orca_server_is_loopback_only() -> None:
+    _check_loopback_orca_server(ADR)
+    _check_orca_server_in_adr_0003(ADR_0003)
+    # It is observed per machine like the other L2 tools, and a guest pin would say otherwise.
+    assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
+    assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"
+    assert MANIFEST["layers"]["L2"]["target_ecosystem_front_door_bots"] == 0
 
 
 def test_ssh_exception_keeps_every_broker_port_rule() -> None:
@@ -583,6 +748,13 @@ def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> Non
         ("and for an `L11` maintenance window that the owner approves", ""),
         ("deny rules and the three block rules under", "deny rules under"),
         ("The SSH server is not installed until", "The SSH server is installed before"),
+        # The closed prerequisites say nothing about the ones that are still open.
+        ("Neither step puts the exception in force.", "Both steps put the exception in force."),
+        ("in place: the freeze-lift comment, ", "in place: "),
+        ("comment, the independent out-of-band owner confirmation, the", "comment, the"),
+        ("the `15` ACL deny rules, and the `3` Defender", "and the `3` Defender"),
+        ("covers only the SSH server of this", "covers every package of this"),
+        ("Two earlier prerequisites are closed.", "It is the sole exception."),
         ("systemd.mask=ssh.socket systemd.mask=ssh.service", "systemd.mask=ssh.service"),
         (" systemd.ssh_auto=no`", "`"),
         ("the client never uses `-R`, ", "the client never uses "),
@@ -606,6 +778,79 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
     assert old in ADR
     with pytest.raises(AssertionError):
         _check_ssh_exception(ADR.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 0.0.0.0 --refuse-public`"),
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 192.168.77.2 --refuse-public`"),
+        ("--bind 127.0.0.1 --refuse-public`", "--refuse-public`"),
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1`"),
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1 --allow-public`"),
+        ("--port 6768 --bind", "--port 6769 --bind"),
+        # Another place that names a second address or a second way to start the server.
+        ("`--refuse-public` is a second layer.", "`orca-ide serve --bind ::` works too."),
+        ("`--refuse-public` is a second layer.", "It also has `192.168.77.2:6768`."),
+        ("`--refuse-public` is a second layer.", "It also has `0.0.0.0:6768`."),
+        ("`--refuse-public` is a second layer.", "It also has `[::]:6768`."),
+        ("of the virtual machine and on no other address", "and on the switch"),
+        ("zero Hyper-V ACL allow rules", "one Hyper-V ACL allow rule"),
+        ("zero Tailscale on `SOTA-Harness-VM`", "Tailscale on `SOTA-Harness-VM`"),
+        ("must show port `6768` on `127.0.0.1` only", "must show port `6768`"),
+        (ORCA_SHA256, "0" * 64),
+        (ORCA_SHA256, ORCA_SHA256.upper()),
+        (f"SHA-256 `{ORCA_SHA256}`. A paired", f"SHA-256 `{'a' * 64}`. A paired"),
+        ("for `v1.4.319`: ", "for `v1.4.318`: "),
+        ("orca/releases/tag/v1.4.319)", "orca/releases/tag/v1.4.318)"),
+        ("download/v1.4.319/orca-server", "download/v1.4.318/orca-server"),
+        ("`orca-server-linux-x64.tar.gz` holds", "`orca-server-linux-arm64.tar.gz` holds"),
+        ("| MIT | `1.4.319` |", "| Apache-2.0 | `1.4.319` |"),
+        ("needs no unit file of its own", "needs a unit file of its own"),
+        ("target_ecosystem_front_door_bots = 0", "target_ecosystem_front_door_bots = 1"),
+        ("no bot is created on it", "one bot is created on it"),
+        ("Only after the freeze, and only once", "At any time, even before"),
+        ("The Windows host still never uses `-L` or `-D`", "The Windows host uses `-L`"),
+        ("uses `ssh -F none` with one `-L`", "uses `ssh` with one `-L`"),
+        ("`orca-ide pair --address 127.0.0.1`", "`orca-ide pair --address 192.168.77.2`"),
+        ("is treated like a password and never goes", "goes"),
+        ('from the clipboard (`"$(pbpaste)"`)', "as typed text"),
+        ("Until then, the pairing does not take place.", "The pairing does not wait for this."),
+        (" --repo <selector> --name <name>`", "`"),
+        ("It refuses `--environment`, so", "It takes `--environment`, so"),
+        # Inside the SSH exception, the bullet would look like a part of it.
+        ("    - **Headless Orca runtime", "        - **Headless Orca runtime"),
+        ("ACL deny rules, `3` Defender Firewall blocks, `target", "ACL deny rules, `target"),
+    ],
+)
+def test_a_wider_orca_server_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_loopback_orca_server(ADR.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 0.0.0.0 --refuse-public`"),
+        ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1`"),
+        ("listens on `127.0.0.1:6768`", "listens on `192.168.77.2:6768`"),
+        ("and which is not in force during the freeze", ""),
+        (
+            "address of the virtual machine:** Rejected",
+            "address of the virtual machine:** Accepted",
+        ),
+        ("also adds zero standing bots (`target", "also adds one standing bot (`target"),
+        (
+            "So `configs/systemd/` needs no",
+            "It also has `0.0.0.0:6768`. So `configs/systemd/` has no",
+        ),
+    ],
+)
+def test_a_wider_orca_server_in_adr_0003_is_refused(old: str, new: str) -> None:
+    assert old in ADR_0003
+    with pytest.raises(AssertionError):
+        _check_orca_server_in_adr_0003(ADR_0003.replace(old, new))
 
 
 GATEWAY_RULE = "            - **Weight `200`, deny:**"

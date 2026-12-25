@@ -1658,6 +1658,67 @@ def test_governance_docs_keep_the_freeze_date_and_review_limits() -> None:
             assert phrase in text, f"Missing {phrase!r} in {rel}"
 
 
+# The docs that state the license exceptions and the loopback rule. Each must have both sentences
+# below, word for word, so that no doc keeps an older or a wider list.
+CANONICAL_EXCEPTION_DOCS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "README.md",
+    "HANDOFF_BOOTSTRAP.md",
+    "configs/fleet/SOUL_BASE.md",
+    ".claude/agents/sota-architect.md",
+    ".claude/agents/adversarial-verifier.md",
+    ".claude/agents/upstream-researcher.md",
+)
+LICENSE_EXCEPTIONS = (
+    "just (CC0-1.0, ADR-0001), the xerj prebuilt binary (ADR-0006), and openssh-server "
+    "(SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)"
+)
+HOST_BIND_EXCEPTIONS = (
+    "only two bounded host-bind exceptions apply, never 0.0.0.0 or a LAN address: "
+    "(1) the Mac Orca desktop runtime pinned via --bind to the host's private Tailscale utun "
+    "interface (Tailscale CGNAT 100.64.0.0/10:6768) solely for paired Mac↔WSL remote "
+    "orchestration (ADR-0003), and "
+    "(2) the key-only openssh-server of SOTA-Harness-VM on 192.168.77.2:22 on the Hyper-V internal "
+    "switch SOTA-Internal (ADR-0010), post-freeze only, after the noesis#622 freeze-lift comment, "
+    "independent out-of-band owner confirmation, an L11 maintenance window, the 15 ACL deny rules, "
+    "and the 3 Defender Firewall blocks"
+)
+# Wording from when there were fewer exceptions, or that would allow more of them.
+STALE_EXCEPTION_COUNT = re.compile(
+    r"sole exception"
+    r"|\b(?:one|two|both|four|five)\b(?: \w[\w-]*){0,3} license[ _]exceptions?"
+    r"|\blicense[ _]exceptions are the (?:only )?(?!three\b)\w+"
+    r"|\b(?:one|sole|three|four|five)\b(?: \w[\w-]*){0,2} host-bind exceptions?",
+    re.IGNORECASE,
+)
+
+
+def _check_exception_doc(rel: str, text: str) -> None:
+    """Fail unless a canonical doc names exactly the reviewed license and host-bind exceptions."""
+    # Backticks and link targets differ between the docs, but the words must not.
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text.replace("`", ""))
+    lines = plain.splitlines()
+    # The boundaries reject `notjust` and a further item after the last one.
+    licenses = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, (?:are )?recorded)")
+    named = [line for line in lines if licenses.search(line)]
+    assert len(named) == 1, f"License exceptions in {rel}: {len(named)} complete lists"
+    assert re.search(r"\bthree bounded personal-workspace license[ _]exceptions", named[0]), (
+        f"The license exceptions in {rel} are not counted as three"
+    )
+    assert "license_exceptions" in named[0], f"Missing the manifest key in {rel}"
+    binds = re.compile(
+        rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\. |; for containers, see AGENTS\.md)"
+    )
+    named = [line for line in lines if binds.search(line)]
+    assert len(named) == 1, f"Host-bind exceptions in {rel}: {len(named)} complete lists"
+    assert "127.0.0.1" in named[0].partition(HOST_BIND_EXCEPTIONS)[0], (
+        f"The host-bind exceptions in {rel} are not beside the loopback rule"
+    )
+    stale = STALE_EXCEPTION_COUNT.findall(plain)
+    assert stale == [], f"Outdated number of exceptions in {rel}: {stale}"
+
+
 def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
     fleet = tomllib.loads(
         (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
@@ -1667,18 +1728,18 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
     )
     # The character after the last lane is checked, so a longer lane name can't match.
-    for rel, end, just_license in (
-        ("AGENTS.md", ")", "just (CC0-1.0,"),
-        ("REVIEW.md", ")", "just CC0-1.0,"),
-        ("HANDOFF_BOOTSTRAP.md", ";", "just CC0-1.0 and"),
-    ):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
-        for phrase in (rule + end, "license_exceptions", "xerj prebuilt binary"):
+    for rel, end in (("AGENTS.md", ")"), ("REVIEW.md", ")"), ("HANDOFF_BOOTSTRAP.md", ";")):
+        raw = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        text = raw.replace("`", "").lower()
+        for phrase in (
+            rule + end,
+            "license_exceptions",
+            "just (CC0-1.0, ADR-0001)",
+            "xerj prebuilt binary (ADR-0006)",
+            "openssh-server (SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)",
+        ):
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
-        # Leading boundary prevents `notjust` from matching `just`.
-        assert re.search(rf"(?<![a-z0-9_]){re.escape(just_license.lower())}", text), (
-            f"Missing exact {just_license!r} in {rel}"
-        )
+        _check_exception_doc(rel, raw)
 
 
 def test_removed_third_lane_stays_out_of_tracked_files() -> None:
@@ -2666,24 +2727,80 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     required_parts = (
         "127.0.0.1",
-        "sole exception",
+        "only two bounded host-bind exceptions",
         "Mac Orca",
         "Tailscale CGNAT",
         "--bind",
         "ADR-0003",
+        "SOTA-Harness-VM",
+        "SOTA-Internal",
+        "ADR-0010",
     )
-    port_re = re.compile(r"100\.64\.0\.0/10:6768(?![0-9-])")
-    for rel in (
-        "README.md",
-        "HANDOFF_BOOTSTRAP.md",
-        "configs/fleet/SOUL_BASE.md",
-        ".claude/agents/adversarial-verifier.md",
-        ".claude/agents/sota-architect.md",
-    ):
-        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
+    orca_re = re.compile(r"100\.64\.0\.0/10:6768(?![0-9-])")
+    ssh_re = re.compile(r"(?<![\d.])192\.168\.77\.2:22(?![0-9-])")
+    for rel in CANONICAL_EXCEPTION_DOCS:
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert any(
-            all(part in line for part in required_parts) and port_re.search(line) for line in lines
-        ), f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
+            all(part in line for part in required_parts)
+            and orca_re.search(line)
+            and ssh_re.search(line)
+            for line in text.splitlines()
+        ), f"Incomplete ADR-0003 or ADR-0010 bind exception beside the loopback rule in {rel}"
+        _check_exception_doc(rel, text)
+        # No other address or port of either exception, such as a second port of the guest.
+        endpoints = set(re.findall(r"(?:192\.168|100\.64)(?:\.\d+){2}(?:/\d+)?(?::[\d-]+)?", text))
+        assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, rel
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
+    for sentence in (
+        "This is the sole `L2` non-loopback host-bind exception, and it exists solely for paired "
+        "Mac↔WSL remote orchestration.",
+        "The only other host-bind exception is at `L10`: the key-only SSH server of "
+        "`SOTA-Harness-VM` on `192.168.77.2:22`,",
+    ):
+        assert sentence in adr, f"ADR-0003 lacks: {sentence}"
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # One of the exceptions is missing, wider, or no longer tied to its conditions.
+        ("SSH-OpenSSH", "BSD-2-Clause"),
+        ("guest SSH server only", "guest"),
+        ("guest SSH server only, ADR-0010)", "guest SSH server only, ADR-0010), and one more"),
+        ("just", "notjust"),
+        ("three bounded", "two bounded"),
+        ("only two bounded host-bind", "only three bounded host-bind"),
+        ("never 0.0.0.0 or a LAN address", "including a LAN address"),
+        ("100.64.0.0/10:6768", "100.64.0.0/10:6769"),
+        ("192.168.77.2:22", "192.168.77.2:2222"),
+        ("key-only openssh-server", "openssh-server"),
+        ("post-freeze only, ", ""),
+        ("independent out-of-band owner confirmation, an L11", "an L11"),
+        ("an L11 maintenance window, ", ""),
+        ("the 15 ACL deny rules", "the 14 ACL deny rules"),
+        ("3 Defender Firewall blocks", "3 Defender Firewall blocks, or earlier"),
+    ],
+)
+def test_a_changed_exception_in_a_canonical_doc_is_refused(rel: str, old: str, new: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
+    _check_exception_doc(rel, text)
+    assert old in text
+    with pytest.raises(AssertionError):
+        _check_exception_doc(rel, text.replace(old, new))
+
+
+def test_an_outdated_exception_count_beside_the_current_list_is_refused() -> None:
+    text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for line in (
+        "The sole exception on the host is the Mac Orca runtime.",
+        "Only two license exceptions apply.",
+        "The only license exceptions are the two named below.",
+        "Existing use of the two recorded `license_exceptions`.",
+        "The three bounded host-bind exceptions are listed below.",
+    ):
+        with pytest.raises(AssertionError, match="Outdated number of exceptions"):
+            _check_exception_doc("AGENTS.md", f"{text}\n{line}\n")
 
 
 def test_task_matched_effort_routing() -> None:
@@ -4418,6 +4535,20 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
             "workspace_exception_source_build_fallback",
         }
     }
+    assert layers["L10_L11"]["license_exceptions"] == {
+        "openssh_server": {
+            "spdx": "SSH-OpenSSH",
+            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
+        }
+    }
+    # A fourth exception, or one in another layer or in a nested table, needs a review of its own.
+    assert {name for name, layer in layers.items() if "license_exceptions" in layer} == {
+        "L0",
+        "L6",
+        "L10_L11",
+    }
+    manifest_text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    assert manifest_text.count("license_exceptions") == 3
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
         "personal_interactive_inspection_only_no_automated_trading_or_feeds"
     )

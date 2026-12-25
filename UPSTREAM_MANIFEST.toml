@@ -123,6 +123,7 @@ freeze_lift_owner_confirmation = "independent_out_of_band" # Required alongside 
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 store_winner = "postgres/postgres"
 pins = { postgres = "18.7" }
+license_exceptions = { openssh_server = { spdx = "SSH-OpenSSH", scope = "personal_workspace_sota_harness_vm_guest_ssh_server_only" } }
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
 forbidden_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
