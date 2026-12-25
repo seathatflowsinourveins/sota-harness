@@ -9,7 +9,8 @@ import json
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+import unicodedata
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -105,6 +106,12 @@ def test_every_banned_package_is_refused_in_every_kind_of_import(tmp_path: Path)
         '__import__("{}")',
         'builtins.__import__("mlflow", fromlist=["{}"])',
         'pytest.importorskip("{}", minversion="1")',
+        'pytest.importorskip("{}", None, "the tests need a browser")',
+        'pytest.importorskip("{0}", None, "{0}.js tests need a browser")',
+        'pytest.importorskip(  # a browser\n    "{}", None, "needed")',
+        'pytest.importorskip(reason="needed", modname="{}")',
+        'pytest.importorskip(*["{}", None, "needed"])',
+        '(pytest.importorskip)(("{}.utils"), None, "needed")',
         # Python reads the full-width letter as `i`.
         'importlib.\uff49mport_module("{}")',
         '(importlib.import_module)("{}")',
@@ -146,7 +153,16 @@ def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
             f'importlib.import_module(names.get("{module}"))',
             f'importlib.import_module("json" if name == "{module}" else "csv")',
             f'pytest.importorskip("json", reason="{module}")',
+            f'pytest.importorskip("json", None, "{module}.js tests need a browser")',
+            f'pytest.importorskip("json", None, "{module}")',
+            f'pytest.importorskip("json", "1", ("{module}"))',
+            f'pytest.importorskip(modname="json", minversion=None, reason="{module}")',
+            f'pytest.importorskip(*["json", None, "{module}"])',
             f'pr\u00fcfe("{module}")',
+            # As long as `__import__`, `importorskip` and `import_module`.
+            f'\u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0430\u0442\u044c("{module}")',
+            f'\u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0430\u0435\u0442\u0441\u044f("{module}")',
+            f'\u043f\u043e\u043b\u0443\u0447\u0438_module("{module}")',
             f'remote_module("{module}")',
             f'TEXT = "import {module}"',
         )
@@ -154,6 +170,97 @@ def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
     # Each line has a file of its own, so a syntax error in one can't hide a match in another.
     code, found = _scan(tmp_path, {f"src/{n}.py": f"{line}\n" for n, line in enumerate(lines)})
     assert (code, found) == (0, {})
+
+
+def _respelled(chars: str) -> set[str]:
+    """Put each character in each place of the names of the import functions."""
+    return {
+        f"{name[:at]}{char}{name[at + 1 :]}"
+        for name in ("import_module", "__import__", "importorskip")
+        for at in range(len(name))
+        for char in chars
+    }
+
+
+@needs_ast_grep
+def test_an_import_function_is_found_in_every_spelling_that_python_accepts(tmp_path: Path) -> None:
+    # Python normalizes names with NFKC, so these are all the letters that it reads as ASCII.
+    chars = "".join(
+        char
+        for char in map(chr, range(0x80, sys.maxunicode + 1))
+        if len(ascii_char := unicodedata.normalize("NFKC", char)) == 1 and ascii_char.isascii()
+    )
+    spellings = sorted(name for name in _respelled(chars) if name.isidentifier())
+    names = {"import_module", "__import__", "importorskip"}
+    same = [name for name in spellings if unicodedata.normalize("NFKC", name) in names]
+    other = [name for name in spellings if name not in same]
+    assert len(same) > 500 and len(other) > 10_000
+    files = {f"same/{number}.py": f'{name}("dash")\n' for number, name in enumerate(same)}
+    code, found = _scan(
+        tmp_path, files | {"other.py": "".join(f'{name}("dash")\n' for name in other)}
+    )
+    assert code == 1
+    assert found == {name: {IMPORTS} for name in files}
+
+
+@needs_ast_grep
+def test_an_import_function_is_found_with_letters_that_only_look_the_same(tmp_path: Path) -> None:
+    looks = {
+        "d": "\u0501",
+        "e": "\u0435",
+        "i": "\u0456\u03b9\u0131",
+        "l": "\u04cf",
+        "o": "\u043e\u03bf",
+        "p": "\u0440\u03c1",
+        "r": "\u0433",
+        "s": "\u0455",
+        "u": "\u03c5",
+    }
+    spellings = [
+        f"{name[:at]}{look}{name[at + 1 :]}"
+        for name in ("import_module", "__import__", "importorskip")
+        for at, letter in enumerate(name)
+        for look in looks.get(letter, "")
+    ]
+    spellings += ["\u0456m\u0440\u043e\u0433t_m\u043e\u0501\u03c5\u04cf\u0435"]
+    files = {f"{number}.py": f'{name}("dash")\n' for number, name in enumerate(spellings)}
+    code, found = _scan(tmp_path, files)
+    assert code == 1
+    assert found == {name: {IMPORTS} for name in files}
+
+
+# ast-grep finds these suffixes in lower case only, so it doesn't scan `service.YAML`.
+SCANNED_SUFFIXES = (".yaml", ".yml", ".py", ".pyi")
+
+
+def _hidden_by_case(names: list[str]) -> list[str]:
+    """Return the files that have one of the scanned suffixes in another case."""
+    suffixes = {name: PurePosixPath(name).suffix for name in names}
+    return [
+        name
+        for name, suffix in suffixes.items()
+        if suffix not in SCANNED_SUFFIXES and suffix.lower() in SCANNED_SUFFIXES
+    ]
+
+
+@needs_ast_grep
+def test_ast_grep_finds_files_by_a_lower_case_suffix_only(tmp_path: Path) -> None:
+    imports, bind = "import dash\n", "a: 0.0.0.0\n"
+    # No two names differ only in case, because the disk of a Mac may treat them as one.
+    scanned = {"a.yaml": bind, "b.yml": bind, "c.py": imports, "d.pyi": imports}
+    skipped = {"e.YAML": bind, "f.Yaml": bind, "g.YML": bind, "h.PY": imports, "i.PYI": imports}
+    code, found = _scan(tmp_path, scanned | skipped | {"j.pyw": imports})
+    assert code == 1
+    assert found == {name: {IMPORTS if ".py" in name else WILDCARD} for name in scanned}
+    assert _hidden_by_case([*scanned, *skipped]) == list(skipped)
+
+
+def test_no_tracked_file_is_hidden_from_ast_grep_by_the_case_of_its_suffix() -> None:
+    assert _hidden_by_case(["configs/service.YAML", "x.Py", "configs/service.TOML"]) == [
+        "configs/service.YAML",
+        "x.Py",
+    ]
+    assert _hidden_by_case(_git_tracked_files()) == []
 
 
 @needs_ast_grep
@@ -383,6 +490,8 @@ def test_opa_accepts_every_mix_of_parts_that_pypa_accepts() -> None:
             "==9.*",
             "!= 9.1",
             "===9.2.0",
+            "===nightly",
+            "=== a-b/c#d ,>=9",
             ">=9,",
             ">=9,<10",
             ">= 9 , != 9.1 , < 10",
@@ -404,3 +513,42 @@ def test_opa_accepts_every_mix_of_parts_that_pypa_accepts() -> None:
         Requirement(line)
     # A refused line would be named in the reasons.
     assert _denials("dependencies", [lines]) == [[]]
+
+
+def test_opa_and_pypa_agree_on_what_may_follow_each_operator() -> None:
+    operators = ["===", "==", "!=", "<=", ">=", "<", ">", "~=", "=", "=>", "=!", "~", "===="]
+    versions = [
+        *("9", "9.2", "v9.2", "V9.2", " 9.2", "1!9.2", "09.2.0.1", "9.2.*", "9.*", "9.2.*.*"),
+        *("9.2a1", "9.2.RC-2", "9.2-alpha", "9.2_preview.3", "9.2c", "9.2pre", "9.2a-", "9a1"),
+        *("9.2-1", "9.2.post1", "9.2-r4", "9.2POST", "9.2_rev", "9.2.po\u017ft1", "9.post1"),
+        *("9.2.dev3", "9.2DEV", "9.2rc1.post2.dev3", "9.2.dev3rc1", "9.2rc1.*", "9.2.*rc1"),
+        *("9.2+local.7", "9.2+a-b_c.1", "9.2rc1+a", "9.2+", "9.2+a..b", "9.2+a.*", "9.2.*+a"),
+        *("", " ", "9.", ".9", "9..2", "9-", "9_2", "9.2x", "9!", "!9", "1!!9", "v", "vv9", "*"),
+        *("nightly", " nightly", "litellm", "$VERSION", "../x", "a#b", "a(b", "a)b", "a)", "'a'"),
+        *(
+            "9 2",
+            "nightly build",
+            "9,litellm",
+            "9, litellm",
+            "9;litellm",
+            "9,>=1",
+            "9 , != 8",
+            "9,",
+        ),
+        *("\u0669.2", "9.\u0662", "\u00fc", "9\u00a0", "9.2\0", "9\u200b", "9\u2028", "9 # x"),
+    ]
+    lines = [f"demo{operator}{version}" for operator in operators for version in versions]
+
+    def refused(line: str) -> bool:
+        try:
+            Requirement(line)
+        except InvalidRequirement:
+            return True
+        return False
+
+    want = [
+        [f"malformed requirement in dependencies: {line}"] if refused(line) else []
+        for line in lines
+    ]
+    assert 100 < want.count([]) < len(want) - 100
+    assert _denials("dependencies", [["ruff", line] for line in lines]) == want

@@ -14,14 +14,56 @@ utils:
       - has: { kind: identifier, matches: banned-name }
       # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
       - regex: '[^\x00-\x7F]'
-  # import_module, __import__ or importorskip. Any letter can be a look-alike, which Python also reads as ASCII.
+  # import_module, __import__ or importorskip, with one set for each letter. Python reads some other letters, such as a
+  # full-width one, as the same ASCII letter, and a set has all of them. The escaped ones are Latin, Greek and Cyrillic
+  # letters that only look the same (UTS #39). Any other letter makes another name, such as `отображать`.
   import-function:
-    regex: '^(?:[i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][_[:^ascii:]][m[:^ascii:]][o[:^ascii:]][d[:^ascii:]][u[:^ascii:]][l[:^ascii:]][e[:^ascii:]]|[_[:^ascii:]][_[:^ascii:]][i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][_[:^ascii:]][_[:^ascii:]]|[i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][o[:^ascii:]][r[:^ascii:]][s[:^ascii:]][k[:^ascii:]][i[:^ascii:]][p[:^ascii:]])$'
+    regex: |-
+      (?x)^(?:
+        [_︳︴﹍﹎﹏＿]{2}
+        [iᵢⁱℹⅈⅰｉ𝐢𝑖𝒊𝒾𝓲𝔦𝕚𝖎𝗂𝗶𝘪𝙞𝚒\x{131}\x{269}\x{26A}\x{3B9}\x{456}\x{A647}]
+        [mᵐₘⅿｍ𝐦𝑚𝒎𝓂𝓶𝔪𝕞𝖒𝗆𝗺𝘮𝙢𝚖]
+        [pᵖₚｐ𝐩𝑝𝒑𝓅𝓹𝔭𝕡𝖕𝗉𝗽𝘱𝙥𝚙\x{FE}\x{1BF}\x{3C1}\x{3F8}\x{440}]
+        [oºᵒₒℴｏ𝐨𝑜𝒐𝓸𝔬𝕠𝖔𝗈𝗼𝘰𝙤𝚘\x{3BF}\x{3C3}\x{43E}\x{1C82}\x{1D0F}\x{1D11}\x{AB3D}]
+        [rʳᵣｒ𝐫𝑟𝒓𝓇𝓻𝔯𝕣𝖗𝗋𝗿𝘳𝙧𝚛\x{433}\x{1D26}\x{AB47}\x{AB48}]
+        [tᵗₜｔ𝐭𝑡𝒕𝓉𝓽𝔱𝕥𝖙𝗍𝘁𝘵𝙩𝚝]
+        [_︳︴﹍﹎﹏＿]{2}
+      |
+        [iᵢⁱℹⅈⅰｉ𝐢𝑖𝒊𝒾𝓲𝔦𝕚𝖎𝗂𝗶𝘪𝙞𝚒\x{131}\x{269}\x{26A}\x{3B9}\x{456}\x{A647}]
+        [mᵐₘⅿｍ𝐦𝑚𝒎𝓂𝓶𝔪𝕞𝖒𝗆𝗺𝘮𝙢𝚖]
+        [pᵖₚｐ𝐩𝑝𝒑𝓅𝓹𝔭𝕡𝖕𝗉𝗽𝘱𝙥𝚙\x{FE}\x{1BF}\x{3C1}\x{3F8}\x{440}]
+        [oºᵒₒℴｏ𝐨𝑜𝒐𝓸𝔬𝕠𝖔𝗈𝗼𝘰𝙤𝚘\x{3BF}\x{3C3}\x{43E}\x{1C82}\x{1D0F}\x{1D11}\x{AB3D}]
+        [rʳᵣｒ𝐫𝑟𝒓𝓇𝓻𝔯𝕣𝖗𝗋𝗿𝘳𝙧𝚛\x{433}\x{1D26}\x{AB47}\x{AB48}]
+        [tᵗₜｔ𝐭𝑡𝒕𝓉𝓽𝔱𝕥𝖙𝗍𝘁𝘵𝙩𝚝]
+        (?:
+          [_︳︴﹍﹎﹏＿]
+          [mᵐₘⅿｍ𝐦𝑚𝒎𝓂𝓶𝔪𝕞𝖒𝗆𝗺𝘮𝙢𝚖]
+          [oºᵒₒℴｏ𝐨𝑜𝒐𝓸𝔬𝕠𝖔𝗈𝗼𝘰𝙤𝚘\x{3BF}\x{3C3}\x{43E}\x{1C82}\x{1D0F}\x{1D11}\x{AB3D}]
+          [dᵈⅆⅾｄ𝐝𝑑𝒅𝒹𝓭𝔡𝕕𝖉𝖽𝗱𝘥𝙙𝚍\x{501}]
+          [uᵘᵤｕ𝐮𝑢𝒖𝓊𝓾𝔲𝕦𝖚𝗎𝘂𝘶𝙪𝚞\x{28B}\x{3C5}\x{1D1C}\x{A79F}\x{AB4E}\x{AB52}]
+          [lˡₗℓⅼｌ𝐥𝑙𝒍𝓁𝓵𝔩𝕝𝖑𝗅𝗹𝘭𝙡𝚕\x{196}\x{1C0}\x{399}\x{406}\x{4C0}\x{4CF}\x{A781}\x{A7AE}\x{A7FE}]
+          [eᵉₑℯⅇｅ𝐞𝑒𝒆𝓮𝔢𝕖𝖊𝖾𝗲𝘦𝙚𝚎\x{435}\x{4BD}\x{AB32}]
+        |
+          [oºᵒₒℴｏ𝐨𝑜𝒐𝓸𝔬𝕠𝖔𝗈𝗼𝘰𝙤𝚘\x{3BF}\x{3C3}\x{43E}\x{1C82}\x{1D0F}\x{1D11}\x{AB3D}]
+          [rʳᵣｒ𝐫𝑟𝒓𝓇𝓻𝔯𝕣𝖗𝗋𝗿𝘳𝙧𝚛\x{433}\x{1D26}\x{AB47}\x{AB48}]
+          [sſˢₛｓ𝐬𝑠𝒔𝓈𝓼𝔰𝕤𝖘𝗌𝘀𝘴𝙨𝚜\x{1BD}\x{455}\x{A731}]
+          [kᵏₖｋ𝐤𝑘𝒌𝓀𝓴𝔨𝕜𝖐𝗄𝗸𝘬𝙠𝚔]
+          [iᵢⁱℹⅈⅰｉ𝐢𝑖𝒊𝒾𝓲𝔦𝕚𝖎𝗂𝗶𝘪𝙞𝚒\x{131}\x{269}\x{26A}\x{3B9}\x{456}\x{A647}]
+          [pᵖₚｐ𝐩𝑝𝒑𝓅𝓹𝔭𝕡𝖕𝗉𝗽𝘱𝙥𝚙\x{FE}\x{1BF}\x{3C1}\x{3F8}\x{440}]
+        )
+      )$
+  # importorskip, the only one of the three with 12 letters.
+  skip-function: { matches: import-function, regex: '^.{12}$' }
   import-callee:
     any:
       - { kind: identifier, matches: import-function }
       - { kind: attribute, has: { field: attribute, matches: import-function } }
       - { kind: parenthesized_expression, has: { matches: import-callee } }
+  skip-callee:
+    any:
+      - { kind: identifier, matches: skip-function }
+      - { kind: attribute, has: { field: attribute, matches: skip-function } }
+      - { kind: parenthesized_expression, has: { matches: skip-callee } }
   # What can stand between the call and a string that is a module name by itself. A string in an index, in another
   # call, or in an operation such as `"dash" + suffix` is not.
   name-holder:
@@ -35,6 +77,16 @@ utils:
       - kind: list
       - kind: tuple
       - kind: set
+  first-item:
+    nthChild: { position: 1, ofRule: { not: { any: [{ kind: comment }, { kind: keyword_argument }] } } }
+  sequence:
+    any: [{ kind: list }, { kind: tuple }, { kind: set }]
+  # A banned module name for importorskip. A list, as in `importorskip(*["dash", None, "reason"])`, has it first.
+  skip-name:
+    any:
+      - { kind: string, matches: banned-name }
+      - { matches: sequence, has: { all: [{ matches: first-item }, { matches: skip-name }] } }
+      - { matches: name-holder, not: { matches: sequence }, has: { matches: skip-name } }
 rule:
   any:
     # An alias after `as` is no dotted_name, so it may have any name.
@@ -45,10 +97,17 @@ rule:
     # A call such as `importlib.import_module("litellm")`.
     - kind: call
       all:
-        - has: { field: function, matches: import-callee }
+        - has: { field: function, matches: import-callee, not: { matches: skip-callee } }
         - has:
             field: arguments
             has: { kind: string, matches: banned-name, stopBy: { not: { matches: name-holder } } }
+    # importorskip gets one module name, as its first argument or as `modname`. The others are a version and a reason.
+    - kind: call
+      all:
+        - has: { field: function, matches: skip-callee }
+        - has:
+            field: arguments
+            has: { all: [{ any: [{ matches: first-item }, { kind: keyword_argument }] }, { matches: skip-name }] }
 ---
 id: ban-wildcard-bind
 language: yaml

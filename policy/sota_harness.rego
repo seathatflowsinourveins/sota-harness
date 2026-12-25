@@ -53,7 +53,30 @@ extra := `[0-9A-Za-z](?:[0-9A-Za-z._-]*[0-9A-Za-z])?`
 
 extras := sprintf(`\[[ \t]*(?:%[1]s(?:[ \t]*,[ \t]*%[1]s)*)?[ \t]*\]`, [extra])
 
-version := `(?:===|[<>=!~]=|[<>])[ \t]*[Vv]?[0-9](?:[0-9A-Za-z.*+!_-]*[0-9A-Za-z*])?`
+# The start of a version: an epoch and the first number of the release.
+release := `[ \t]*[Vv]?(?:[0-9]+!)?[0-9]+`
+
+# Pre-, post- and development release. `(?i:s)` would also match the long s U+017F, so `post` spells out its `s`.
+suffixes := concat("", [
+	`(?:[-_.]?(?i:alpha|beta|preview|pre|a|b|c|rc)[-_.]?[0-9]*)?`,
+	`(?:-[0-9]+|[-_.]?(?:(?i:po)[Ss](?i:t)|(?i:rev|r))[-_.]?[0-9]*)?`,
+	`(?:[-_.]?(?i:dev)[-_.]?[0-9]*)?`,
+])
+
+local := `(?:\+[0-9A-Za-z]+(?:[-_.][0-9A-Za-z]+)*)?`
+
+# The versions that PEP 440 allows after each operator. `===` compares plain text, so any text may follow it, up to
+# whitespace, a comma, a semicolon or a closing parenthesis. Only `==` and `!=` take `.*` or a local version, and `~=`
+# needs two numbers.
+version := sprintf(
+	`(?:%s)`,
+	[concat("|", [
+		`===[ \t]*[^\t-\r\x1c-\x20\x{85}\pZ,;)]+`,
+		sprintf(`[=!]=%s(?:\.[0-9]+)*(?:\.\*|%s%s)`, [release, suffixes, local]),
+		sprintf(`~=%s(?:\.[0-9]+)+%s`, [release, suffixes]),
+		sprintf(`[<>]=?%s(?:\.[0-9]+)*%s`, [release, suffixes]),
+	])],
+)
 
 versions := sprintf(`%[1]s(?:[ \t]*,[ \t]*%[1]s)*(?:[ \t]*,)?`, [version])
 
@@ -83,7 +106,7 @@ marker := sprintf(`;%[1]s(?:\b(?:and|or)\b%[1]s)*`, [marker_test])
 
 # The outline of a PEP 508 line: a name, extras, versions or a URL, and a marker made of comparisons. It refuses any
 # other text between or after them, such as a second package. It doesn't check that the parentheses of a marker match,
-# that a version follows PEP 440 after its first digit, or what a URL contains after its scheme, which it must have.
+# or what a URL contains after its scheme, which it must have.
 requirement := sprintf(
 	`^[0-9A-Za-z._-]+[ \t]*(?:%[1]s[ \t]*)?(?:%[3]s(?:[ \t]+%[4]s)?|(?:%[2]s|\([ \t]*(?:%[2]s)?[ \t]*\))?[ \t]*(?:%[4]s)?)$`,
 	[extras, versions, url, marker],

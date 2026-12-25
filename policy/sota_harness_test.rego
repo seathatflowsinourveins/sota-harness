@@ -307,6 +307,70 @@ test_well_formed_requirement_allowed if {
 	]})
 }
 
+# `===` compares plain text, so what follows it is no version in the sense of PEP 440.
+test_any_text_after_arbitrary_equality_allowed if {
+	every text in [
+		"nightly", " nightly", "\tnightly ", "9.2.0", "9.", ".9", "9+", "litellm", "2026-12-24", "$VERSION", "../x", "a#b",
+		"a(b", "'a'", "*", "=9", ">=9", "\u00fc", "nightly,", "nightly,>=1", "nightly , ===weekly",
+		"nightly; os_name == 'x'", "nightly ; os_name == 'x'",
+	] {
+		allowed_with({"dependencies": [concat("", ["demo===", text])]})
+	}
+	allowed_with({"dependencies": ["demo (===nightly)", "demo[a](=== nightly , >=1) ; os_name == 'x'"]})
+}
+
+test_arbitrary_equality_without_one_text_denied if {
+	every text in [
+		"", " ", ",", ";", ")", ",nightly", "nightly build", "nightly litellm", "nightly,litellm", "nightly, litellm",
+		"nightly)", "nightly;", "nightly; litellm", "nightly\u00a0litellm", "nightly\u2028litellm",
+	] {
+		dep := concat("", ["demo===", text])
+		denied_only_for({"dependencies": ["ruff", dep]}, {sprintf("malformed requirement in dependencies: %s", [dep])})
+	}
+	denied_only_for(
+		{"dependencies": ["demo===nightly\nlitellm"]},
+		{"invalid PEP 508 package name in dependencies: demo===nightly\nlitellm"},
+	)
+}
+
+test_version_form_after_every_other_operator if {
+	every operator in ["==", "!=", "<=", ">=", "<", ">", "~="] {
+		every text in [
+			"9.2", " v9.2", "1!9.2", "9.2.0.1", "9.2a1", "9.2.RC-2", "9.2-alpha", "9.2_preview.3", "9.2-1", "9.2.post1",
+			"9.2-r4", "9.2POST", "9.2.dev3", "9.2rc1.post2.dev3",
+		] {
+			allowed_with({"dependencies": [concat("", ["demo", operator, text])]})
+		}
+		every text in [
+			"", "nightly", "litellm", "$VERSION", ".9", "9.", "9-", "9+", "9..2", "9_2", "9.2x", "9.2-nightly", "9!", "!9",
+			"9.2.*.*", "9.2rc1.*", "9.2.*rc1", "9.2+", "9.2+a..b", "9.2+a.*", "9.2.po\u017ft1", "\u0669.2", "9.2\u0000",
+		] {
+			dep := concat("", ["demo", operator, text])
+			denied_only_for({"dependencies": ["ruff", dep]}, {sprintf("malformed requirement in dependencies: %s", [dep])})
+		}
+	}
+}
+
+test_wildcard_and_local_version_only_after_equality if {
+	every text in ["9.2.*", "9.2+local.7", "9.2rc1+Local-7_x"] {
+		every operator in ["==", "!="] {
+			allowed_with({"dependencies": [concat("", ["demo", operator, text])]})
+		}
+		every operator in ["<=", ">=", "<", ">", "~="] {
+			dep := concat("", ["demo", operator, text])
+			denied_only_for({"dependencies": ["ruff", dep]}, {sprintf("malformed requirement in dependencies: %s", [dep])})
+		}
+	}
+}
+
+test_compatible_release_needs_two_numbers if {
+	every text in ["9", "v9", "1!9", "9a1", "9.post1", "9.dev1"] {
+		allowed_with({"dependencies": [concat("", ["demo>=", text])]})
+		dep := concat("", ["demo~=", text])
+		denied_only_for({"dependencies": ["ruff", dep]}, {sprintf("malformed requirement in dependencies: %s", [dep])})
+	}
+}
+
 test_similar_package_name_allowed if {
 	allowed_with({"dependencies": ["dash-x", "my-litellm", "langchain-community", "talib", "Pydantic_AI.slim[openai]>=2"]})
 }

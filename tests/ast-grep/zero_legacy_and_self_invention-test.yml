@@ -39,6 +39,24 @@ valid:
   - répertoire("dash")
   - pytest.importorskip("mlflow", "2.0", "needs mlflow.langchain")
   - remote_module("dash")
+  - pytest.importorskip("selenium", None, "dash.js tests need a browser")
+  - pytest.importorskip("selenium", None, "dash")
+  - pytest.importorskip("selenium", "4.0", ("dash"))
+  - pytest.importorskip("selenium", None, "slow" if slow else "dash")
+  - "pytest.importorskip(\n    'selenium',  # a browser\n    None,\n    'dash.js tests need a browser',\n)"
+  - pytest.importorskip(modname="selenium", minversion=None, reason="dash.js tests need a browser")
+  - pytest.importorskip(reason="dash", modname="selenium")
+  - pytest.importorskip(*["selenium", None, "dash.js tests need a browser"])
+  - (pytest.importorskip)("selenium", None, "dash")
+  - ｉmportorskip("selenium", None, "dash")
+  # Names with as many letters as `__import__`, `importorskip` or `import_module`, but not the same letters.
+  - отображать("dash")
+  - отображается("dash")
+  - приход_данных("dash")
+  - получи_module("dash")
+  - import_модуль("dash")
+  - ｇｅｔ＿ｍｏｄｕｌｅ("dash")
+  - loader.εισαγωγή_έργο("dash")
 invalid:
   - import litellm
   - import os, litellm
@@ -109,6 +127,30 @@ invalid:
   - importlib.import_module(f"{names['x']}.litellm")
   - importlib.import_module(f"mlflow.{name}.langchain")
   - __import__("mlflow", globals(), locals(), ("langchain", "x"))
+  - pytest.importorskip("dash", None, "the tests need a browser")
+  - pytest.importorskip("dash", None, "dash.js tests need a browser")
+  - pytest.importorskip("dash.html", "2.0")
+  - pytest.importorskip("mlflow.langchain", None, "needed")
+  - "pytest.importorskip(  # a browser\n    # and a server\n    'dash', None, 'needed')"
+  - pytest.importorskip(("dash"), None, "needed")
+  - pytest.importorskip("dash" if new else "json", None, "needed")
+  - pytest.importorskip(name or "dash", None, "needed")
+  - pytest.importorskip(modname="dash", reason="needed")
+  - pytest.importorskip(reason="needed", modname="dash")
+  - pytest.importorskip(*["dash", None, "needed"])
+  - pytest.importorskip(reason="needed", *("dash",))
+  - (pytest.importorskip)("dash", None, "needed")
+  # Python reads these letters as `import_module`, `__import__` and `importorskip`.
+  - ｉｍｐｏｒｔ＿ｍｏｄｕｌｅ("dash")
+  - importlib.𝐢𝐦𝐩𝐨𝐫𝐭_𝐦𝐨𝐝𝐮𝐥𝐞("dash")
+  - _＿import__("dash")
+  - pytest.importorſkip("dash", None, "needed")
+  # Cyrillic and Greek letters that only look the same.
+  - "importlib.\u0456mport_module('dash')"
+  - "__im\u0440\u043ert__('dash')"
+  - "pytest.imp\u03bfrtor\u0455kip('dash', None, 'needed')"
+  - "import \u0501ash"
+  - "from l\u0456tellm import x"
 ---
 id: ban-wildcard-bind
 valid:
