@@ -162,6 +162,52 @@ EXPECTED_CLAUDE_SETTINGS_KEYS = {
     "env",
     "permissions",
 }
+# Only .claude/settings.json has these, and ci.yml compares them with the same copy. Each allow rule
+# is one exact command (ADR-0003). `Edit(...)` in an `if` does not match the Write tool, so each
+# tool has its own handler.
+EXPECTED_CLAUDE_PROJECT_EXTRAS = {
+    "allow": [
+        "Bash(just check)",
+        "Bash(just lint)",
+        "Bash(just policy)",
+        "Bash(just security)",
+        "Bash(just docs)",
+        "Bash(just test)",
+        "Bash(git status)",
+        "Bash(git diff)",
+        "Bash(git log)",
+        "Bash(uv run --no-sync pytest -n auto --dist worksteal -q)",
+        "Bash(uv run --no-sync ruff format --check tests)",
+        "Bash(uv run --no-sync ruff check tests)",
+        "Bash(uv run --no-sync ty check tests)",
+        "Bash(opa test --fail-on-empty policy -v)",
+        "Bash(ast-grep scan --config sgconfig.yml)",
+        "Bash(ast-grep test --config sgconfig.yml --skip-snapshot-tests)",
+    ],
+    "hooks": {
+        "PostToolUse": [
+            {
+                "matcher": "Edit|Write",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "if": "Edit(tests/**/*.py)",
+                        "command": "ruff",
+                        "args": ["format", "tests"],
+                        "timeout": 30,
+                    },
+                    {
+                        "type": "command",
+                        "if": "Write(tests/**/*.py)",
+                        "command": "ruff",
+                        "args": ["format", "tests"],
+                        "timeout": 30,
+                    },
+                ],
+            }
+        ]
+    },
+}
 EXPECTED_CLAUDE_ENV_KEYS = {
     "CLAUDE_CODE_SUBAGENT_MODEL",
     "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
@@ -2232,6 +2278,14 @@ def test_project_claude_settings_and_agents() -> None:
         (REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"),
         ".claude/settings.json",
     )
+    # Only the project file may have allow rules and a hook, and both must equal the reviewed copy.
+    # The rest must still pass the same check as the template.
+    assert isinstance(project, dict)
+    extras = {
+        "allow": project["permissions"].pop("allow", None),
+        "hooks": project.pop("hooks", None),
+    }
+    assert extras == EXPECTED_CLAUDE_PROJECT_EXTRAS, ".claude/settings.json allow rules or hooks"
     _validate_claude_settings(project, ".claude/settings.json")
     if project != template:
         if isinstance(project, dict) and isinstance(template, dict):
