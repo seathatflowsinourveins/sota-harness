@@ -10,6 +10,7 @@ import py_compile
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -38,8 +39,10 @@ def _tool(name: str) -> str:
 
 def _clean_env(**extra: str) -> dict[str, str]:
     """Drop variables that redirect git, load a shell profile, or set an option of a tool here."""
-    prefixes = ("GIT_", "JUST_", "FNOX_", "GITLEAKS_", "BASH_ENV", "BASH_FUNC_")
-    return {k: v for k, v in os.environ.items() if not k.startswith(prefixes)} | extra
+    prefixes = ("GIT_", "JUST_", "FNOX_", "GITLEAKS_", "BASH_ENV", "BASH_FUNC_", "MISE_QUIET")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
+    # TMPDIR can be relative to the folder where pytest was started.
+    return env | {"TMPDIR": tempfile.gettempdir()} | extra
 
 
 def _app_token(app_id: str = "1234567") -> str:
@@ -230,7 +233,9 @@ def _new_repo(path: Path) -> Path:
     return path
 
 
-def _audit(repo: Path, *path_first: str, **extra: str) -> tuple[int, str]:
+def _audit(
+    repo: Path, *path_first: str, start: Path | None = None, **extra: str
+) -> tuple[int, str]:
     if any(os.pathsep in folder for folder in path_first):
         pytest.skip("PATH can't hold the folder of the stub")
     # The recipe scans the repository of its own justfile, so it runs from a copy.
@@ -248,7 +253,7 @@ def _audit(repo: Path, *path_first: str, **extra: str) -> tuple[int, str]:
     home.mkdir(exist_ok=True)
     res = subprocess.run(
         [_tool("just"), "audit-secrets"],
-        cwd=repo,
+        cwd=start or repo,
         env=_clean_env(PATH=path, HOME=str(home), XDG_CONFIG_HOME=str(home), LC_ALL="C", **extra),
         text=True,
         capture_output=True,
@@ -376,10 +381,11 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
     ):
         _git(repo, "config", name, value)
     (repo / "tmp").mkdir()
-    for folder in (str(tmp_path), ".", "tmp/"):
-        expected = (0, f"No leaks in the history of 2 commits in {repo}\n")
-        assert _audit(repo, TMPDIR=folder) == expected, folder
-    assert not [*tmp_path.rglob("audit-secrets.*")], "The recipe must remove its temporary file"
+    clean = (0, f"No leaks in the history of 2 commits in {repo}\n")
+    # Git writes its event log only to an absolute path.
+    for start, folder in ((repo, str(tmp_path)), (repo, "."), (repo, "tmp/"), (repo / "tmp", ".")):
+        assert _audit(repo, start=start, TMPDIR=folder) == clean, (start, folder)
+    assert not [*tmp_path.rglob("git-events")], "The temporary file must be gone"
     # Any other output is a failure, but a mise shim writes notes unless it is told not to.
     shim = tmp_path / "bin" / "gitleaks"
     shim.parent.mkdir()
@@ -387,10 +393,7 @@ def test_audit_secrets_passes_a_clean_history(tmp_path: Path) -> None:
         f'#!/bin/sh\n[ "$MISE_QUIET" = 1 ] || echo note >&2\nexec "{_tool("gitleaks")}" "$@"\n'
     )
     shim.chmod(0o755)
-    assert _audit(repo, str(shim.parent)) == (
-        0,
-        f"No leaks in the history of 2 commits in {repo}\n",
-    )
+    assert _audit(repo, str(shim.parent)) == clean
 
 
 def _broken_ref(repo: Path) -> Path:

@@ -37,8 +37,8 @@ security:
 # `--platform=none` keeps gitleaks from reading the remote URL, which it prints with its password if it can't parse it.
 # `gitleaks git` exits with 0 even if git fails, so this recipe checks Git's own event log: `git log` must have ended with
 # 0. gitleaks also stops early if git writes a warning. It prints nothing at this log level unless something is wrong, so
-# any output is a failure. MISE_QUIET keeps the notes of a mise shim out of that output. CI has its own history scan in
-# ci.yml, which does not use this recipe.
+# any output is a failure. The MISE_ variables keep the notes of a mise shim out of that output. CI has its own history
+# scan in ci.yml, which does not use this recipe.
 audit-secrets:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -59,13 +59,11 @@ audit-secrets:
     if [[ "$shallow" != false ]]; then echo "audit-secrets needs the full history, not a shallow clone" >&2; exit 1; fi
     commits="$(git rev-list --all --count)"
     if [[ "$commits" == 0 ]]; then echo "audit-secrets found no commits" >&2; exit 1; fi
-    events="$(mktemp "${TMPDIR:-/tmp}/audit-secrets.XXXXXX")"
-    # Git writes its event log only to an absolute path, and TMPDIR can be a relative one.
-    if [[ "$events" != /* ]]; then events="$PWD/$events"; fi
-    trap 'rm -f "$events"' EXIT
+    # just runs this script from a new temporary folder with an absolute path, and deletes that folder afterwards.
+    events="${0%/*}/git-events"
     status=0
-    output="$(MISE_QUIET=1 GIT_TRACE2_EVENT="$events" gitleaks git --redact --ignore-gitleaks-allow --config .gitleaks.toml \
-      --platform=none --no-banner --no-color --log-level=warn \
+    output="$(MISE_QUIET=1 MISE_VERBOSE=0 GIT_TRACE2_EVENT="$events" gitleaks git --redact --ignore-gitleaks-allow \
+      --config .gitleaks.toml --platform=none --no-banner --no-color --log-level=warn \
       --log-opts="--all --root --text --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ --diff-merges=first-parent --no-color --no-show-signature --pretty=medium --date=default --no-abbrev-commit" \
       . 2>&1)" || status=$?
     if [[ -n "$output" ]]; then echo "$output" >&2; fi
