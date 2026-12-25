@@ -9,6 +9,7 @@ import os
 import py_compile
 import re
 import shutil
+import string
 import subprocess
 import tomllib
 from pathlib import Path
@@ -41,9 +42,8 @@ def _clean_env(**extra: str) -> dict[str, str]:
     return env | extra
 
 
-def _app_token(app_id: str) -> str:
-    header, claims = "ey" + "J" + "hbGciOiJSUzI1NiJ9", "ey" + "J" + "pc3MiOiJ4In0" * 6
-    return "_".join(("ghs", app_id, ".".join((header, claims, "s1-G_" * 60))))
+def _app_token(app_id: str, part: str) -> str:
+    return "_".join(("ghs", app_id, "ey" + "J" + ".".join((part, part, part))))
 
 
 def test_codex_template_pins_the_subagent_defaults() -> None:
@@ -60,7 +60,7 @@ def test_codex_template_pins_the_subagent_defaults() -> None:
 
 
 def _fnox_set(root: Path, template: str, project: str, command: str) -> tuple[bool, bool]:
-    """Store a synthetic key. Return if a file then holds it as plain text, and as age."""
+    """Store a synthetic key. Return if it is in plain text, and if the entry is only age."""
     home, folder = root / "home", root / "project" / "sub"
     config = home / "config.toml"
     folder.mkdir(parents=True)
@@ -84,11 +84,14 @@ def _fnox_set(root: Path, template: str, project: str, command: str) -> tuple[bo
     )
     assert res.returncode == 0, res.stderr
     assert key not in res.stdout + res.stderr, "fnox must not print the key"
-    written = [path.read_text(encoding="utf-8") for path in root.rglob("*.toml")]
-    encrypted = re.compile(
-        r"^OPENAI_API_KEY *= *\{.*-----BEGIN AGE|^OPENAI_API_KEY.*YWdlLWVuY3J5", re.M
-    )
-    return any(key in text for text in written), any(encrypted.search(text) for text in written)
+    in_plain_text = any(key in path.read_text(encoding="utf-8") for path in root.rglob("*.toml"))
+    # The gateway reads its keys from this profile, so an entry anywhere else doesn't count.
+    profile = tomllib.loads(config.read_text(encoding="utf-8"))["profiles"]["banked_api"]
+    entry = profile["secrets"].get("OPENAI_API_KEY", {})
+    # fnox falls back to a `default`, so there must be none. The Base64 text is "age-encryption".
+    only_age = entry.keys() == {"provider", "value"} and entry["provider"] == "age"
+    only_age = only_age and entry["value"].startswith(("-----BEGIN AGE", "YWdlLWVuY3J5cHRpb24"))
+    return in_plain_text, only_age
 
 
 def test_fnox_template_keeps_keys_out_of_plain_text(tmp_path: Path) -> None:
@@ -107,34 +110,35 @@ def test_fnox_template_keeps_keys_out_of_plain_text(tmp_path: Path) -> None:
         '[providers.p]\ntype = "plain"\n\n[profiles.banked_api]\ndefault_provider = "p"\n'
     )
     same_name = '[providers.age]\ntype = "plain"\n'
-    # An old key in plain text. fnox can keep it, so the result is about the new key only.
-    old = 'OPENAI_API_KEY = { value = "old-copy", default = "old-copy" }\n'
-    table = "[profiles.banked_api.secrets]\n"
-    old_in_profile = template.replace(f"\n{table}", f"\n{table}{old}")
-    assert old_in_profile != template
-    plain_text, encrypted = (True, False), (False, True)
+    # An entry of another provider, which only `-p age` replaces.
+    table = "\n[profiles.banked_api.secrets]\n"
+    other = template.replace(table, f'{table}OPENAI_API_KEY = {{ provider = "p", value = "x" }}\n')
+    plain_text, encrypted, elsewhere = (True, False), (False, True), (False, False)
     for name, text, project, command, stored in (
         ("documented", template, "", documented, encrypted),
         ("documented-second", template, second, documented, encrypted),
         ("documented-same-profile", template, same_profile, documented, encrypted),
         ("documented-same-name", template, same_name, documented, encrypted),
-        ("old-in-profile", old_in_profile, "", documented, encrypted),
-        ("old-in-top-level", f"{template}\n[secrets]\n{old}", "", documented, encrypted),
-        ("old-in-both", f"{old_in_profile}\n[secrets]\n{old}", "", documented, encrypted),
-        ("old-in-project", template, table + old, documented, encrypted),
+        ("documented-other-provider", other, "", documented, encrypted),
         ("short", template, "", short, encrypted),
         ("short-second", template, second, short, encrypted),
         ("short-plain", template, plain, short, encrypted),
-        # Controls: what the default prevents, and why the documented command names the file.
+        # Controls: mistakes in the profile, what the default prevents, and what `-c` prevents.
+        ("wrong-profile", template, "", documented.replace("banked_api", "banked_aip"), elsewhere),
+        ("no-profile", template, "", documented.replace(" -P banked_api", ""), elsewhere),
         ("no-default", unfixed, second, short, plain_text),
         ("short-same-profile", template, same_profile, short, plain_text),
         ("short-same-name", template, same_name, f"{short} -p age", plain_text),
     ):
         assert _fnox_set(tmp_path / name, text, project, command) == stored, name
+    with pytest.raises(AssertionError, match="Provider 'p' not found"):
+        _fnox_set(tmp_path / "no-provider", other, "", documented.replace(" -p age", ""))
 
 
-@pytest.mark.parametrize("name", ["fnox.local.toml", ".fnox.local.toml", "configs/fnox.local.toml"])
-def test_local_fnox_files_are_ignored(name: str) -> None:
+@pytest.mark.parametrize("folder", ["", "configs/"])
+@pytest.mark.parametrize("file", ["fnox.local.toml", ".fnox.local.toml"])
+def test_local_fnox_files_are_ignored(file: str, folder: str) -> None:
+    name = folder + file
     res = subprocess.run(
         ["git", "check-ignore", "--verbose", "--no-index", name],
         cwd=REPO_ROOT,
@@ -198,12 +202,18 @@ def test_gitleaks_finds_app_installation_tokens(tmp_path: Path) -> None:
     leaks.mkdir()
     harmless.mkdir()
     lines = ("token = '{}'\n", "token: {}\n", "Use `{}` here.\n", "GH_TOKEN={}\n", '{{"t":"{}"}}\n')
+    # Eight tokens with the shortest parts, which together have every character in every part.
+    # GitHub only calls the ID APPID, so the rule allows letters as well as digits.
+    every = string.ascii_letters + string.digits + "-_"
+    parts = [every[i : i + 8] for i in range(0, len(every), 8)]
+    tokens = [_app_token(part.strip("-_"), part) for part in parts]
+    # A long one. It is backwards, because gitleaks skips a text that has the alphabet in it.
+    tokens.append(_app_token("1234567890", every[::-1] * 3))
     expected: set[tuple[str, str]] = set()
     for i, line in enumerate(lines):
-        # GitHub only calls the ID APPID, so the rule allows letters as well as digits.
-        for app_id in ("1234567", "Iv23" + "liAbCd"):
-            (leaks / f"{app_id}-{i}.md").write_text(line.format(_app_token(app_id)))
-            expected.add((f"{app_id}-{i}.md", "github-app-installation-token"))
+        for j, token in enumerate(tokens):
+            (leaks / f"{j}-{i}.md").write_text(line.format(token))
+            expected.add((f"{j}-{i}.md", "github-app-installation-token"))
         for j, text in enumerate((dummy, "ghs_APPID_JWT")):
             (harmless / f"{j}-{i}.md").write_text(line.format(text))
     # `gitleaks dir .` also reads the .pyc file of these tests.
