@@ -1,8 +1,8 @@
 """Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
 
-They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A digest
-of the reviewed text refuses every other edit of these rules. No test sees the Windows host or the
-virtual machine, so none of them proves what really runs there.
+They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A
+digest refuses every other edit of the ADR text that REVIEWED_BULLETS and REVIEWED_LINES name.
+No test sees the Windows host or the virtual machine, so none of them proves what runs there.
 """
 
 import copy
@@ -22,6 +22,7 @@ L10_L11 = MANIFEST["layers"]["L10_L11"]
 ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
 
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
+GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
 GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
 DOCKER, CONTAINERD, OLLAMA = "29.10.2", "2.4.3", "0.40.23"
 OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
@@ -62,15 +63,35 @@ ACL_RULES = [
 ]
 
 
-# The bullets that decide who can connect to what. After an edit of any of them, review all four
-# again, and only then change the digest. The failed test prints the new one.
+# The reviewed text about the pins, the SSH exception, and the broker ports: whole bullets with
+# everything nested in them, and single lines. After an edit of any part, review all of it again,
+# and only then change the digest. The failed test prints the new one.
 REVIEWED_BULLETS = (
+    "Broker boundary:",
+    "Ports:",
+    "Docker:",
+    "containerd upgrade:",
+    "Ollama:",
     "SSH exception (`SOTA-Internal`):",
     "Mac-to-VM SSH reachability:",
     "Broker-port blocks:",
+    "WSL2 and the internal switch:",
     "SSH from the Windows host:",
 )
-REVIEWED_SHA256 = "c039dd1a6ae389a32d3da20ff42caa30662b02a9a512c5b83ef246f2ac10c2b2"
+REVIEWED_LINES = (
+    "    - **Tuning decisions (2026-12-24):**",
+    "- `SOTA-Harness-VM` may get one listener beyond its loopback",
+    "- The pinned containerd and the pinned Docker Engine",
+    "| [Add-VMNetworkAdapterExtendedAcl]",
+    "| [Extended port ACLs]",
+    "| [WSL and Windows programs]",
+    "| [openssh-server 1:10.2p1-2ubuntu3.8]",
+    "| [moby/moby]",
+    "| [containerd]",
+    "| [ollama/ollama]",
+    "| Owner directive on the SSH exception |",
+)
+REVIEWED_SHA256 = "67e8b9f60328088f6b26a939cba357cc6aa41e47b66bb338ac0e333b2fb1e96a"
 
 
 def _decision(adr: str) -> str:
@@ -100,13 +121,18 @@ def _assert_has(adr: str, title: str, *sentences: str) -> str:
 
 
 def _ssh_settings(text: str) -> list[str]:
-    """Return every `Keyword value` in the text, so that a second value for a keyword shows up."""
-    return re.findall(r"`([A-Z][A-Za-z0-9]+ [^`]+)`", text)
+    """Return every code span with a capitalized keyword and a value, such as `Port 22`.
+
+    The reviewed keywords also count in any other case, so that a second value for them shows up.
+    """
+    settings = [f"ListenAddress {GUEST_IP}", *KEY_ONLY_SETTINGS, *FORWARDING_SETTINGS]
+    reviewed = "|".join(setting.split()[0] for setting in settings)
+    return re.findall(rf"`((?:[A-Z][A-Za-z0-9]+|(?i:{reviewed})) [^`]+)`", text)
 
 
 def _versions(text: str) -> set[str]:
     """Return every three-part version number, but no part of an IP address."""
-    return set(re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.])", text))
+    return set(re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?!\.?\d)", text))
 
 
 def _evidence_row(adr: str, repo: str) -> tuple[str, list[str]]:
@@ -120,6 +146,13 @@ def _evidence_row(adr: str, repo: str) -> tuple[str, list[str]]:
 
 
 def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
+    _assert_has(
+        adr,
+        "Tuning decisions (2026-12-24):",
+        "The versions of Docker Engine, containerd, and Ollama below are pins.",
+        "`UPSTREAM_MANIFEST.toml` under `[layers.L10_L11.sota_harness_vm]`",
+    )
+    assert guest.keys() == GUEST_KEYS
     assert guest["guest_os"] == GUEST_OS
     assert guest["pins"] == {
         "docker_ce": DOCKER,
@@ -140,6 +173,7 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         f"The pins are Engine `{DOCKER}` and `containerd.io` `{CONTAINERD}`,",
         f"`{docker_deb}` for `docker-ce` and `docker-ce-cli`, "
         f"and `{containerd_deb}` for `containerd.io`.",
+        "installs the three packages with `--no-install-recommends`.",
     )
     assert _versions(docker_text) == {DOCKER, CONTAINERD}
     assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {docker_deb, containerd_deb}
@@ -158,20 +192,22 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     ):
         linked, cells = _evidence_row(adr, repo)
         assert (linked, cells[2]) == (tag, f"`{version}`"), f"Evidence row of {repo}"
+    checksums = f"(https://github.com/ollama/ollama/releases/download/v{OLLAMA}/sha256sum.txt)"
+    assert checksums in _evidence_row(adr, "ollama/ollama")[1][0], "Checksums of another release"
 
 
 def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
     upgrade = guest["containerd_io_upgrade"]
+    dates = ["published_utc", "cooldown_complete_utc", "apt_checked_utc"]
+    assert upgrade.keys() == {"minimum", "cves_fixed", *dates}
     assert upgrade["minimum"] == CONTAINERD_FIX
     # Once the pin has the fix, this note and its test are out of date and go away together.
     assert Version(guest["pins"]["containerd_io"]) < Version(upgrade["minimum"])
     assert upgrade["cves_fixed"] == CONTAINERD_CVES
-    published, cooldown_end, checked = (
-        datetime.fromisoformat(upgrade[key])
-        for key in ("published_utc", "cooldown_complete_utc", "apt_checked_utc")
-    )
+    published, cooldown_end, checked = (datetime.fromisoformat(upgrade[key]) for key in dates)
     assert cooldown_end == published + timedelta(days=MANIFEST["lockfile_cooldown_days"])
     assert published < checked
+    assert MANIFEST["evidence_updated_at"] >= f"{checked:%Y-%m-%d}", "Older than the apt check"
 
     text = _assert_has(
         adr,
@@ -182,7 +218,9 @@ def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
         f"raises the pin to `{CONTAINERD_FIX}` or newer as soon as the index has it",
         "The owner checks the index again right before the installation.",
         # Docker Engine has its own copy of the library, so the package alone is not enough.
+        f"copy of containerd's library, which is `v2.4.2` in Engine `{DOCKER}`",
         "two of the three therefore stay open for `docker pull` after the upgrade",
+        f"needs an Engine release with the library at `{CONTAINERD_FIX}` or newer",
     )
     listed = re.search(
         rf"three known vulnerabilities that `{CONTAINERD_FIX}` fixes: ([^.]+)\.", text
@@ -209,6 +247,11 @@ def _check_ssh_exception(adr: str) -> None:
         adr.partition("\n## Primary-Source Evidence\n")[0].replace(NO_WILDCARD, ""),
     )
     assert set(endpoints) == {(GUEST_IP, "22"), ("0.0.0.0", "6770")}  # noqa: S104
+    # The approval and the decision must name the same address and port everywhere.
+    assert set(re.findall(r"192\.168\.77\.\d+:\d+", adr)) == {f"{GUEST_IP}:22"}
+    owner = [line for line in adr.splitlines() if line.startswith("| Owner directive on the SSH")]
+    assert len(owner) == 1
+    assert f"approves the narrow, key-only listener on `{GUEST_IP}:22`" in owner[0]
     settings = _ssh_settings("\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):")))
     assert settings == [f"ListenAddress {GUEST_IP}", *KEY_ONLY_SETTINGS, *FORWARDING_SETTINGS]
     _assert_has(
@@ -228,6 +271,7 @@ def _check_ssh_exception(adr: str) -> None:
         '"Broker-port blocks" below must be in place and checked before the virtual machine '
         "first starts.",
         "The SSH server is not installed until a pull request adds this one to all of them.",
+        "also needs the owner's decision on the license of `openssh-server`",
     )
     for title in ("Installer:", "Mac-to-VM SSH reachability:"):
         _assert_has(adr, title, INSTALLER_BOOT_LINE)
@@ -249,7 +293,8 @@ def _check_acl_rules(adr: str) -> None:
         "Why it opens no broker port:",
         f"The rules for the broker ports come first, and all `{count}` stay.",
         "An outbound allow rule for local port `22` is rejected.",
-        "If the host uses another range, SSH does not work, and the rule is not made wider.",
+        f"SSH works only from a source port inside `{SSH_CLIENT_PORTS[0]}-{SSH_CLIENT_PORTS[-1]}`.",
+        "the rule is still not made wider",
     )
     _assert_has(
         adr,
@@ -262,8 +307,10 @@ def _check_acl_rules(adr: str) -> None:
 
 
 def _reviewed_digest(adr: str) -> str:
-    text = "\n".join(line for title in REVIEWED_BULLETS for line in _bullet(adr, title))
-    return hashlib.sha256(text.encode()).hexdigest()
+    text = [line for title in REVIEWED_BULLETS for line in _bullet(adr, title)]
+    lines = [line for line in adr.splitlines() if line.startswith(REVIEWED_LINES)]
+    assert len(lines) == len(REVIEWED_LINES), "A reviewed line is missing or has a second version"
+    return hashlib.sha256("\n".join(text + lines).encode()).hexdigest()
 
 
 def test_guest_versions_are_pinned_and_match_the_adr() -> None:
@@ -288,8 +335,8 @@ def test_ssh_exception_keeps_every_broker_port_rule() -> None:
     _check_acl_rules(ADR)
 
 
-def test_reviewed_ssh_and_broker_port_text_is_unchanged() -> None:
-    assert _reviewed_digest(ADR) == REVIEWED_SHA256, "Review the four bullets again first"
+def test_reviewed_text_is_unchanged() -> None:
+    assert _reviewed_digest(ADR) == REVIEWED_SHA256, "Review the whole text again first"
 
 
 @pytest.mark.parametrize(
@@ -304,11 +351,18 @@ def test_reviewed_ssh_and_broker_port_text_is_unchanged() -> None:
         ("Its private key is never stored", "Its private key is stored"),
         ("the owner sets `install-server: false`", "the owner sets `install-server: true`"),
         ("never with a broker port. The console", "also with a broker port. The console"),
+        ("The storage driver `overlay2` is rejected", "The storage driver `overlay2` is used"),
+        ("The owner installs exactly these versions.", "The owner installs these or newer ones."),
+        ("Never probe a broker port from the", "Probe every broker port from the"),
+        ("So the address `192.168.77.1` of the", "So the address `192.168.77.2` of the"),
+        ("| [moby/moby](", "| [moby/moby] | - | - | An older row. |\n| [moby/moby]("),
+        ("Ubuntu published this package in", "Ubuntu has not published this package in"),
     ],
 )
 def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> None:
     assert old in ADR
-    assert _reviewed_digest(ADR.replace(old, new)) != REVIEWED_SHA256
+    with pytest.raises(AssertionError):
+        assert _reviewed_digest(ADR.replace(old, new)) == REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
@@ -361,6 +415,10 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("The pins are Engine", "The candidate is Engine `29.10.1`. The pins are Engine"),
         ("The package `2.4.3-1~ubuntu.26.04~", "The package `2.4.2-1~ubuntu.26.04~"),
         ("The pin is still `2.4.3`", "The pin is still `2.4.2`"),
+        ("`v2.4.2` in Engine `29.10.2`", "`v2.4.2` in Engine `29.10.1`"),
+        ("with the library at `2.4.4` or newer", "with the library at `2.4.3` or newer"),
+        ("download/v0.40.23/sha256sum.txt", "download/v0.40.22/sha256sum.txt"),
+        ("and Ollama below are pins.", "and Ollama below are candidates."),
         ("30b5963` and not installed", f"30b5963` or `{'a' * 64}` and not installed"),
         ("| [moby/moby](", f"{OLD_ROW}| [moby/moby]("),
         ("| MIT | `0.40.23` |", "| MIT | `0.40.22` |"),
@@ -401,6 +459,8 @@ def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> Non
             "\n    - `PasswordAuthentication yes` is set. The owner stops",
         ),
         ("the SSH server on `192.168.77.2:22`. Until", "the SSH server on `0.0.0.0:22`. Until"),
+        ("key-only listener on `192.168.77.2:22`", "key-only listener on `192.168.77.2:2222`"),
+        ("`AuthenticationMethods publickey`, ", "`passwordauthentication yes`, "),
         ("`AuthenticationMethods publickey`, ", ""),
         ("`PermitRootLogin no`", "`PermitRootLogin yes`"),
         ("every use of the key needs a person", "the key may be in an SSH agent"),
