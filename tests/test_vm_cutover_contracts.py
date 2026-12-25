@@ -65,6 +65,8 @@ ORCA_INSTALL = (
     f"{ORCA} serve service install --command {ORCA} --port 6768 --bind 127.0.0.1 --refuse-public"
 )
 ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
+# A named environment rejects an inherited pairing code, so these Mac commands clear both variables.
+CLEAR_PAIRING = "env -u ORCA_PAIRING_CODE -u ORCA_REMOTE_PAIRING"
 TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 # The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
 BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
@@ -86,7 +88,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "ecb4ad1eafd42b27e7b8eec61072504c046beacc5e1015c73b468a59e04233b1"
+REVIEWED_SHA256 = "75d4aa7a39186fd3f87770f2015ab9506975b11b762e292567d0feb44cabd725"
 
 
 def _decision(adr: str) -> str:
@@ -416,6 +418,10 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 f"`{ORCA} pair devices --environment local`",
                 f"`{ORCA} pair revoke <id> --environment local`",
                 f"`{ORCA} status --environment local --json`",
+                f"`{CLEAR_PAIRING} orca host name --environment sota-harness-vm`",
+                f"`{CLEAR_PAIRING} orca status --environment sota-harness-vm --json`",
+                f"`{CLEAR_PAIRING} orca environment rm --environment sota-harness-vm`",
+                f"`{CLEAR_PAIRING} orca worktree create --environment sota-harness-vm ",
                 "ExitOnForwardFailure=yes",
                 "lastSeenAt > 0",
                 "zero surviving remote-origin terminal or agent processes and zero pending",
@@ -445,7 +451,15 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             assert phrase in adr, f"{name} lacks: {phrase}"
         assert "--allow-public" not in adr, name
     # An access link works like a password, so no command may take or print it this way.
-    for banned in ("pbpaste", "--pairing-code", "ORCA_PAIRING_CODE", "orca://"):
+    # Only clearing the two variables is allowed, never setting them.
+    for banned in (
+        "pbpaste",
+        "--pairing-code",
+        "ORCA_PAIRING_CODE=",
+        "ORCA_REMOTE_PAIRING=",
+        "orca://",
+        "environment add --",
+    ):
         assert banned not in ADR, f"ADR-0010 has: {banned}"
     assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
     assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"

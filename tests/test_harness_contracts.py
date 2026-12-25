@@ -2685,11 +2685,14 @@ LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, 
 HOST_BIND_CLAUSE = re.compile(
     rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
 )
+_COUNT_WORD = (
+    r"(?:\d+|zero|one|two|both|three|four|five|six|seven|eight|nine|ten|eleven|twelve|sole|single)"
+)
 STALE_EXCEPTION_COUNT = re.compile(
-    r"sole exception"
-    r"|\b(?:0|1|2|4|5|one|two|both|four|five)\b(?: [\w-]+){0,3} license[ _]exceptions?"
-    r"|\blicense[ _]exceptions are the (?:only )?(?!(?:three|3)\b)\w+"
-    r"|\b(?:0|1|3|4|5|one|sole|three|four|five)\b(?: [\w-]+){0,2} host-bind exceptions?",
+    rf"sole exception"
+    rf"|\b(?!three\b|3\b){_COUNT_WORD}\b(?: [\w-]+){{0,3}} license[ _]exceptions?"
+    rf"|\blicense[ _]exceptions are the (?:only )?(?!only\b|three\b|3\b)\w+"
+    rf"|\b(?!two\b|2\b){_COUNT_WORD}\b(?: [\w-]+){{0,2}} host-bind exceptions?",
     re.IGNORECASE,
 )
 
@@ -2706,7 +2709,10 @@ def _check_canonical_exception_doc(rel: str, text: str) -> None:
         and LICENSE_CLAUSE.search(line)
         for line in lines
     ), f"Incomplete license exceptions in {rel}"
-    assert STALE_EXCEPTION_COUNT.findall(plain) == [], f"Stale exception count in {rel}"
+    # A line break in Markdown is only a space, so it must not hide a count.
+    assert STALE_EXCEPTION_COUNT.findall(" ".join(plain.split())) == [], (
+        f"Stale exception count in {rel}"
+    )
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
@@ -2782,6 +2788,24 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "only 3 bounded host-bind exceptions",
             "Stale exception count",
         ),
+        (
+            "REVIEW.md",
+            "",
+            "Existing use of the two recorded\nlicense_exceptions.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Existing use of the 13 recorded license_exceptions.",
+            "Stale exception count",
+        ),
+        (
+            "AGENTS.md",
+            "",
+            "only 10 bounded host-bind exceptions",
+            "Stale exception count",
+        ),
         ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
     ],
 )
@@ -2793,6 +2817,11 @@ def test_mutated_exception_clauses_in_canonical_docs_are_refused(
     mutated = text.replace(old, new) if old else text + new
     with pytest.raises(AssertionError, match=message):
         _check_canonical_exception_doc(rel, mutated)
+
+
+def test_the_current_exception_count_is_accepted() -> None:
+    current = "license exceptions are the only three named below."
+    assert STALE_EXCEPTION_COUNT.findall(current) == []
 
 
 def test_task_matched_effort_routing() -> None:
