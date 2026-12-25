@@ -4,16 +4,23 @@
 reviewed copies. The checks here are rules instead, which must still hold after a file and its
 copies change together. They refuse what nobody has reviewed. So a new setting of the collector,
 SQL function, or way to write a build also needs a change here, even if it is harmless.
+
+A failed check of a config file names a reviewed setting or an SQL word. It shows no other value or
+key, because it could be a secret.
 """
 
+import contextlib
 import datetime
+import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterator
+import traceback
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -68,8 +75,8 @@ COLLECTOR_SETTINGS = {
     ("exporters", "otlp_http/mlflow", "sending_queue", "sizer"),
     ("exporters", "otlp_http/mlflow", "sending_queue", "queue_size"),
     ("service", "telemetry", "metrics", "level"),
-    ("service", "pipelines", "traces", "receivers"),
-    ("service", "pipelines", "traces", "exporters"),
+    ("service", "pipelines", "traces", "receivers", "0"),
+    ("service", "pipelines", "traces", "exporters", "0"),
 }
 # Another key could change the configuration, the network, or the proxy of the collector.
 SERVICE_KEYS = set(
@@ -84,7 +91,8 @@ STRICT_BUILD = "uv run --no-sync zensical build --clean --strict"
 # One plain command, without a shell operator that could hide its failure.
 PLAIN_COMMAND = re.compile(r"uv run --no-sync [\w .=/-]+")
 
-COOLDOWN = datetime.timedelta(days=7)
+# The other pins are Python packages, which must be in uv.lock.
+IMAGES = {"grafana", "mlflow", "otel_collector", "postgres"}
 DAY = "`?([0-9]{4}-[0-9]{2}-[0-9]{2})"
 # These two manifest entries are a file of this repository and a kind of tool, so they have no row.
 NOT_AN_UPSTREAM = {"REVIEW.md", "custom-html-dashboards"}
@@ -111,7 +119,7 @@ def _github(name: str, tag: str) -> tuple[str, str]:
 OTEL = ("Apache-2.0", *_github("open-telemetry/opentelemetry-python", "v{0}"))
 MLFLOW = ("Apache-2.0", *_github("mlflow/mlflow", "v{0}"))
 # For each pin: the license, the release page, and what else its row must say about the version.
-# {0} is the version, and {1} is the version with underscores.
+# {0} is the version, {1} is the version with underscores, and {2} is the release date in uv.lock.
 RELEASES: dict[str, dict[str, tuple[str, ...]]] = {
     "L8": {
         "inspect_ai": ("MIT", *_github("UKGovernmentBEIS/inspect_ai", "{0}")),
@@ -123,9 +131,12 @@ RELEASES: dict[str, dict[str, tuple[str, ...]]] = {
     "L9": {
         "opentelemetry_api": OTEL,
         "opentelemetry_sdk": OTEL,
-        # The server and the wheel are two pins in one row.
+        # The server and the wheel are two pins in one row, so both must have the same version.
         "mlflow": (*MLFLOW, "`ghcr.io/mlflow/mlflow:v{0}`"),
-        "mlflow_skinny": (*MLFLOW, "[PyPI `{0}`](https://pypi.org/project/mlflow-skinny/{0}/)"),
+        "mlflow_skinny": (
+            *MLFLOW,
+            "([PyPI `{0}`](https://pypi.org/project/mlflow-skinny/{0}/), released {2}, Apache-2.0)",
+        ),
         "alembic": ("MIT", *_github("sqlalchemy/alembic", "rel_{1}")),
         "sqlalchemy": ("MIT", *_github("sqlalchemy/sqlalchemy", "rel_{1}")),
         "zensical": ("MIT", *_github("zensical/zensical", "v{0}")),
@@ -145,23 +156,31 @@ RELEASES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
-def _load_yaml(path: Path) -> dict[Any, Any]:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+def _hide_values[**P](check: Callable[P, list[str]]) -> Callable[P, list[str]]:
+    """Turn an error in a check into a problem, because pytest would show the arguments."""
+
+    @functools.wraps(check)
+    def run(*args: P.args, **kwargs: P.kwargs) -> list[str]:
+        try:
+            return check(*args, **kwargs)
+        except Exception as exc:
+            # The first frame is this function, the second one is the check.
+            line = traceback.extract_tb(exc.__traceback__)[1].lineno
+            return [f"{type(exc).__name__} in line {line}"]
+
+    return run
+
+
+def _load(path: Path) -> Any:
+    """Read a YAML or JSON file. The error of a parser or decoder would show a part of it."""
+    with contextlib.suppress(ValueError, yaml.YAMLError):
+        text = path.read_text(encoding="utf-8")
+        return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    pytest.fail(f"{path.name} is not valid", pytrace=False)
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text(encoding="utf-8"))
-
-
-def _strings(node: object) -> Iterator[str]:
-    """Yield every string at any depth, and also the names of the keys."""
-    if isinstance(node, dict):
-        yield from _strings([*node, *node.values()])
-    elif isinstance(node, list):
-        for value in node:
-            yield from _strings(value)
-    elif isinstance(node, str):
-        yield node
 
 
 def _find(node: object, key: str) -> Iterator[Any]:
@@ -175,13 +194,25 @@ def _find(node: object, key: str) -> Iterator[Any]:
             yield from _find(value, key)
 
 
-def _settings(node: object, *path: str) -> Iterator[tuple[str, ...]]:
-    """Yield the path of every value that is not a mapping with keys of its own."""
-    if isinstance(node, dict) and node:
-        for key, value in node.items():
+def _settings(node: object, *path: str) -> Iterator[tuple[tuple[str, ...], object]]:
+    """Yield every value that has no keys or items of its own, after the path to it."""
+    if isinstance(node, dict | list) and node:
+        for key, value in node.items() if isinstance(node, dict) else enumerate(node):
             yield from _settings(value, *path, str(key))
     else:
-        yield path
+        yield path, node
+
+
+def _shown(path: tuple[str, ...]) -> str:
+    """Show only reviewed names. Without its space, `key: value` is a key, and so is `{ value }`."""
+    names = {name for setting in COLLECTOR_SETTINGS for name in setting}
+    return ".".join(name if name in names else "*" for name in path)
+
+
+def _expansions(node: object, *marks: str) -> list[str]:
+    """Look for a mark in every value and in every key."""
+    texts = [text for path, value in _settings(node) for text in (*path, str(value))]
+    return ["expansion" for text in texts if any(mark in text for mark in marks)]
 
 
 def _sql_problems(query: str) -> list[str]:
@@ -207,69 +238,84 @@ def _sql_problems(query: str) -> list[str]:
     return problems
 
 
-def _dashboard_problems(text: str) -> list[str]:
+@_hide_values
+def _dashboard_problems(dashboard: dict[str, Any]) -> list[str]:
     """Return how the SQL of a dashboard could change data, and if it can be edited or expanded."""
-    dashboard = json.loads(text)
     problems = [] if dashboard.get("editable") is False else ["editable"]
     # Grafana also runs the queries of variables and annotations, and has several forms for them.
     for key in ("annotations", "templating"):
         if dashboard.get(key) != {"list": []}:
             problems.append(key)
-    # After decoding, because JSON can also write a dollar sign as \u0024. Grafana 13.4.1 replaces
-    # `[[name]]` too, and its built-in variables need no entry under `templating`.
-    problems += [f"expansion {s}" for s in _strings(dashboard) if "$" in s or "[[" in s]
+    # Grafana 13.4.1 replaces `[[name]]` too, and its built-in variables need no entry under
+    # `templating`.
+    problems += _expansions(dashboard, "$", "[[")
     # The content of a library panel is in Grafana's database and not in this file.
     problems += ["library panel" for _ in _find(dashboard, "libraryPanel")]
     targets = [target for found in _find(dashboard, "targets") for target in found]
     for target in targets:
         if set(target) != TARGET_KEYS or target["rawQuery"] is not True:
-            problems.append(f"target {sorted(target)}")
+            problems.append("keys of a target")
     queries = list(_find(dashboard, "rawSql"))
     if not queries or len(queries) != len(targets):
         problems.append(f"queries: {len(queries)} in {len(targets)} targets")
     return problems + [problem for query in queries for problem in _sql_problems(query)]
 
 
+def _folder_problems(folder: Path) -> dict[str, list[str]]:
+    """Return the problems of every dashboard below a folder, by its path and not only its name."""
+    files = sorted(folder.rglob("*.json"))
+    return {str(file.relative_to(folder)): _dashboard_problems(_load(file)) for file in files}
+
+
+@_hide_values
 def _collector_problems(collector: dict[str, Any], compose: dict[str, Any]) -> list[str]:
     """Return how the collector could be reached, grow without a limit, or send data elsewhere."""
-    changed = set(_settings(collector)) ^ COLLECTOR_SETTINGS
+    changed = {path for path, _ in _settings(collector)} ^ COLLECTOR_SETTINGS
     if changed:
-        return [f"setting {'.'.join(path)}" for path in sorted(changed)]
+        return [f"setting {_shown(path)}" for path in sorted(changed)]
     service, mlflow = compose["services"]["otel-collector"], compose["services"]["mlflow"]
-    problems = [f"service {key}" for key in sorted(set(service) ^ SERVICE_KEYS)]
+    problems = ["keys of the service"] if set(service) != SERVICE_KEYS else []
     # A network of its own could have another driver, and `include` could bring one in.
-    problems += [f"section {k}" for k in set(compose) - {"name", "secrets", "services", "volumes"}]
+    if not set(compose) <= {"name", "secrets", "services", "volumes"}:
+        problems.append("sections of compose.yaml")
     # Otherwise, the image would run with its own configuration, which listens on every address.
     if service.get("volumes") != ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]:
         problems.append("configuration file")
     if not str(service.get("image")).startswith("otel/opentelemetry-collector:"):
         problems.append("image")
     # The collector replaces ${NAME} and ${https:...} before it reads the values.
-    problems += [f"expansion {s}" for s in _strings(collector) if "$" in s]
+    problems += _expansions(collector, "$")
 
     # Docker can't publish a container's own loopback, so the receivers listen on the hostname of
     # the container, and the published address is what has to be a loopback one (ADR-0009).
-    listening = []
-    for protocol in collector["receivers"]["otlp"]["protocols"].values():
-        host, _, port = protocol["endpoint"].rpartition(":")
-        listening.append(port)
+    if (service["hostname"], mlflow["hostname"]) != ("otel-collector", "mlflow"):
+        problems.append("hostname")
+    listening = {}
+    for name, protocol in collector["receivers"]["otlp"]["protocols"].items():
+        host, _, listening[name] = protocol["endpoint"].rpartition(":")
         if host != service["hostname"]:
-            problems.append(f"listens on {host}")
-    forbidden = set(_load_toml(MANIFEST)["layers"]["L10_L11"]["forbidden_ports"])
+            problems.append(f"address of receiver {name}")
+    layers = _load_toml(MANIFEST)["layers"]
+    if listening["http"] != layers["L5"]["gateway_tracing_addr"].rpartition(":")[2]:
+        problems.append("port of receiver http differs from gateway_tracing_addr")
     for port in service["ports"]:
         if set(port) != {"host_ip", "published", "target"} or port["host_ip"] != "127.0.0.1":
-            problems.append(f"published as {port}")
+            problems.append("published address")
         # The broker ports are also forbidden inside a container (REVIEW.md).
         ports = {int(port["published"]), int(port["target"])}
-        problems += [f"forbidden port {number}" for number in ports & forbidden]
+        problems += [
+            f"forbidden port {n}" for n in ports & set(layers["L10_L11"]["forbidden_ports"])
+        ]
+        if len(ports) != 1:
+            problems.append("published port")
     # With this, the check of the container ports above also covers the receivers.
-    if sorted(listening) != sorted(str(port["target"]) for port in service["ports"]):
+    if sorted(listening.values()) != sorted(str(port["target"]) for port in service["ports"]):
         problems.append("receivers and published ports differ")
 
     exporter = collector["exporters"]["otlp_http/mlflow"]
     [mlflow_port] = [arg[7:] for arg in mlflow["command"] if arg.startswith("--port=")]
     if exporter["endpoint"] != f"http://{mlflow['hostname']}:{mlflow_port}":
-        problems.append(f"exports to {exporter['endpoint']}")
+        problems.append("address of the exporter")
     pipeline = collector["service"]["pipelines"]["traces"]
     if pipeline != {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}:
         problems.append("pipeline")
@@ -284,7 +330,7 @@ def _collector_problems(collector: dict[str, Any], compose: dict[str, Any]) -> l
     queue = exporter["sending_queue"]
     size = queue["queue_size"]
     if queue["sizer"] != "bytes" or type(size) is not int or not 0 < size <= most:
-        problems.append(f"queue {queue} in {service.get('mem_limit')}")
+        problems.append("queue")
     return problems
 
 
@@ -366,12 +412,16 @@ def _status_problems(entry: dict[str, Any], rows: list[tuple[list[str], str]]) -
 
 
 def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[str]:
-    """Return where an evidence table differs from the manifest entry of its layer.
+    """Return where an evidence table contradicts the manifest entry of its layer, or `uv.lock`.
 
-    If a pinned package is in `uv.lock`, its row must also have the date from there.
+    It can't find a winner that is missing in the manifest, because the row doesn't say that it is
+    one. It doesn't check the cooldown: `exclude-newer` does that for `uv.lock`, and the review does
+    it for the images.
     """
     entry = manifest["layers"][layer]
     problems, rows = [], []
+    if adr.split("\n## Primary-Source Evidence\n")[1].count("\n\n|") != 1:
+        problems.append("blank line in the table")
     for cells in _evidence_rows(adr):
         links = re.findall(r"\[([^\]]+)\]\((https://[^)\s]+)\)", cells[0])
         if len(cells) != 4 or not all(cells) or not links:
@@ -395,26 +445,20 @@ def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[s
             problems.append("list of rejected names")
     problems += [f"pin {name}" for name in sorted(set(pins) ^ set(RELEASES[layer]))]
 
-    exempted = None
-    if "grafana_security_patch_exemption" in entry:
-        exemption = entry["grafana_security_patch_exemption"]
-        exempted = exemption["published_utc"][:10]
-        times = [exemption[key] for key in ("published_utc", "cooldown_complete_utc")]
-        start, end = map(datetime.datetime.fromisoformat, times)
-        if exemption["version"] != pins["grafana"] or end - start != COOLDOWN:
-            problems.append("exemption of grafana")
-    # A date in the future, such as a wrong year, would switch the cooldown off.
-    last_check = min(
-        datetime.date.fromisoformat(str(manifest["evidence_updated_at"])),
-        datetime.datetime.now(datetime.UTC).date(),
-    )
     locked = {p["name"]: p for p in _load_toml(REPO_ROOT / "uv.lock")["package"]}
-    image = _load_yaml(COMPOSE)["services"]["postgres"]["image"]
+    image = _load(COMPOSE)["services"]["postgres"]["image"]
 
     for name in sorted(set(pins) & set(RELEASES[layer])):
         version = pins[name]
         license_id, pages, *details = RELEASES[layer][name]
-        details = [text.format(version, version.replace(".", "_")) for text in details]
+        package = locked.get(name.replace("_", "-"), {})
+        files = [package.get("sdist", {}), *package.get("wheels", [])]
+        uploaded = {str(file["upload-time"])[:10] for file in files if file}
+        latest = max((str(file["upload-time"]) for file in files if file), default="")
+        words = version, version.replace(".", "_"), latest[:10]
+        details = [text.format(*words) for text in details]
+        if not package and name not in IMAGES:
+            problems.append(f"{name} is not in uv.lock")
         # A row that stays for an old version counts too.
         found = [row for row in rows if any(link.startswith(pages) for link in row[0])]
         if len(found) != 1:
@@ -428,33 +472,39 @@ def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[s
         if name == "postgres":
             tag, _, digest = image.partition("@")
             details += [f"`{tag}`", f"/tags/{tag.partition(':')[2]})", digest]
-        problems += [f"proof of {name}: {text}" for text in details if text not in proof]
+        # The number and not the text, because the one of the image comes from compose.yaml.
+        problems += [f"proof of {name}: {i}" for i, text in enumerate(details) if text not in proof]
 
-        # A wheel or an image in the row can be newer than the release. Other dates in the row are
-        # those of other versions.
-        dates = re.findall(rf"(?:^Released|/\), released|pushed) {DAY}", proof)
+        if name == "mlflow_skinny":
+            # The server in the same row can come out on the day after the wheel.
+            days = [datetime.date.fromisoformat(day) for day in uploaded]
+            uploaded |= {str(day + datetime.timedelta(days=1)) for day in days}
+        exemption = entry.get(f"{name}_security_patch_exemption")
+        if exemption:
+            uploaded = {exemption["published_utc"][:10]}
+        dates = re.findall(rf"(?:^Released|/\), released) {DAY}", proof)
+        times = re.findall("`<= ([0-9-]+T[0-9:]{8})", proof)
         if not re.match(f"Released {DAY}", proof):
             problems.append(f"no release date of {name}")
-            continue
-        package = locked.get(name.replace("_", "-"), {})
-        files = [package.get("sdist", {}), *package.get("wheels", [])]
-        uploaded = {str(file["upload-time"])[:10] for file in files if file}
-        if package and (package["version"] != version or not set(dates) <= uploaded):
+        elif uploaded and not (set(dates) <= uploaded and set(times) <= {latest[:19]}):
             problems.append(f"release date of {name}")
-        if name == "grafana" and exempted:
-            if dates != [exempted]:
-                problems.append("exemption of grafana")
-        elif datetime.date.fromisoformat(max(dates)) + COOLDOWN > last_check:
-            problems.append(f"cooldown of {name}")
+        if package and package["version"] != version:
+            problems.append(f"version of {name} in uv.lock")
     return problems
 
 
 def test_l9_dashboard_sql_only_reads() -> None:
-    files = sorted(DASHBOARDS.rglob("*.json"))
-    assert files
-    assert {f.name: _dashboard_problems(f.read_text(encoding="utf-8")) for f in files} == {
-        f.name: [] for f in files
-    }
+    problems = _folder_problems(DASHBOARDS)
+    assert problems and not any(problems.values()), problems
+
+
+def test_l9_dashboards_with_the_same_file_name_are_all_checked(tmp_path: Path) -> None:
+    reviewed = json.dumps(_load(DASHBOARDS / "l10-overview.json"))
+    for folder, text in (("a", reviewed.replace("false", "true")), ("b", reviewed)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "overview.json").write_text(text, encoding="utf-8")
+    problems = _folder_problems(tmp_path)
+    assert "editable" in problems["a/overview.json"] and problems["b/overview.json"] == []
 
 
 @pytest.mark.parametrize(
@@ -510,22 +560,26 @@ def test_l9_a_query_that_only_reads_is_accepted(query: str) -> None:
     [
         ({"editable": True}, "editable"),
         ({"editable": 0}, "editable"),
-        ({"title": "${name}"}, "expansion ${name}"),
-        ({"title": "[[name]]"}, "expansion [[name]]"),
+        ({"title": "${name}"}, "expansion"),
+        ({"title": "[[name]]"}, "expansion"),
+        ({"links": [{"$name": 1}]}, "expansion"),
         ({"templating": {"list": [{"type": "query", "query": "DELETE FROM l10.t"}]}}, "templating"),
         ({"annotations": {"list": [{"rawQuery": "DELETE FROM l10.t"}]}}, "annotations"),
         ({"panels": []}, "queries: 0 in 0 targets"),
         ({"panels": [{"libraryPanel": {"uid": "x"}}]}, "library panel"),
         ({"extra": {"rawSql": "SELECT 1"}}, "queries: "),
-        ({"extra": {"targets": [{"rawSql": "SELECT 1", "sql": {}}]}}, "target ['rawSql', 'sql']"),
+        ({"extra": {"targets": [{"rawSql": "SELECT 1", "sql": {}}]}}, "keys of a target"),
         ({"panels": [{"targets": [{"rawSql": "SELECT lo_create(0)"}]}]}, "function lo_create"),
     ],
 )
-def test_l9_a_weaker_dashboard_is_refused(change: dict[str, Any], problem: str) -> None:
-    dashboard = json.loads((DASHBOARDS / "l10-overview.json").read_text(encoding="utf-8"))
-    # `json.dumps` with \u0024 for a dollar sign, which a search in the file would miss.
-    text = json.dumps(dashboard | change).replace("$", "\\u0024")
-    problems = _dashboard_problems(text)
+def test_l9_a_weaker_dashboard_is_refused(
+    tmp_path: Path, change: dict[str, Any], problem: str
+) -> None:
+    file = tmp_path / "x.json"
+    # JSON can also write a dollar sign as \u0024, which a search in the file would miss.
+    text = json.dumps(_load(DASHBOARDS / "l10-overview.json") | change).replace("$", "\\u0024")
+    file.write_text(text, encoding="utf-8")
+    problems = _dashboard_problems(_load(file))
     assert any(found.startswith(problem) for found in problems), problems
 
 
@@ -534,7 +588,8 @@ def test_l9_collector_is_local_and_bounded() -> None:
 
     These are settings. Compose's bridge network doesn't block a connection to the outside.
     """
-    assert _collector_problems(_load_yaml(COLLECTOR), _load_yaml(COMPOSE)) == []
+    problems = _collector_problems(_load(COLLECTOR), _load(COMPOSE))
+    assert problems == []
 
 
 GRPC = "receivers.otlp.protocols.grpc.endpoint"
@@ -546,42 +601,51 @@ SERVICE = "services.otel-collector"
 @pytest.mark.parametrize(
     ("path", "value", "problem"),
     [
-        (GRPC, "0.0.0.0:4317", "listens on 0.0.0.0"),  # noqa: S104
-        (GRPC, ":4317", "listens on "),
+        (GRPC, "0.0.0.0:4317", "address of receiver grpc"),  # noqa: S104
+        (GRPC, ":4317", "address of receiver grpc"),
         (GRPC, "otel-collector:14317", "receivers and published ports differ"),
-        (f"{HTTP}.cors", {"allowed_origins": ["*"]}, "setting receivers.otlp.protocols.http.cors"),
-        ("receivers.prometheus", {}, "setting receivers.prometheus"),
-        (f"{SERVICE}.ports.0.host_ip", "0.0.0.0", "published as "),  # noqa: S104
-        (f"{SERVICE}.ports.0", {"published": "4317", "target": 4317}, "published as "),
+        (f"{HTTP}.endpoint", "otel-collector:4317", "port of receiver http"),
+        (f"{HTTP}.cors", {"allowed_origins": ["*"]}, "setting receivers.otlp.protocols.http.*"),
+        ("receivers.prometheus", {}, "setting receivers.*"),
+        (f"{SERVICE}.hostname", "0.0.0.0", "hostname"),  # noqa: S104
+        (f"{SERVICE}.ports.0.host_ip", "0.0.0.0", "published address"),  # noqa: S104
+        (f"{SERVICE}.ports.0", {"published": "4317", "target": 4317}, "published address"),
+        (f"{SERVICE}.ports.0", "4317:4317", "TypeError in line "),
+        (f"{SERVICE}.ports.0.published", "4137", "published port"),
         (f"{SERVICE}.ports.0.published", "4002", "forbidden port 4002"),
         (f"{SERVICE}.ports.0.target", 4002, "forbidden port 4002"),
-        ("extensions", {"zpages": {"endpoint": "otel-collector:55679"}}, "setting extensions."),
+        ("extensions", {"zpages": {"endpoint": "otel-collector:55679"}}, "setting *"),
         ("service.telemetry.metrics.level", "basic", "telemetry"),
-        ("service.telemetry.traces", {"processors": []}, "setting service.telemetry.traces."),
-        (f"{EXPORTER}.endpoint", "https://collector.example.com", "exports to https:"),
-        (f"{EXPORTER}.endpoint", "http://mlflow:5001", "exports to http://mlflow:5001"),
-        (f"{EXPORTER}.traces_endpoint", "http://192.0.2.1", f"setting {EXPORTER}.traces_endpoint"),
-        (f"{EXPORTER}.proxy_url", "http://192.0.2.1", f"setting {EXPORTER}.proxy_url"),
-        (f"{EXPORTER}.headers.x-mlflow-experiment-id", "${env:TOKEN}", "expansion "),
-        ("exporters.debug", {}, "setting exporters.debug"),
-        (f"{EXPORTER}.sending_queue.sizer", "requests", "queue "),
-        (f"{EXPORTER}.sending_queue.queue_size", 1024**5, "queue "),
-        (f"{EXPORTER}.sending_queue.queue_size", 0, "queue "),
-        (f"{EXPORTER}.sending_queue.queue_size", True, "queue "),
+        ("service.telemetry.traces", {"processors": []}, "setting service.telemetry.traces.*"),
+        (f"{EXPORTER}.endpoint", "https://collector.example.com", "address of the exporter"),
+        (f"{EXPORTER}.endpoint", "http://mlflow:5001", "address of the exporter"),
+        (f"{EXPORTER}.traces_endpoint", "http://192.0.2.1", f"setting {EXPORTER}.*"),
+        (f"{EXPORTER}.proxy_url", "http://192.0.2.1", f"setting {EXPORTER}.*"),
+        (f"{EXPORTER}.headers.x-mlflow-experiment-id", "${env:TOKEN}", "expansion"),
+        ("exporters.debug", {}, "setting exporters.*"),
+        (f"{EXPORTER}.sending_queue.sizer", "requests", "queue"),
+        (f"{EXPORTER}.sending_queue.queue_size", 1024**5, "queue"),
+        (f"{EXPORTER}.sending_queue.queue_size", 0, "queue"),
+        (f"{EXPORTER}.sending_queue.queue_size", True, "queue"),
         (f"{EXPORTER}.sending_queue", {}, f"setting {EXPORTER}.sending_queue"),
-        (f"{EXPORTER}.sending_queue.enabled", False, f"setting {EXPORTER}.sending_queue.enabled"),
-        (f"{EXPORTER}.sending_queue.block_on_overflow", True, f"setting {EXPORTER}.sending_queue."),
-        (f"{EXPORTER}.sending_queue.batch", {}, f"setting {EXPORTER}.sending_queue.batch"),
-        (f"{EXPORTER}.retry_on_failure", {"max_elapsed_time": 0}, f"setting {EXPORTER}.retry_on"),
-        ("processors", {"batch": None}, "setting processors.batch"),
+        (f"{EXPORTER}.sending_queue.enabled", False, f"setting {EXPORTER}.sending_queue.*"),
+        (
+            f"{EXPORTER}.sending_queue.block_on_overflow",
+            True,
+            f"setting {EXPORTER}.sending_queue.*",
+        ),
+        (f"{EXPORTER}.sending_queue.batch", {}, f"setting {EXPORTER}.sending_queue.*"),
+        (f"{EXPORTER}.retry_on_failure", {"max_elapsed_time": 0}, f"setting {EXPORTER}.*"),
+        ("processors", {"batch": None}, "setting *"),
         ("service.pipelines.traces.processors", ["memory_limiter"], "setting service.pipelines."),
         ("service.pipelines.traces.exporters", ["otlp_http"], "pipeline"),
-        ("networks", {"default": {"driver": "macvlan"}}, "section networks"),
-        (f"{SERVICE}.mem_limit", "1m", "queue "),
-        (f"{SERVICE}.mem_limit", "0", "queue "),
-        (f"{SERVICE}.network_mode", "host", "service network_mode"),
-        (f"{SERVICE}.command", ["--config=https://example.com"], "service command"),
-        (f"{SERVICE}.environment", {"HTTPS_PROXY": "x"}, "service environment"),
+        ("service.pipelines.traces.receivers", ["otlp", "x"], "setting service.pipelines."),
+        ("networks", {"default": {"driver": "macvlan"}}, "sections of compose.yaml"),
+        (f"{SERVICE}.mem_limit", "1m", "queue"),
+        (f"{SERVICE}.mem_limit", "0", "queue"),
+        (f"{SERVICE}.network_mode", "host", "keys of the service"),
+        (f"{SERVICE}.command", ["--config=https://example.com"], "keys of the service"),
+        (f"{SERVICE}.environment", {"HTTPS_PROXY": "x"}, "keys of the service"),
         (f"{SERVICE}.image", "otel/opentelemetry-collector-contrib:0.167.0", "image"),
         (
             f"{SERVICE}.volumes",
@@ -591,7 +655,7 @@ SERVICE = "services.otel-collector"
     ],
 )
 def test_l9_a_weaker_collector_is_refused(path: str, value: object, problem: str) -> None:
-    collector, compose = _load_yaml(COLLECTOR), _load_yaml(COMPOSE)
+    collector, compose = _load(COLLECTOR), _load(COMPOSE)
     *parents, last = path.split(".")
     node: Any = compose if path.startswith(("services", "networks")) else collector
     for parent in parents:
@@ -599,6 +663,30 @@ def test_l9_a_weaker_collector_is_refused(path: str, value: object, problem: str
     node[int(last) if isinstance(node, list) else last] = value
     problems = _collector_problems(collector, compose)
     assert any(found.startswith(problem) for found in problems), problems
+
+
+def test_l9_a_refused_value_is_not_shown(tmp_path: Path) -> None:
+    secret = "-".join(("synthetic", "value"))
+    collector, compose = _load(COLLECTOR), _load(COMPOSE)
+    collector["exporters"]["otlp_http/mlflow"] |= {
+        "endpoint": f"http://user:{secret}@mlflow:5000/$",
+        "sending_queue": {"sizer": secret, "queue_size": secret},
+    }
+    collector["receivers"]["otlp"]["protocols"]["grpc"]["endpoint"] = f"{secret}:4317"
+    compose["services"]["otel-collector"] |= {"image": secret, "volumes": [secret], secret: 1}
+    problems = _collector_problems(collector, compose | {secret: 1})
+    problems += _collector_problems(collector, {"services": secret})
+    # A key without the space after its colon, and a value without a key.
+    collector["exporters"]["otlp_http/mlflow"]["headers"] = {f"authorization:{secret}": None}
+    problems += _collector_problems(collector | {secret: None}, compose)
+    problems += _dashboard_problems({"title": f"${secret}", "targets": [{"rawSql": f"'{secret}'"}]})
+    assert len(problems) > 10 and secret not in str(problems)
+    file = tmp_path / "x.yaml"
+    for text in (f"key: [{secret}", f"key: {secret}\xe9"):
+        file.write_text(text, encoding="latin-1")
+        with pytest.raises(pytest.fail.Exception) as failure:
+            _load(file)
+        assert str(failure.value) == "x.yaml is not valid"
 
 
 @pytest.mark.parametrize(
@@ -609,7 +697,7 @@ def test_l9_a_weaker_collector_is_refused(path: str, value: object, problem: str
     ],
 )
 def test_l9_workflows_run_the_strict_build(name: str, event: str, jobs: set[str]) -> None:
-    workflow = _load_yaml(WORKFLOWS / name)
+    workflow = _load(WORKFLOWS / name)
     assert _jobs_with_a_strict_build(workflow) >= jobs
     # YAML 1.1 reads the key `on` as true. With `paths-ignore`, a change could go unchecked.
     assert workflow[True][event] == {"branches": ["main"]}
@@ -643,16 +731,15 @@ def test_l9_a_workflow_without_a_strict_build_is_found(old: str, new: str) -> No
     assert _jobs_with_a_strict_build(yaml.safe_load(workflow.replace(old, new))) == set()
 
 
-def test_l9_just_check_runs_the_strict_build() -> None:
-    res = subprocess.run(
-        ["just", "--dump", "--dump-format", "json"],
-        cwd=REPO_ROOT,
-        # Each JUST_* variable sets an option.
-        env={key: value for key, value in os.environ.items() if not key.startswith("JUST_")},
-        text=True,
-        capture_output=True,
-        check=True,
-    )
+def test_l9_just_check_runs_the_strict_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each JUST_* variable sets an option. They are removed here and not with `env`, and errors are
+    # checked below, because pytest would show the arguments of a failed call.
+    for variable in [name for name in os.environ if name.startswith("JUST_")]:
+        monkeypatch.delenv(variable)
+    assert shutil.which("just"), "just CLI must be installed"
+    command = ["just", "--dump", "--dump-format", "json"]
+    res = subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True, check=False)
+    assert res.returncode == 0, res.stderr
     just = json.loads(res.stdout)
     assert _just_check_problems(just) == []
     docs, check = just["recipes"]["docs"], just["recipes"]["check"]
@@ -709,8 +796,8 @@ def test_l9_strict_build_refuses_a_broken_link(
 
 @pytest.mark.parametrize("layer", ADRS)
 def test_l8_l9_evidence_matches_the_manifest(layer: str) -> None:
-    adr = ADRS[layer].read_text(encoding="utf-8")
-    assert _evidence_problems(layer, adr, _load_toml(MANIFEST)) == []
+    problems = _evidence_problems(layer, ADRS[layer].read_text("utf-8"), _load_toml(MANIFEST))
+    assert problems == []
 
 
 def _row(name: str) -> str:
@@ -726,26 +813,27 @@ def _row(name: str) -> str:
         ("L8", _row("HypothesisWorks/hypothesis") + r"\| )[^|]+", r"\1MIT ", "license of hypo"),
         ("L8", _row("HypothesisWorks/hypothesis") + r"\|)[^|]+\|", r"\1", "cells [Hypothesis"),
         ("L8", r"\[openai/openai-python\]", "[openai/openai]", "link of openai/openai"),
-        ("L8", _row("openai/openai-python") + "Released )" + DAY, r"\g<1>2999-01-01", "cooldown"),
         ("L8", _row("openai/openai-python") + "Released )" + DAY, r"\g<1>2020-01-01", "release "),
         ("L9", _row("grafana/grafana") + r"\|)(?=\n)", r"\1\1", "2 rows for grafana"),
         ("L9", r"(\n\| \[zensical/zensical\])", r"\n\1", "0 rows for zensical"),
+        ("L8", r"(\n\| \[openai/evals\])", r"\n\1", "blank line in the table"),
+        ("L8", r"(`<= )[0-9-]+", r"\g<1>2020-01-01", "release date of inspect_ai"),
         ("L9", r"mlflow-skinny/[0-9.]+/", "mlflow-skinny/0.0.1/", "proof of mlflow_skinny"),
         ("L9", _row("mlflow/mlflow") + r"\[PyPI `)[0-9.]+", r"\g<1>0.0.1", "proof of mlflow_sk"),
-        ("L9", _row("mlflow/mlflow") + ", released )" + DAY, r"\g<1>2999-01-01", "cooldown of ml"),
         (
             "L9",
-            _row("mlflow/mlflow") + "Released )" + DAY,
+            _row("mlflow/mlflow") + ", released )" + DAY,
             r"\g<1>2020-01-01",
-            "release date of ml",
+            "proof of mlflow_",
         ),
+        ("L9", _row("mlflow/mlflow") + "Released )" + DAY, r"\g<1>2020-01-01", "release date of m"),
+        ("L9", r"(/\), released [0-9-]+, )Apache-2\.0", r"\1MIT", "proof of mlflow_skinny"),
         ("L9", _row("mlflow/mlflow") + r"/mlflow:v)[0-9.]+", r"\g<1>0.0.1", "proof of mlflow:"),
-        ("L9", r"`postgres:[0-9.]+(-alpine[^|]*pushed)", r"`postgres:0.1\1", "proof of postgres"),
-        ("L9", r"(/tags/[0-9.]+-alpine)[0-9.]+", r"\g<1>0.1", "proof of postgres"),
+        ("L9", r"`postgres:[^`]+(`[^|]*pushed)", r"`postgres:0.1\1", "proof of postgres"),
+        ("L9", r"(library/postgres/tags/)[^)]+", r"\g<1>0.1", "proof of postgres"),
         ("L9", r"(Digest: `sha256:)[0-9a-f]", r"\1x", "proof of postgres"),
-        ("L9", "(pushed )" + DAY, r"\g<1>2999-01-01", "cooldown of postgres"),
         ("L9", _row("postgres/postgres") + "Released )" + DAY, r"\1", "no release date of postg"),
-        ("L9", r"\[mkdocs/mkdocs\]", "[a/b]", "link of a/b"),
+        ("L9", r"\[zensical/zensical\]", "[a/b]", "link of a/b"),
         ("L9", r"(\*\*Rejected:\*\* [^`\n]*)`[^`]+`", r"\1", "list of rejected names"),
         ("L9", r"\n- \*\*Rejected:\*\* .*", "", "list of rejected names"),
     ],
@@ -786,7 +874,7 @@ def test_l8_l9_manifest_change_without_evidence_is_refused(
 def test_l8_l9_a_name_with_another_status_is_refused(layer: str, kind: str) -> None:
     adr, manifest = ADRS[layer].read_text(encoding="utf-8"), _load_toml(MANIFEST)
     entry = manifest["layers"][layer]
-    name = next((name for name in entry[kind] if name not in NOT_AN_UPSTREAM), None)
+    name = next((name for name in entry.get(kind, []) if name not in NOT_AN_UPSTREAM), None)
     if name is None:
         pytest.skip(f"no {kind} in {layer}")
     # The first cell has a link to the repository. The proof is the last cell.
@@ -804,30 +892,16 @@ def test_l8_l9_a_name_with_another_status_is_refused(layer: str, kind: str) -> N
         assert any(found.endswith(f" is not in {kind}") for found in problems), problems
 
 
-def test_l9_only_the_exempted_grafana_may_skip_the_cooldown() -> None:
+def test_l9_the_exemption_of_grafana_must_have_the_date_of_the_row() -> None:
     adr, manifest = ADRS["L9"].read_text(encoding="utf-8"), _load_toml(MANIFEST)
-    entry, key = manifest["layers"]["L9"], "grafana_security_patch_exemption"
+    exemption = {"published_utc": "2020-01-01T00:00:00Z"}
+    manifest["layers"]["L9"]["grafana_security_patch_exemption"] = exemption
+    assert _evidence_problems("L9", adr, manifest) == ["release date of grafana"]
 
-    def problems() -> set[str]:
-        return {p for p in _evidence_problems("L9", adr, manifest) if p.endswith(" of grafana")}
 
-    [released] = re.findall(_row("grafana/grafana")[1:] + "Released ([0-9-]+)", adr)
-    day = datetime.date.fromisoformat(released)
-    manifest["evidence_updated_at"] = released
-    entry[key] = {
-        "version": entry["pins"]["grafana"],
-        "published_utc": f"{day}T14:37:00Z",
-        "cooldown_complete_utc": f"{day + COOLDOWN}T14:37:00Z",
-    }
-    assert problems() == set()
-    for change in (
-        {"version": "0.0.1"},
-        {"published_utc": "2020-01-01T14:37:00Z", "cooldown_complete_utc": "2020-01-08T14:37:00Z"},
-        {"cooldown_complete_utc": f"{day}T14:37:00Z"},
-    ):
-        reviewed = dict(entry[key])
-        entry[key] |= change
-        assert problems() == {"exemption of grafana"}, change
-        entry[key] = reviewed
-    del entry[key]
-    assert problems() == {"cooldown of grafana"}
+def test_l8_a_pinned_package_must_be_in_the_lockfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    adr, manifest = ADRS["L8"].read_text(encoding="utf-8"), _load_toml(MANIFEST)
+    lock = _load_toml(REPO_ROOT / "uv.lock")
+    lock["package"] = [package for package in lock["package"] if package["name"] != "openai"]
+    monkeypatch.setattr(sys.modules[__name__], "_load_toml", lambda path: lock)
+    assert "openai is not in uv.lock" in _evidence_problems("L8", adr, manifest)
