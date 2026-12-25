@@ -9,7 +9,7 @@ import copy
 import hashlib
 import re
 import tomllib
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,11 @@ ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
 GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
 DOCKER, CONTAINERD, OLLAMA = "29.10.2", "2.4.3", "0.40.23"
+# The package docker-ce-cli comes from docker/cli and not from moby/moby. The times are the ones of
+# its signed tag and of the commit that the tag points to.
+DOCKER_CLI_TAGGED = "2026-12-10T19:00:14Z"
+DOCKER_CLI_COMMIT = "57d3ebd50e85d419aea23dcbab0d012e0863e930"
+DOCKER_CLI_COMMITTED = "2026-12-10T17:21:09Z"
 OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
 OLLAMA_SHA256 = "fbf188459b018a528cfac8b6b0c084bf090999a4d68e7508d74cc714b30b5963"
 CONTAINERD_FIX = "2.4.4"
@@ -47,6 +52,7 @@ FORWARDING_SETTINGS = [
     "AllowAgentForwarding no",
     "X11Forwarding no",
 ]
+TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 # The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
 BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
 SSH_CLIENT_PORTS = range(49152, 65536)
@@ -66,7 +72,7 @@ ACL_RULES = [
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "f608509abd95b310abbff01b11adb6f6f29b40253d6fe821ffb5e33a0e498651"
+REVIEWED_SHA256 = "faa362fea173c01979138e4a23c077161300b96df0570b4cf7fca3d5bf96957a"
 
 
 def _decision(adr: str) -> str:
@@ -135,12 +141,17 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     assert guest["guest_os"] == GUEST_OS
     assert guest["pins"] == {
         "docker_ce": DOCKER,
+        "docker_ce_cli": DOCKER,
         "containerd_io": CONTAINERD,
         "ollama_linux": OLLAMA,
     }
     docker_deb = f"5:{DOCKER}-1~ubuntu.26.04~resolute"
     containerd_deb = f"{CONTAINERD}-1~ubuntu.26.04~resolute"
-    assert guest["apt_versions"] == {"docker_ce": docker_deb, "containerd_io": containerd_deb}
+    assert guest["apt_versions"] == {
+        "docker_ce": docker_deb,
+        "docker_ce_cli": docker_deb,
+        "containerd_io": containerd_deb,
+    }
     digests = guest["ollama_linux_sha256"]
     assert digests.keys() == {OLLAMA_ARCHIVE}
     assert re.fullmatch(r"[0-9a-f]{64}", digests[OLLAMA_ARCHIVE]), "Not a SHA-256 hex digest"
@@ -164,18 +175,30 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     )
     assert _versions(ollama_text) == {OLLAMA}
     assert re.findall(r"[0-9a-f]{32,}", ollama_text) == [OLLAMA_SHA256]
-    for repo, tag, version in (
-        ("moby/moby", f"docker-v{DOCKER}", DOCKER),
-        ("containerd/containerd", f"v{CONTAINERD}", CONTAINERD),
-        ("ollama/ollama", f"v{OLLAMA}", OLLAMA),
+    for repo, tag, spdx, version in (
+        ("moby/moby", f"docker-v{DOCKER}", "Apache-2.0", DOCKER),
+        ("docker/cli", f"v{DOCKER}", "Apache-2.0", DOCKER),
+        ("containerd/containerd", f"v{CONTAINERD}", "Apache-2.0", CONTAINERD),
+        ("ollama/ollama", f"v{OLLAMA}", "MIT", OLLAMA),
     ):
         linked, cells = _evidence_row(adr, repo)
-        assert (linked, cells[2]) == (tag, f"`{version}`"), f"Evidence row of {repo}"
+        assert (linked, cells[1:3]) == (tag, [spdx, f"`{version}`"]), f"Evidence row of {repo}"
+    cli_sources, _, _, cli_status = _evidence_row(adr, "docker/cli")[1]
+    assert f"(https://github.com/docker/cli/commit/{DOCKER_CLI_COMMIT})" in cli_sources
+    for fact in (
+        "Source of the package `docker-ce-cli`.",
+        f"The signed tag `v{DOCKER}` was made at `{DOCKER_CLI_TAGGED}`,",
+        f"the commit `{DOCKER_CLI_COMMIT}` of `{DOCKER_CLI_COMMITTED}`.",
+        f"The package `{docker_deb}` is the newest `docker-ce-cli` in the index.",
+    ):
+        assert fact in cli_status, f"Evidence row of docker/cli lacks: {fact}"
     checksums = f"(https://github.com/ollama/ollama/releases/download/v{OLLAMA}/sha256sum.txt)"
     assert checksums in _evidence_row(adr, "ollama/ollama")[1][0], "Checksums of another release"
 
 
-def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
+def _check_containerd_upgrade(
+    guest: dict[str, Any], adr: str, evidence_updated_at: str = MANIFEST["evidence_updated_at"]
+) -> None:
     upgrade = guest["containerd_io_upgrade"]
     dates = ["published_utc", "cooldown_complete_utc", "apt_checked_utc"]
     assert upgrade.keys() == {"minimum", "cves_fixed", *dates}
@@ -189,7 +212,11 @@ def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
     published, cooldown_end, checked = (datetime.fromisoformat(upgrade[key]) for key in dates)
     assert cooldown_end == published + timedelta(days=MANIFEST["lockfile_cooldown_days"])
     assert published < checked
-    assert MANIFEST["evidence_updated_at"] >= f"{checked:%Y-%m-%d}", "Older than the apt check"
+    # Compared as dates, because as text the malformed `2026-12-5` sorts after `2026-12-25`.
+    # `fromisoformat` also takes forms such as `20261225`, but the manifest uses only one.
+    updated = date.fromisoformat(evidence_updated_at)
+    assert evidence_updated_at == updated.isoformat(), "Not in the form YYYY-MM-DD"
+    assert updated >= checked.date(), "Older than the apt check"
 
     text = _assert_has(
         adr,
@@ -263,7 +290,17 @@ def _check_ssh_exception(adr: str) -> None:
         adr,
         "Forwarding:",
         "the client never uses `-R`, `-w`, agent forwarding, or X11 forwarding",
+        "On the Windows host, it does not use `-L` or `-D` either",
+        # Without these, the client still opens every forward that its configuration files set.
+        "So every connection to this virtual machine uses `ssh -F none`, which reads no "
+        f"configuration file, as in `{TUNNEL_TEMPLATE}`.",
+        "Before each connection from the Windows host, the owner runs `ssh -G -F none` with the "
+        "same arguments.",
+        "The output must have no line that starts with `localforward`, `remoteforward`, or "
+        "`dynamicforward`, and it must have the lines `forwardagent no`, `forwardx11 no`, and "
+        "`tunnel false`. Otherwise, the owner does not connect.",
     )
+    assert (REPO_ROOT / TUNNEL_TEMPLATE).is_file()
 
 
 def _check_acl_rules(adr: str) -> None:
@@ -375,6 +412,8 @@ def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) 
         ("pins", "ollama_linux", "latest"),
         ("apt_versions", "docker_ce", "5:29.10.2-1~ubuntu.24.04~noble"),
         ("apt_versions", "containerd_io", "2.4.3-2~ubuntu.26.04~resolute"),
+        ("pins", "docker_ce_cli", "29.10.1"),
+        ("apt_versions", "docker_ce_cli", "5:29.10.1-1~ubuntu.26.04~resolute"),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256.upper()),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[:-1]),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[::-1]),
@@ -407,6 +446,22 @@ def test_a_changed_containerd_upgrade_note_is_refused(key: str, value: object) -
         _check_containerd_upgrade(guest, ADR)
 
 
+@pytest.mark.parametrize(
+    ("value", "error", "message"),
+    [
+        ("2026-12-5", ValueError, "Invalid isoformat string"),
+        ("2026-12-32", ValueError, "day"),
+        ("20261225", AssertionError, "Not in the form YYYY-MM-DD"),
+        ("2026-12-24", AssertionError, "Older than the apt check"),
+    ],
+)
+def test_a_malformed_or_old_evidence_date_is_refused(
+    value: str, error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        _check_containerd_upgrade(L10_L11["sota_harness_vm"], ADR, value)
+
+
 OLD_ENGINE = "        Install Engine `29.10.1`.\n"
 OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10.1) | - | - | - |\n"
 
@@ -428,6 +483,18 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("30b5963` and not installed", f"30b5963` or `{'a' * 64}` and not installed"),
         ("| [moby/moby](", f"{OLD_ROW}| [moby/moby]("),
         ("| MIT | `0.40.23` |", "| MIT | `0.40.22` |"),
+        # The client has its own repository, so the evidence of moby/moby does not cover it.
+        (
+            "| [docker/cli](https://github.com/docker/cli/",
+            "| [docker/cli](https://github.com/moby/",
+        ),
+        ("docker/cli/releases/tag/v29.10.2", "docker/cli/releases/tag/v29.10.1"),
+        ("/commit/57d3ebd50e85", "/commit/c48360f51c53"),
+        ("the commit `57d3ebd50e85", "the commit `c48360f51c53"),
+        ("of `2026-12-10T17:21:09Z`", "of `2026-12-20T17:21:09Z`"),
+        ("made at `2026-12-10T19:00:14Z`", "made at `2026-12-20T19:00:14Z`"),
+        ("is the newest `docker-ce-cli`", "is not the newest `docker-ce-cli`"),
+        ("| Apache-2.0 | `29.10.2` | Checked 2026-12-25. Source", "| — | `29.10.2` | Source"),
         ("`CVE-2026-156994` (medium), and ", ""),
         ("and `CVE-2026-53490` (low)", "and `CVE-2026-53940` (low)"),
         ("vulnerabilities that `2.4.4` fixes", "vulnerabilities that `2.4.3` fixes"),
@@ -482,6 +549,19 @@ def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> Non
         ("systemd.mask=ssh.socket systemd.mask=ssh.service", "systemd.mask=ssh.service"),
         (" systemd.ssh_auto=no`", "`"),
         ("the client never uses `-R`, ", "the client never uses "),
+        ("it does not use `-L` or `-D` either", "it may use `-L` and `-D`"),
+        # Any other choice lets the client open the forwards in its configuration files.
+        (
+            "this virtual machine uses `ssh -F none`, which",
+            "this virtual machine uses `ssh`, which",
+        ),
+        ("this virtual machine uses `ssh -F none`", "this virtual machine uses `ssh -F config`"),
+        ("So every connection to this", "So the first connection to this"),
+        ("the owner runs `ssh -G -F none`", "the owner runs `ssh -G`"),
+        ("Before each connection from the", "After the first connection from the"),
+        ("starts with `localforward`, `remoteforward`, or", "starts with `remoteforward` or"),
+        ("`forwardx11 no`, and `tunnel false`", "and `forwardx11 no`"),
+        (" Otherwise, the owner does not connect.", ""),
         ("`AllowTcpForwarding local`", "`AllowTcpForwarding yes`"),
     ],
 )
