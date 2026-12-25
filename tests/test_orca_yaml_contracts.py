@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import Any
 
 from test_harness_contracts import REPO_ROOT, _clean_just_env, _loads_yaml_strict, _real_just
 
@@ -37,7 +39,9 @@ UNEXPORTED_UV_VARS = (
 LOCKED_PYTHON = "3.13.18"
 SETUP_COMMAND = (
     'test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    "uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress"
+    '${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} '
+    '"$(mise which uv 2>/dev/null || command -v uv)" '
+    "sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress"
 )
 EXPECTED_ORCA_YAML = (
     f"scripts:\n  setup: {SETUP_COMMAND}\nsetupAgentStartupPolicy: wait-for-setup\n"
@@ -84,7 +88,7 @@ EXPECTED_SETTINGS = {
 def _uv_overrides(tmp_path: Path, ext_venv: Path) -> dict[str, str]:
     """Return a harmful value for each of the unexported variables."""
     poison_env = tmp_path / "poison.env"
-    poison_env.write_text("PYTHONUTF8=not-a-mode\n", encoding="utf-8")
+    poison_env.write_text("SOTA_TEST_ENV_FILE_SENTINEL=leaked\n", encoding="utf-8")
     overrides = {
         "UV_PROJECT_ENVIRONMENT": str(ext_venv),
         "UV_PROJECT": str(tmp_path),
@@ -117,6 +121,14 @@ def _project_copy(tmp_path: Path) -> tuple[Path, Path]:
     return work, ext_venv
 
 
+def _dry_run_setup(work: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run the exact setup command in `work` as an offline dry run and return uv's JSON report."""
+    command = ["/bin/sh", "-c", f"{SETUP_COMMAND} --offline --dry-run --output-format json"]
+    res = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
 def test_orca_yaml_is_plain_canonical_file() -> None:
     st = os.lstat(ORCA_YAML)
     assert stat.S_ISREG(st.st_mode), "orca.yaml must be a regular file"
@@ -145,6 +157,9 @@ def test_just_sync_matches_orca_yaml_setup() -> None:
         assert {key: recipe[key] for key in EXPECTED_RECIPE} == EXPECTED_RECIPE, name
     mise_lock = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))
     assert mise_lock["tools"]["python"][0]["version"] == LOCKED_PYTHON
+    # An explicit workspace root stops uv from adopting a workspace in a parent directory.
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "workspace" in pyproject["tool"]["uv"]
 
 
 def test_setup_command_ignores_inherited_uv_env_overrides(tmp_path: Path) -> None:
@@ -172,13 +187,64 @@ def test_setup_command_refuses_symlinked_venv(tmp_path: Path) -> None:
     assert list(ext_venv.iterdir()) == []
 
 
+def test_setup_command_ignores_enclosing_uv_workspace(tmp_path: Path) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    (parent / "pyproject.toml").write_text(
+        '[project]\nname = "parent-ws"\nversion = "0.1.0"\nrequires-python = ">=3.13,<3.14"\n'
+        '[tool.uv.workspace]\nmembers = ["work"]\n',
+        encoding="utf-8",
+    )
+    work, _ = _project_copy(parent)
+    data = _dry_run_setup(work)
+    assert Path(data["project"]["path"]) == work.resolve()
+    assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
+
+
+def test_setup_command_preserves_writable_uv_cache_dir_with_spaces(tmp_path: Path) -> None:
+    work, _ = _project_copy(tmp_path)
+    ro_home, cache_dir = tmp_path / "ro-home", tmp_path / "uv cache"
+    ro_home.mkdir()
+    ro_home.chmod(0o555)
+    try:
+        env = os.environ | {"HOME": str(ro_home), "UV_CACHE_DIR": str(cache_dir)}
+        data = _dry_run_setup(work, env)
+    finally:
+        ro_home.chmod(0o755)
+    assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
+
+
+def test_setup_command_bypasses_mise_uv_shim(tmp_path: Path) -> None:
+    work, ext_venv = _project_copy(tmp_path)
+    shim_bin = tmp_path / "shim-bin"
+    shim_bin.mkdir()
+    # The real binary, not a mise shim. CI installs uv without mise, so there it comes from PATH.
+    resolve_uv = ["/bin/sh", "-c", "mise which uv 2>/dev/null || command -v uv"]
+    res = subprocess.run(resolve_uv, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    real_uv = shlex.quote(res.stdout.strip())
+    stubs = {
+        "uv": f'UV_PROJECT_ENVIRONMENT={shlex.quote(str(ext_venv))} exec {real_uv} "$@"\n',
+        "mise": f'if [ "$1" = "which" ] && [ "$2" = "uv" ]; then echo {real_uv}; exit 0; fi\n'
+        "exit 1\n",
+    }
+    for name, body in stubs.items():
+        (shim_bin / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        (shim_bin / name).chmod(0o700)
+    data = _dry_run_setup(
+        work, os.environ | {"PATH": f"{shim_bin}{os.pathsep}{os.environ['PATH']}"}
+    )
+    assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
+    assert not (ext_venv / "bin").exists()
+
+
 def test_just_unexport_keeps_uv_run_on_repo_venv(tmp_path: Path) -> None:
     ext_venv = tmp_path / "ext-venv"
     ext_venv.mkdir()
     lines = JUSTFILE.read_text(encoding="utf-8").splitlines()
     unexports = [line for line in lines if line.startswith("unexport ")]
     code = (
-        "import os, pathlib, pytest, sys; assert 'PYTHONUTF8' not in os.environ; "
+        "import os, pathlib, pytest, sys; "
+        "assert 'SOTA_TEST_ENV_FILE_SENTINEL' not in os.environ; "
         "print(pathlib.Path(sys.prefix).resolve())"
     )
     probe = tmp_path / "probe.just"
@@ -189,7 +255,8 @@ def test_just_unexport_keeps_uv_run_on_repo_venv(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     command = [_real_just(), "--justfile", str(probe), "--working-directory", str(REPO_ROOT)]
-    env = _clean_just_env() | _uv_overrides(tmp_path, ext_venv)
+    # A caller's own PYTHONUTF8 is legitimate and must not fail the probe.
+    env = _clean_just_env() | _uv_overrides(tmp_path, ext_venv) | {"PYTHONUTF8": "1"}
     assert not (REPO_ROOT / ".venv").is_symlink()
     # `just` echoes the recipe line to stderr, so stdout holds only what the probe prints.
     res = subprocess.run([*command, "probe"], env=env, capture_output=True, text=True, check=False)

@@ -1,3 +1,3 @@
 scripts:
-  setup: test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+  setup: test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} "$(mise which uv 2>/dev/null || command -v uv)" sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 setupAgentStartupPolicy: wait-for-setup
