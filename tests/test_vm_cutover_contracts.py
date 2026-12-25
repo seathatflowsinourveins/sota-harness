@@ -1,7 +1,7 @@
 """Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
 
 They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A
-digest refuses every other edit of the ADR text that REVIEWED_BULLETS and REVIEWED_LINES name.
+digest of the whole ADR and of the manifest table refuses every other edit of the reviewed text.
 No test sees the Windows host or the virtual machine, so none of them proves what runs there.
 """
 
@@ -17,7 +17,8 @@ import pytest
 from packaging.version import Version
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+MANIFEST_TEXT = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+MANIFEST = tomllib.loads(MANIFEST_TEXT)
 L10_L11 = MANIFEST["layers"]["L10_L11"]
 ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
 
@@ -62,36 +63,10 @@ ACL_RULES = [
     "every port.",
 ]
 
-
-# The reviewed text about the pins, the SSH exception, and the broker ports: whole bullets with
-# everything nested in them, and single lines. After an edit of any part, review all of it again,
-# and only then change the digest. The failed test prints the new one.
-REVIEWED_BULLETS = (
-    "Broker boundary:",
-    "Ports:",
-    "Docker:",
-    "containerd upgrade:",
-    "Ollama:",
-    "SSH exception (`SOTA-Internal`):",
-    "Mac-to-VM SSH reachability:",
-    "Broker-port blocks:",
-    "WSL2 and the internal switch:",
-    "SSH from the Windows host:",
-)
-REVIEWED_LINES = (
-    "    - **Tuning decisions (2026-12-24):**",
-    "- `SOTA-Harness-VM` may get one listener beyond its loopback",
-    "- The pinned containerd and the pinned Docker Engine",
-    "| [Add-VMNetworkAdapterExtendedAcl]",
-    "| [Extended port ACLs]",
-    "| [WSL and Windows programs]",
-    "| [openssh-server 1:10.2p1-2ubuntu3.8]",
-    "| [moby/moby]",
-    "| [containerd]",
-    "| [ollama/ollama]",
-    "| Owner directive on the SSH exception |",
-)
-REVIEWED_SHA256 = "67e8b9f60328088f6b26a939cba357cc6aa41e47b66bb338ac0e333b2fb1e96a"
+# ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
+# of it, or of the manifest table with its comments, needs a review of the whole text. Only then
+# change this digest. The failed test prints the new one.
+REVIEWED_SHA256 = "f608509abd95b310abbff01b11adb6f6f29b40253d6fe821ffb5e33a0e498651"
 
 
 def _decision(adr: str) -> str:
@@ -99,7 +74,10 @@ def _decision(adr: str) -> str:
 
 
 def _bullet(adr: str, title: str) -> list[str]:
-    """Return the one decision bullet with this bold title: its own line, then all nested lines."""
+    """Return the one decision bullet with this bold title, up to the next item of its own list.
+
+    A line without a list marker belongs to the bullet at any indentation, as when it is rendered.
+    """
     lines = _decision(adr).splitlines()
     starts = [i for i, line in enumerate(lines) if line.lstrip().startswith(f"- **{title}**")]
     assert len(starts) == 1, f"ADR-0010 must have exactly one bullet {title!r}, got {len(starts)}"
@@ -107,14 +85,15 @@ def _bullet(adr: str, title: str) -> list[str]:
     indent = len(first) - len(first.lstrip())
     bullet = [first.strip()]
     for line in lines[starts[0] + 1 :]:
-        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+        marker = re.match(r"( *)(?:[-*+]|\d+\.) ", line)
+        if marker and len(marker[1]) <= indent:
             break
         bullet.append(line.strip())
     return bullet
 
 
 def _assert_has(adr: str, title: str, *sentences: str) -> str:
-    text = _bullet(adr, title)[0]
+    text = "\n".join(_bullet(adr, title))
     for sentence in sentences:
         assert sentence in text, f"ADR-0010 {title!r} lacks: {sentence}"
     return text
@@ -201,9 +180,12 @@ def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
     dates = ["published_utc", "cooldown_complete_utc", "apt_checked_utc"]
     assert upgrade.keys() == {"minimum", "cves_fixed", *dates}
     assert upgrade["minimum"] == CONTAINERD_FIX
-    # Once the pin has the fix, this note and its test are out of date and go away together.
+    # Once the pin has the fix, the part about the package is out of date. Keep what this check says
+    # about Docker Engine until the Engine pin has a fixed copy of the library too.
     assert Version(guest["pins"]["containerd_io"]) < Version(upgrade["minimum"])
     assert upgrade["cves_fixed"] == CONTAINERD_CVES
+    for key in dates:
+        assert re.fullmatch(r"[0-9-]{10}T[0-9:]{8}Z", upgrade[key]), f"{key} is not in UTC"
     published, cooldown_end, checked = (datetime.fromisoformat(upgrade[key]) for key in dates)
     assert cooldown_end == published + timedelta(days=MANIFEST["lockfile_cooldown_days"])
     assert published < checked
@@ -252,7 +234,7 @@ def _check_ssh_exception(adr: str) -> None:
     owner = [line for line in adr.splitlines() if line.startswith("| Owner directive on the SSH")]
     assert len(owner) == 1
     assert f"approves the narrow, key-only listener on `{GUEST_IP}:22`" in owner[0]
-    settings = _ssh_settings("\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):")))
+    settings = _ssh_settings(_assert_has(adr, "SSH exception (`SOTA-Internal`):"))
     assert settings == [f"ListenAddress {GUEST_IP}", *KEY_ONLY_SETTINGS, *FORWARDING_SETTINGS]
     _assert_has(
         adr,
@@ -287,6 +269,13 @@ def _check_ssh_exception(adr: str) -> None:
 def _check_acl_rules(adr: str) -> None:
     """Compare the list of rules exactly, and the text around it by its main sentences."""
     assert [line for line in _bullet(adr, "Order of the ACL rules:")[1:] if line] == ACL_RULES
+    ports = [f"`{port}`" for port in BROKER_PORTS]
+    _assert_has(adr, "Strict Isolation Today:", f"; forbidden ports {', '.join(ports)})")
+    _assert_has(
+        adr,
+        "Listening ports:",
+        f"None of the forbidden broker ports {', '.join(ports[:-1])}, and {ports[-1]} was",
+    )
     count = 2 * len(BROKER_PORTS)
     _assert_has(
         adr,
@@ -306,11 +295,12 @@ def _check_acl_rules(adr: str) -> None:
     )
 
 
-def _reviewed_digest(adr: str) -> str:
-    text = [line for title in REVIEWED_BULLETS for line in _bullet(adr, title)]
-    lines = [line for line in adr.splitlines() if line.startswith(REVIEWED_LINES)]
-    assert len(lines) == len(REVIEWED_LINES), "A reviewed line is missing or has a second version"
-    return hashlib.sha256("\n".join(text + lines).encode()).hexdigest()
+def _reviewed_digest(adr: str, manifest: str) -> str:
+    # The table goes from the comment above its header to the next header, with every blank line.
+    start = r"^# The guest system of SOTA-Harness-VM[^\n]*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
+    found = re.findall(rf"{start}.*?(?=^\[)", manifest, re.MULTILINE | re.DOTALL)
+    assert len(found) == 1, "The manifest table or the comment above it has another form"
+    return hashlib.sha256(f"{adr}\n{found[0]}".encode()).hexdigest()
 
 
 def test_guest_versions_are_pinned_and_match_the_adr() -> None:
@@ -336,7 +326,8 @@ def test_ssh_exception_keeps_every_broker_port_rule() -> None:
 
 
 def test_reviewed_text_is_unchanged() -> None:
-    assert _reviewed_digest(ADR) == REVIEWED_SHA256, "Review the whole text again first"
+    digest = _reviewed_digest(ADR, MANIFEST_TEXT)
+    assert digest == REVIEWED_SHA256, "Review the whole text again first"
 
 
 @pytest.mark.parametrize(
@@ -361,8 +352,19 @@ def test_reviewed_text_is_unchanged() -> None:
 )
 def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> None:
     assert old in ADR
-    with pytest.raises(AssertionError):
-        assert _reviewed_digest(ADR.replace(old, new)) == REVIEWED_SHA256
+    assert _reviewed_digest(ADR.replace(old, new), MANIFEST_TEXT) != REVIEWED_SHA256
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("had no containerd.io at or above `minimum`", "had containerd.io at `minimum`"),
+        ("\n[banned_packages]", "\n# The index has the fixed version now.\n\n[banned_packages]"),
+    ],
+)
+def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) -> None:
+    assert MANIFEST_TEXT.count(old) == 1
+    assert _reviewed_digest(ADR, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
@@ -394,6 +396,7 @@ def test_a_changed_guest_pin_is_refused(table: str, key: str, value: str) -> Non
         ("published_utc", "2026-12-21T21:31:15Z"),
         ("cooldown_complete_utc", "2026-12-28T21:31:15Z"),
         ("apt_checked_utc", "2026-12-24T01:37:59Z"),
+        ("apt_checked_utc", "2026-12-25T01:37:59+05:00"),
         ("cves_fixed", CONTAINERD_CVES[:2]),
     ],
 )
@@ -404,6 +407,7 @@ def test_a_changed_containerd_upgrade_note_is_refused(key: str, value: object) -
         _check_containerd_upgrade(guest, ADR)
 
 
+OLD_ENGINE = "        Install Engine `29.10.1`.\n"
 OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10.1) | - | - | - |\n"
 
 
@@ -412,6 +416,8 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
     [
         ("The pins are Engine `29.10.2`", "The pins are Engine `29.10.1`"),
         ("for `docker-ce` and `docker-ce-cli`", "for `docker-ce`"),
+        # Without a list marker, Markdown joins the new line to the bullet above it.
+        ("        - **containerd upgrade:**", f"{OLD_ENGINE}        - **containerd upgrade:**"),
         ("The pins are Engine", "The candidate is Engine `29.10.1`. The pins are Engine"),
         ("The package `2.4.3-1~ubuntu.26.04~", "The package `2.4.2-1~ubuntu.26.04~"),
         ("The pin is still `2.4.3`", "The pin is still `2.4.2`"),
@@ -461,6 +467,10 @@ def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> Non
         ("the SSH server on `192.168.77.2:22`. Until", "the SSH server on `0.0.0.0:22`. Until"),
         ("key-only listener on `192.168.77.2:22`", "key-only listener on `192.168.77.2:2222`"),
         ("`AuthenticationMethods publickey`, ", "`passwordauthentication yes`, "),
+        (
+            "        - **Who can",
+            "        Until then, `PermitRootLogin yes` is set.\n        - **Who can",
+        ),
         ("`AuthenticationMethods publickey`, ", ""),
         ("`PermitRootLogin no`", "`PermitRootLogin yes`"),
         ("every use of the key needs a person", "the key may be in an SSH agent"),
@@ -503,6 +513,8 @@ EXTRA_ALLOW = "outbound TCP to the host gateway `192.168.77.1` on every port."
         ("all `14` stay", "`12` stay"),
         ("They name no address, so they hold", "They name `192.168.77.1`, so they do not hold"),
         ("creates `15` deny rules", "creates `14` deny rules"),
+        ("`8796`, `8798`, `9223`)", "`8796`, `8799`, `9223`)"),
+        ("`8796`, `8798`, and `9223` was", "`8796`, `8799`, and `9223` was"),
         ("Three block rules in Windows", "Two block rules in Windows"),
         ("neither changes nor removes any of these rules", "replaces these rules"),
     ],
