@@ -304,7 +304,13 @@ jobs:
           jq -ne --stream "$NO_DUP_KEYS_JQ" < configs/claude/settings.template.json >/dev/null
           jq -ne --stream "$NO_DUP_KEYS_JQ" < .claude/settings.json >/dev/null
           TEMPLATE_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" configs/claude/settings.template.json)"
-          PROJECT_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" .claude/settings.json)"
+          # Only the project file may pre-approve commands and define a hook (ADR-0003). Both must equal this copy, and the
+          # rest of the file must pass the same check as the template.
+          EXPECTED_CLAUDE_EXTRAS='{"allow":["Bash(just check)","Bash(just lint)","Bash(just policy)","Bash(just security)","Bash(just docs)","Bash(just test)","Bash(git status)","Bash(git diff)","Bash(git log)","Bash(uv run --no-sync pytest -n auto --dist worksteal -q)","Bash(uv run --no-sync ruff format --check tests)","Bash(uv run --no-sync ruff check tests)","Bash(uv run --no-sync ty check tests)","Bash(opa test --fail-on-empty policy -v)","Bash(ast-grep scan --config sgconfig.yml)","Bash(ast-grep test --config sgconfig.yml --skip-snapshot-tests)"],"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","if":"Edit(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30},{"type":"command","if":"Write(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30}]}]}}'
+          PROJECT_CLAUDE_JSON="$(jq -ec --argjson want "$EXPECTED_CLAUDE_EXTRAS" '
+            if {allow: .permissions.allow, hooks} == $want then del(.permissions.allow, .hooks)
+            else error("unexpected claude allow rules or hooks") end' .claude/settings.json)"
+          PROJECT_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" <<<"$PROJECT_CLAUDE_JSON")"
           CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
           CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
           jq -e 'keys == ["agents","features","goals","model","model_reasoning_effort","service_tier"]' <<<"$CODEX_JSON" >/dev/null
