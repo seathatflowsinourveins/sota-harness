@@ -1,3 +1,3 @@
 scripts:
-  setup: test ! -L .venv && mise exec -- uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+  setup: test ! -L .venv && env -u MISE_NO_CONFIG -u MISE_NO_ENV MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml MISE_IGNORED_CONFIG_PATHS= MISE_CEILING_PATHS= MISE_PYTHON_UV_VENV_AUTO=false mise exec --fresh-env -- uv sync --python 3.13.18 --no-managed-python --locked --all-groups --no-progress
 setupAgentStartupPolicy: wait-for-setup

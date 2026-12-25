@@ -52,11 +52,11 @@ test:
 
 sync:
     test ! -L .venv
-    uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+    uv sync --python 3.13.18 --no-managed-python --locked --all-groups --no-progress
 
 sync-all:
     test ! -L .venv
-    uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+    uv sync --python 3.13.18 --no-managed-python --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json

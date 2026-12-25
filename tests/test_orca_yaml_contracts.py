@@ -47,10 +47,15 @@ UNEXPORTED_UV_VARS = (
 LOCKED_PYTHON = "3.13.18"
 JUST_SYNC_COMMAND = "just --no-dotenv --justfile justfile --working-directory . sync"
 UV_SYNC_COMMAND = (
-    f"uv sync --python {LOCKED_PYTHON} --python-preference only-system "
-    "--locked --all-groups --no-progress"
+    f"uv sync --python {LOCKED_PYTHON} --no-managed-python --locked --all-groups --no-progress"
 )
-SETUP_COMMAND = f"test ! -L .venv && mise exec -- {UV_SYNC_COMMAND}"
+# The variables outrank a global mise config. They keep `mise.toml` loaded and its [env] applied,
+# and stop mise from making a venv of its own.
+SETUP_COMMAND = (
+    "test ! -L .venv && env -u MISE_NO_CONFIG -u MISE_NO_ENV "
+    "MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml MISE_IGNORED_CONFIG_PATHS= MISE_CEILING_PATHS= "
+    "MISE_PYTHON_UV_VENV_AUTO=false mise exec --fresh-env -- " + UV_SYNC_COMMAND
+)
 DRY_RUN_FLAGS = "--offline --dry-run --output-format json"
 DRY_RUN_COMMAND = f"{UV_SYNC_COMMAND} {DRY_RUN_FLAGS}"
 SETUP_DRY_RUN_COMMAND = f"{SETUP_COMMAND} {DRY_RUN_FLAGS}"
@@ -143,7 +148,12 @@ def _isolated_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     for name in ("MISE_STATE_DIR", *CLEARED_HOST_VARS):
         monkeypatch.delenv(name, raising=False)
-    for name in ("MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL"):
+    for name in (
+        "MISE_AUTO_INSTALL",
+        "MISE_EXEC_AUTO_INSTALL",
+        "MISE_NOT_FOUND_AUTO_INSTALL",
+        "MISE_PYTHON_UV_VENV_AUTO",
+    ):
         monkeypatch.setenv(name, "false")
     uv = _mise_uv() or shutil.which("uv")
     assert uv is not None, "uv CLI must be installed"
@@ -180,11 +190,17 @@ def _project_copy(parent: Path, *extra: str) -> tuple[Path, Path]:
     return work, ext_venv
 
 
-def _global_mise_config(tmp_path: Path, variables: dict[str, str]) -> str:
-    """Write a global mise config that sets `variables`, and return its MISE_CONFIG_DIR."""
+def _global_mise_config(
+    tmp_path: Path,
+    variables: dict[str, str],
+    settings: dict[str, str | bool | list[str]] | None = None,
+) -> str:
+    """Write a global mise config with these variables and settings. Return its MISE_CONFIG_DIR."""
     cfg = tmp_path / "mise-cfg"
     cfg.mkdir()
-    lines = ["[env]", *(f"{name} = {json.dumps(value)}" for name, value in variables.items())]
+    # A JSON string, boolean or list of strings is also valid TOML.
+    lines = ["[settings]", *(f"{k} = {json.dumps(v)}" for k, v in (settings or {}).items())]
+    lines += ["[env]", *(f"{name} = {json.dumps(value)}" for name, value in variables.items())]
     (cfg / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(cfg)
 
@@ -290,8 +306,61 @@ def test_setup_ignores_inherited_overrides_and_refuses_linked_venv(tmp_path: Pat
     assert not (work / ".venv").is_symlink()
     assert not (ext_venv / "bin").exists()
 
+    # Each of these, inherited or global, could hide mise.toml, drop its [env], reuse an old
+    # environment, or make mise create a venv.
+    setup_env["MISE_CONFIG_DIR"] = _global_mise_config(
+        tmp_path,
+        {"UV_PROJECT_ENVIRONMENT": str(ext_venv), **JUST_BREAKING_VARS},
+        {
+            "override_config_filenames": ["custom.toml"],
+            "ignored_config_paths": [str(work)],
+            "ceiling_paths": [str(work)],
+            "env_cache": True,
+            "python.uv_venv_auto": "create|source",
+        },
+    )
+    hostile_env = setup_env | {
+        "MISE_OVERRIDE_CONFIG_FILENAMES": "custom.toml",
+        "MISE_NO_CONFIG": "1",
+        "MISE_NO_ENV": "1",
+        "MISE_IGNORED_CONFIG_PATHS": str(work),
+        "MISE_CEILING_PATHS": str(work),
+        "MISE_ENV_CACHE": "1",
+        "MISE_PYTHON_UV_VENV_AUTO": "create|source",
+    }
+    # `mise exec` trusts an untrusted mise.toml by itself, so the setup still applies its [env].
+    untrusted_env = hostile_env | {
+        "MISE_TRUSTED_CONFIG_PATHS": str(REPO_ROOT.resolve()),
+        "XDG_STATE_HOME": str(tmp_path / "untrusted-state"),
+        "MISE_PARANOID": "false",
+    }
+    # Two variables would hide the global `python.uv_venv_auto`: the fixture's own `false`, and
+    # UV_MANAGED_PYTHON, which uv rejects next to UV_PYTHON_PREFERENCE, so mise could make no venv.
+    hiding = {"MISE_PYTHON_UV_VENV_AUTO", "UV_MANAGED_PYTHON"}
+    global_only_env = {k: v for k, v in setup_env.items() if k not in hiding}
+    for mise_env in (global_only_env, hostile_env, untrusted_env):
+        res = _run_setup(SETUP_DRY_RUN_COMMAND, work, mise_env)
+        assert res.returncode == 0, res.stderr
+        _assert_targets_own_venv(res.stdout, work)
+        # mise would have created the venv for real, in spite of uv's `--dry-run`.
+        assert not (work / ".venv").exists()
+        assert list(ext_venv.iterdir()) == []
+
+    # Only paranoid mode turns that automatic trust off, and then the setup fails before uv runs.
+    # A missing mise.toml is not tested, because it does not fail closed: if uv and Python come from
+    # outside mise, `mise exec` still runs uv, with the inherited UV_PROJECT_ENVIRONMENT.
+    paranoid_env = untrusted_env | {
+        "XDG_STATE_HOME": str(tmp_path / "paranoid-state"),
+        "MISE_PARANOID": "true",
+    }
+    res = _run_setup(SETUP_DRY_RUN_COMMAND, work, paranoid_env)
+    assert res.returncode != 0
+    assert res.stdout == ""
+    assert "are not trusted" in res.stderr, res.stderr
+    assert not (work / ".venv").exists()
+    assert list(ext_venv.iterdir()) == []
+
     (work / ".venv").symlink_to(ext_venv)
-    setup_env["MISE_CONFIG_DIR"] = _global_mise_config(tmp_path, JUST_BREAKING_VARS)
     _assert_setup_refused_linked_venv(_run_setup(SETUP_COMMAND, work, setup_env), ext_venv)
     just_sync = [_real_just(), *shlex.split(JUST_SYNC_COMMAND)[1:]]
     _assert_refused_linked_venv(_run(just_sync, work, _clean_just_env()), ext_venv)
@@ -351,6 +420,15 @@ def test_setup_preserves_xdg_offline_cache_and_mise_dirs(tmp_path: Path) -> None
         _assert_targets_own_venv(through(DRY_RUN_COMMAND, config_env), work)
         kept = through(shlex.join(["sh", "-c", show]), cached | no_downloads)
         assert kept.splitlines() == list(no_downloads.values())
+
+    # `--no-managed-python` is compatible with UV_NO_MANAGED_PYTHON=1, which uv rejects next to
+    # `--python-preference`. It still overrides `only-managed` in UV_CONFIG_FILE.
+    for env in (cached | no_downloads, config_env | no_downloads):
+        for through in (through_just, through_mise):
+            _assert_targets_own_venv(through(DRY_RUN_COMMAND, env), work)
+        res = _run_setup(SETUP_DRY_RUN_COMMAND, work, env)
+        assert res.returncode == 0, res.stderr
+        _assert_targets_own_venv(res.stdout, work)
 
     # With no Python to find, uv must report the caller's `never` instead of downloading one.
     bare_bin = tmp_path / "bare-bin"
