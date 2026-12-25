@@ -7,20 +7,30 @@
   EnvironmentVariables (XERJ_AUTO_PORT=0, XERJ_EMBED_MODE=proxy) are pinned on top of the README.md
   service install flags so inherited launchd environment variables cannot switch mode to neural
   or trigger port fallback.
-  1. Create the data folder, because launchd can't start the node without its working directory:
-     mkdir -p ~/.local/share/xerj/sota-harness-data
+  1. Create the owner-only data folder and private stderr file (non-truncating), because launchd
+     can't start the node without its working directory:
+     mkdir -m 0700 -p ~/.local/share/xerj/sota-harness-data && chmod 0700 ~/.local/share/xerj/sota-harness-data
+     (umask 077 && touch ~/.local/share/xerj/sota-harness-data/node.err.log) && chmod 0600 ~/.local/share/xerj/sota-harness-data/node.err.log
   2. Stage the config outside ~/Documents/, where macOS blocks launchd agents:
      install -m 0644 configs/memory/xerj.sota-harness.toml ~/.local/share/xerj/xerj.sota-harness.toml
   3. Copy this file outside git to ~/Library/LaunchAgents/org.xerj.node-sota-harness.plist and replace
      REPLACE_WITH_HOME with the absolute path of your home folder. launchd does NOT expand $HOME or ~
      in plist strings.
+  4. Copying the plist does not load or reload it. When migrating from `xerj service install`,
+     uninstall the existing sota-harness service first as documented in ADR-0006, then run:
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.xerj.node-sota-harness.plist
+     On later edits, run `launchctl bootout gui/$(id -u)/org.xerj.node-sota-harness` before `bootstrap`.
   This is the hardened form of the agent that the `xerj service install` command in README.md writes,
   with the same label and file. Use one of the two: that command replaces this file with its own.
   Never add a flag that turns off the API key. ADR-0006 explains the attack.
+  ExitTimeOut is 45 seconds, above XERJ rc.107's 30-second default shutdown budget, so launchd does
+  not kill the node while it drains in-flight requests.
   ProcessType Background gives the node little CPU time while the Mac is busy. Under heavy load, a test
   node then took seconds for an answer that otherwise took milliseconds.
-  The log is in ~/Library/Logs/ and not in node.log, so look there for the `embedding backend` line
-  that README.md mentions. On its first start, the node also logs a one-time owner link. Don't share it.
+  Routine logs (`embedding backend`) go to StandardOutPath in ~/Library/Logs/, not node.log. XERJ
+  rc.107 prints a fresh owner setup link to stderr on every startup until an active console user
+  exists, so StandardErrorPath is separated inside the mode 0700 data directory with mode 0600. Do
+  not share that file.
 -->
 <plist version="1.0">
 <dict>
@@ -54,6 +64,8 @@
   </dict>
   <key>ThrottleInterval</key>
   <integer>30</integer>
+  <key>ExitTimeOut</key>
+  <integer>45</integer>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>ProcessType</key>
@@ -65,6 +77,6 @@
   <key>StandardOutPath</key>
   <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.node-sota-harness.log</string>
   <key>StandardErrorPath</key>
-  <string>REPLACE_WITH_HOME/Library/Logs/org.xerj.node-sota-harness.log</string>
+  <string>REPLACE_WITH_HOME/.local/share/xerj/sota-harness-data/node.err.log</string>
 </dict>
 </plist>

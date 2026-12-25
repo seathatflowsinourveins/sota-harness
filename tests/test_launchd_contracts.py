@@ -72,6 +72,8 @@ AGENTS = {
             *("--embed-mode", "proxy"),
         ],
         EnvironmentVariables={"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "proxy"},
+        ExitTimeOut=45,
+        StandardErrorPath=f"{XERJ_FILES}/sota-harness-data/node.err.log",
         WorkingDirectory=f"{XERJ_FILES}/sota-harness-data",
     ),
 }
@@ -305,6 +307,19 @@ def test_forbidden_text_is_found_in_arguments_and_comments(
 )
 def test_node_environment_overrides_are_found(env: dict[str, str]) -> None:
     assert _errors(NODE, _changed(NODE, EnvironmentVariables=env)) == {"EnvironmentVariables"}
+
+
+def test_node_separates_private_stderr_and_exceeds_shutdown_budget() -> None:
+    assert AGENTS[NODE]["StandardErrorPath"] != AGENTS[NODE]["StandardOutPath"]
+    assert AGENTS[NODE]["ExitTimeOut"] > 30
+    assert _errors(NODE, _changed(NODE, StandardErrorPath=AGENTS[NODE]["StandardOutPath"])) == {
+        "StandardErrorPath"
+    }
+    for timeout in (5, 30):
+        assert _errors(NODE, _changed(NODE, ExitTimeOut=timeout)) == {"ExitTimeOut"}
+    plist = plistlib.loads(_read(NODE).encode())
+    del plist["ExitTimeOut"]
+    assert _errors(NODE, plistlib.dumps(plist).decode()) == {"ExitTimeOut"}
 
 
 @pytest.mark.parametrize(
