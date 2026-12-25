@@ -8,6 +8,14 @@ unexport UV_NO_DEV
 unexport UV_NO_GROUP
 unexport UV_NO_DEFAULT_GROUPS
 unexport UV_FROZEN
+unexport UV_ENV_FILE
+unexport UV_ISOLATED
+unexport UV_PYTHON
+unexport UV_MANAGED_PYTHON
+unexport UV_NO_MANAGED_PYTHON
+unexport UV_PYTHON_DOWNLOADS
+unexport UV_CONFIG_FILE
+unexport UV_NO_CONFIG
 
 # Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
 # repository. CI repeats that evaluation with yq and jq, starts the observability stack, looks for dead links in
@@ -40,10 +48,10 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    uv sync --locked --all-groups --no-progress
+    test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sync-all:
-    uv sync --locked --all-groups --no-progress
+    test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
