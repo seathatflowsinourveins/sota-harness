@@ -2193,10 +2193,16 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
     assert gitleaks is not None, "gitleaks CLI is required"
     # Joined at run time: Python folds `"a" + "b"` into one constant in the .pyc file, which
     # `gitleaks dir .` would then report as a leaked key.
-    fake_key = "-".join(("AGE", "SECRET", "KEY", "PQ", "1" + "Q" * 40))
+    age_key = "-".join(("AGE", "SECRET", "KEY", "PQ", "1" + "Q" * 40))
+    # `claude setup-token` prints the first kind, and the second one renews a login.
+    prefixes = ["-".join(("sk", "ant", kind, "")) for kind in ("oat01", "ort01")]
+    access, refresh = (prefix + "aB3-_" * 19 for prefix in prefixes)
     for name, content, code, rules in (
-        ("leak", fake_key, 1, ["age-pq-secret-key"]),
+        ("leak", age_key, 1, ["age-pq-secret-key"]),
+        ("oauth-access", access, 1, ["anthropic-oauth-token"]),
+        ("oauth-refresh", refresh, 1, ["anthropic-oauth-token"]),
         ("clean", "no key here", 0, []),
+        ("oauth-prefixes", " ".join((*prefixes, *(f"{prefix}..." for prefix in prefixes))), 0, []),
     ):
         folder, report = tmp_path / name, tmp_path / f"{name}.json"
         folder.mkdir()
@@ -2214,7 +2220,7 @@ def test_gitignore_and_gitleaks_cover_age_pq_keys(tmp_path: Path) -> None:
         # A config error also exits nonzero, so the rule that fired is checked by name.
         found = [finding["RuleID"] for finding in json.loads(report.read_text(encoding="utf-8"))]
         assert found == rules, f"{name}: {found}"
-        assert fake_key not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
+        assert content not in res.stdout + res.stderr + report.read_text(encoding="utf-8")
 
 
 def test_project_claude_settings_and_agents() -> None:
@@ -2338,6 +2344,125 @@ def test_project_mcp_json_strict_stdio_allowlist() -> None:
     assert xerj_url.port not in FORBIDDEN_PORTS
 
 
+XERJ_DOCS = ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md")
+XERJ_STAGED = "~/.local/share/xerj/xerj.sota-harness.toml"
+XERJ_INSTALL = (
+    "xerj service install --name sota-harness --bind 127.0.0.1 --port 9210 "
+    f"--config {XERJ_STAGED} "
+    "--data-dir ~/.local/share/xerj/sota-harness-data"
+)
+XERJ_KEY_WARNING = "Never add `--insecure` or `-k`."
+
+
+def _decode_escape(escape: re.Match[str]) -> str:
+    """Return the character of a hex escape, a line break for `n`, else a space or the character."""
+    char = escape[1]
+    if len(char) > 1:
+        return chr(int(char[1:], 16))
+    return "\n" if char == "n" else " " if char.isalpha() or char == "0" else char
+
+
+def _check_xerj_key_stays_on(text: str, label: str) -> None:
+    """Refuse text that contains `insecure` or a separate `-k`, outside the one warning.
+
+    rc.107 turns off its API key for exactly two arguments, `--insecure` and `-k`. Without the key,
+    any website can plant text in the index with a cross-site form POST. Nothing here tells a
+    command from prose, so a quoted path, a line break or a second command on the line can't hide a
+    flag. The price is that harmless uses are refused too, except the one pytest call in use.
+    """
+    rest = text.replace(XERJ_KEY_WARNING, " ").replace("pytest -q -k ", " ")
+    # A command can be stored as a string, for example in JSON, where a backslash and an `n` stand
+    # for a line break. So the text is searched as it is and with such escapes decoded, once per
+    # nesting level.
+    forms = [rest]
+    escape = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)")
+    while (decoded := escape.sub(_decode_escape, forms[-1])) != forms[-1]:
+        forms.append(decoded)
+    # A backslash at the end of a line can split a flag, so each form is also searched with those
+    # lines joined, as the shell does it. Quotes and backslashes inside a word don't change it.
+    whole = "\n".join(forms)
+    joined = whole.replace("\\\n", "")
+    plain = "\n".join((whole, re.sub(r"[\"'\\]", "", f"{whole}\n{joined}")))
+    found = [
+        plain[max(0, hit.start() - 60) : hit.end() + 20]
+        for hit in re.finditer(r"insecure|(?<![A-Za-z0-9-])-k(?![A-Za-z0-9-])", plain)
+    ]
+    assert not found, (
+        f"Only {XERJ_KEY_WARNING!r} may contain `insecure` or `-k` in {label}: {found}"
+    )
+
+
+def test_tracked_files_keep_the_xerj_api_key_on() -> None:
+    # Every file type counts. Only the tests need the refused commands, as examples.
+    files = [rel for rel in _git_tracked_files() if not rel.startswith("tests/")]
+    assert set(XERJ_DOCS) <= set(files)
+    for rel in files:
+        _check_xerj_key_stays_on((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
+
+
+@pytest.mark.parametrize("doc", XERJ_DOCS)
+@pytest.mark.parametrize(
+    "command",
+    (
+        XERJ_INSTALL.replace(" --bind", " --insecure --bind"),
+        XERJ_INSTALL.replace(" --bind", " -k --bind"),
+        f"{XERJ_INSTALL} --insecure",
+        f"{XERJ_INSTALL} -k",
+        '"$HOME/.local/bin/xerj" service install --insecure',
+        '"$HOME/.local/bin/xerj" service install --name sota-harness -k',
+        "'/opt/my tools/xerj' --insecure --port 9210",
+        "~/.local/bin/xerj -k --port 9210",
+        "xerj service install --name sota-harness \\\n  --insecure",
+        "xerj service install --name sota-harness \\\n  --port 9210 \\\n  -k",
+        "xerj \\\n  service \\\n  install \\\n  -k \\\n  --name sota-harness",
+        "xerj service install --name sota-harness\\\n  -k",
+        "xerj service install --name sota-harness\n--insecure",
+        "xerj service install --name sota-harness --inse\\\ncure",
+        "xerj service install --name sota-harness -\\\nk",
+        "xerj service install --name sota-harness\\\n  -\\\nk",
+        'xerj service install "--insecure"',
+        "xerj service install '-k'",
+        'xerj service install --in"secure"',
+        "xerj service install \\-k",
+        "XERJ_LOG=info xerj --detach --insecure",
+        "FLAGS=--insecure; xerj $FLAGS",
+        "(xerj -k)",
+        "xerj -k&",
+        "xerj search -k 5 text && xerj -k",
+        "_xerj -k_",
+        json.dumps({"run": f"{XERJ_INSTALL} -k\n"}),
+        json.dumps({"run": "xerj service install\n-k --name sota-harness"}),
+        json.dumps({"run": "xerj service install\t-k --name sota-harness"}),
+        json.dumps({"run": "xerj service install --inse\\\ncure"}),
+        json.dumps(json.dumps({"run": "xerj service install\n-k --name sota-harness"})),
+        '[b"xerj", b"-k"]',
+        r'{"plist": "\u003cstring\u003e-k\u003c/string\u003e"}',
+        r'"xerj service install\x20-k\x20--name sota-harness"',
+    ),
+)
+def test_a_documented_command_that_turns_off_the_xerj_api_key_is_refused(
+    doc: str, command: str
+) -> None:
+    text = (REPO_ROOT / doc).read_text(encoding="utf-8")
+    # The README has the command in a code block, and the ADR has it in a line of prose.
+    changed = text.replace(XERJ_INSTALL, command)
+    assert changed != text
+    with pytest.raises(AssertionError, match="may contain `insecure` or `-k`"):
+        _check_xerj_key_stays_on(changed, doc)
+
+
+def test_harmless_text_passes_the_xerj_key_check() -> None:
+    for text in (
+        XERJ_KEY_WARNING,
+        XERJ_INSTALL,
+        XERJ_INSTALL.replace(" --", " \\\n  --"),
+        json.dumps({"run": f"{XERJ_INSTALL}\n# top-k\n"}),
+        "uv run --no-sync pytest -q -k banked_gateway_and_eval",
+        "top-k results, --keep-going, -key and a secure node",
+    ):
+        _check_xerj_key_stays_on(text, "harmless text")
+
+
 def test_xerj_node_embeds_only_through_local_ollama() -> None:
     rel = "configs/memory/xerj.sota-harness.toml"
     fm = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
@@ -2360,16 +2485,10 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     assert endpoint.port not in FORBIDDEN_PORTS
 
     # Without --config the node falls back to `auto`, which downloads all-MiniLM-L6-v2.
-    staged = "~/.local/share/xerj/xerj.sota-harness.toml"
-    expected_stage = f"mkdir -p ~/.local/share/xerj && install -m 0644 {rel} {staged}"
-    expected_install = (
-        "xerj service install --name sota-harness --insecure --bind 127.0.0.1 "
-        f"--port 9210 --config {staged} "
-        "--data-dir ~/.local/share/xerj/sota-harness-data"
-    )
+    expected_stage = f"mkdir -p ~/.local/share/xerj && install -m 0644 {rel} {XERJ_STAGED}"
     # The end boundary rejects a longer path, such as a copy staged as `.toml.bak`.
     stage_re = re.compile(rf"(?:^|`){re.escape(expected_stage)}(?:$|`)", re.MULTILINE)
-    install_re = re.compile(rf"(?:^|`){re.escape(expected_install)}(?:$|`)", re.MULTILINE)
+    install_re = re.compile(rf"(?:^|`){re.escape(XERJ_INSTALL)}(?:$|`)", re.MULTILINE)
     uninstall_re = re.compile(r"xerj service uninstall --name sota-harness(?![A-Za-z0-9_-])")
     prefix_re = re.compile(r"--prefix sota-harness(?![A-Za-z0-9_-])")
     # rc.107 logs its backend only once a `semantic_text` index is created or opened, so only the
@@ -2383,10 +2502,14 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
         f'`{identity}?index=sota-harness-docs` returns `"backend":"proxy"`',
     )
     status_note = "(`xerj_status` takes an empty input schema)"
-    for doc in ("docs/adrs/ADR-0006-L6-code-graph-memory-and-skills.md", "README.md"):
+    # Without the name, `status` shows the default service.
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "`xerj service status --name sota-harness`" in readme
+    for doc in XERJ_DOCS:
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
         assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
         assert install_re.search(text), f"Exact XERJ install command missing in {doc}"
+        assert XERJ_KEY_WARNING in text, f"{XERJ_KEY_WARNING!r} missing in {doc}"
         assert uninstall_re.search(text), f"Exact migration uninstall step missing in {doc}"
         assert prefix_re.search(text), f"Exact --prefix sota-harness missing in {doc}"
         assert 'prefix: "sota-harness"' in text, f"MCP prefix requirement missing in {doc}"
