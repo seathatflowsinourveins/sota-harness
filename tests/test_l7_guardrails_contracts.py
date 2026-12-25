@@ -107,6 +107,11 @@ def test_every_banned_package_is_refused_in_every_kind_of_import(tmp_path: Path)
         'pytest.importorskip("{}", minversion="1")',
         # Python reads the full-width letter as `i`.
         'importlib.\uff49mport_module("{}")',
+        '(importlib.import_module)("{}")',
+        'importlib.import_module(name or "{}")',
+        'importlib.import_module(name := "{}")',
+        'importlib.import_module(\uff4eame="{}")',
+        'importlib.import_module("{}" if new else "json")',
     )
     files = {
         f"src/{module}_{number}.py": f"{form.format(module)}\n"
@@ -132,6 +137,17 @@ def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
             f'describe(import_module("json"), "{module}")',
             f'pytest.importorskip("json", reason="{module} is banned")',
             f"import json as {module}",
+            # Each of these can name another module, or uses the name as a key.
+            f'importlib.import_module(f"{module}{{number}}")',
+            f'importlib.import_module(f"{{prefix}}{module}")',
+            f'importlib.import_module("{module}" + suffix)',
+            f'importlib.import_module("{module}" "_x")',
+            f'importlib.import_module(names["{module}"])',
+            f'importlib.import_module(names.get("{module}"))',
+            f'importlib.import_module("json" if name == "{module}" else "csv")',
+            f'pytest.importorskip("json", reason="{module}")',
+            f'pr\u00fcfe("{module}")',
+            f'remote_module("{module}")',
             f'TEXT = "import {module}"',
         )
     ]
@@ -195,6 +211,10 @@ def _strings(value: object) -> list[str]:
     return [value] if isinstance(value, str) else []
 
 
+def _is_toml(name: str) -> bool:
+    return name.lower().endswith(".toml")
+
+
 def _wildcards_in_toml(text: str) -> list[str]:
     # Some tracked files use TOML 1.1, which tomllib of Python 3.13 can't read.
     return [found for found in _strings(tomli.loads(text)) if ANY_HOST in found]
@@ -202,8 +222,9 @@ def _wildcards_in_toml(text: str) -> list[str]:
 
 def test_no_tracked_toml_file_has_a_wildcard_bind() -> None:
     # ast-grep 0.51.4 has no built-in TOML parser, so the rule for YAML can't do this.
-    tracked = [name for name in _git_tracked_files() if name.endswith(".toml")]
+    tracked = [name for name in _git_tracked_files() if _is_toml(name)]
     assert {"mise.toml", "configs/memory/xerj.sota-harness.toml"} <= set(tracked)
+    assert _is_toml("configs/service.TOML") and not _is_toml("configs/service.yaml")
     found = {
         name: _wildcards_in_toml((REPO_ROOT / name).read_text(encoding="utf-8")) for name in tracked
     }
@@ -305,6 +326,8 @@ def test_opa_refuses_a_requirement_that_pypa_refuses() -> None:
         "pytest\n>=9",
         "pytest>=9\0",
         "pytest\u00a0",
+        "\u212aeras>=3",
+        "s\u0130x",
         "pytest==1,litellm",
         "pytest>=9;litellm",
         "pytest>=9/litellm",
@@ -313,6 +336,8 @@ def test_opa_refuses_a_requirement_that_pypa_refuses() -> None:
         "pytest>=9#comment",
         "pytest>=$VERSION",
         "pytest>=9.",
+        "pytest>=litellm",
+        "pytest==.9",
         "pytest>=9-",
         "pytest==9+",
         "pytest>=9,,",
@@ -325,10 +350,20 @@ def test_opa_refuses_a_requirement_that_pypa_refuses() -> None:
         "pytest; python_version >=",
         "pytest; python_version >= '3.13",
         "pytest; python_version >= '3.13' and",
+        "pytest; python_version >= '3.13\0'",
         "pytest; python_version >= '3.13' litellm",
         "pytest; python_version >= '3.13', litellm>=1",
         "pytest; python_version >= '3.13' ; litellm",
         "pytest; python_version >= '3.13' # comment",
+        "pytest; langchain_core",
+        "pytest; packaging",
+        "pytest; litellm in 'x'",
+        "pytest; litellm >= '1'",
+        "pytest; Python_Version >= '3.13'",
+        "pytest; python_version>='3.13'andos_name=='x'",
+        "pytest; python_version not'3.13'",
+        "pytest @ https://example.org/x.whl; python_version >= '3.13'",
+        "pytest @ https://example.org/x.whl ; litellm",
     ]
     for line in malformed:
         with pytest.raises(InvalidRequirement):

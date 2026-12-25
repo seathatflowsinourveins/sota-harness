@@ -49,27 +49,44 @@ input_fields := {
 
 package_name := `[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?`
 
-extras := sprintf(`\[[ \t]*(?:%[1]s(?:[ \t]*,[ \t]*%[1]s)*)?[ \t]*\]`, [package_name])
+extra := `[0-9A-Za-z](?:[0-9A-Za-z._-]*[0-9A-Za-z])?`
 
-version := `(?:===|[<>=!~]=|[<>])[ \t]*[0-9a-z.*+!_-]*[0-9a-z*]`
+extras := sprintf(`\[[ \t]*(?:%[1]s(?:[ \t]*,[ \t]*%[1]s)*)?[ \t]*\]`, [extra])
+
+version := `(?:===|[<>=!~]=|[<>])[ \t]*[Vv]?[0-9](?:[0-9A-Za-z.*+!_-]*[0-9A-Za-z*])?`
 
 versions := sprintf(`%[1]s(?:[ \t]*,[ \t]*%[1]s)*(?:[ \t]*,)?`, [version])
 
-url := `@[ \t]*[a-z][a-z0-9+.-]*:[!-~]+`
+url := `@[ \t]*[A-Za-z][A-Za-z0-9+.-]*:[^\s\pC\pZ]+`
 
-marker_value := `(?:'[ -&(-~\t]*'|"[ !#-~\t]*"|[a-z_.]+)`
+marker_variables := {
+	"python_version",
+	"python_full_version",
+	"os[._]name",
+	"sys[._]platform",
+	"platform_(?:release|system)",
+	"platform[._](?:version|machine|python_implementation)",
+	"python_implementation",
+	"implementation_(?:name|version)",
+	"extras?",
+	"dependency_groups",
+}
+
+marker_value := sprintf(`(?:'[^'\x00\r\n]*'|"[^"\x00\r\n]*"|\b(?:%s)\b)`, [concat("|", marker_variables)])
 
 marker_test := sprintf(
-	`[ \t(]*%[1]s[ \t]*(?:===|[<>=!~]=|[<>]|(?:not[ \t]+)?in)[ \t]*%[1]s[ \t)]*`,
+	`[ \t(]*%[1]s[ \t]*(?:===|[<>=!~]=|[<>]|\b(?:not[ \t]+)?in\b)[ \t]*%[1]s[ \t)]*`,
 	[marker_value],
 )
 
-# The outline of a PEP 508 line in lower case: a name, extras, versions or a URL, and a marker made of comparisons. It
-# refuses any other text between or after them, such as a second package. It doesn't check that the parentheses of a
-# marker match, that its variables exist, that a version follows PEP 440, or what a URL contains.
+marker := sprintf(`;%[1]s(?:\b(?:and|or)\b%[1]s)*`, [marker_test])
+
+# The outline of a PEP 508 line: a name, extras, versions or a URL, and a marker made of comparisons. It refuses any
+# other text between or after them, such as a second package. It doesn't check that the parentheses of a marker match,
+# that a version follows PEP 440 after its first digit, or what a URL contains after its scheme, which it must have.
 requirement := sprintf(
-	`^%[1]s[ \t]*(?:%[2]s[ \t]*)?(?:%[3]s|\([ \t]*(?:%[3]s)?[ \t]*\)|%[4]s)?[ \t]*(?:;%[5]s(?:(?:and|or)%[5]s)*)?$`,
-	[package_name, extras, versions, url, marker_test],
+	`^[0-9A-Za-z._-]+[ \t]*(?:%[1]s[ \t]*)?(?:%[3]s(?:[ \t]+%[4]s)?|(?:%[2]s|\([ \t]*(?:%[2]s)?[ \t]*\))?[ \t]*(?:%[4]s)?)$`,
+	[extras, versions, url, marker],
 )
 
 default allow := false
@@ -201,7 +218,10 @@ deny contains msg if {
 	some dep in input.dependencies
 	is_string(dep)
 	valid_name(dep)
-	not regex.match(requirement, lower(trim(dep, " \t\r\n")))
+
+	# A banned package has its own message, also if a letter of its name is a look-alike.
+	not normalize_pkg(dep) in banned_packages
+	not regex.match(requirement, trim(dep, " \t\r\n"))
 	msg := sprintf("malformed requirement in dependencies: %s", [dep])
 }
 

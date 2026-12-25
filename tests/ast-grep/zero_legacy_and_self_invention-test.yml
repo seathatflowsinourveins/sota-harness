@@ -23,6 +23,22 @@ valid:
   - loaders["litellm"].import_module("json")
   - pytest.importorskip("json", reason="needs litellm")
   - ｉmport_module("json")
+  - 'importlib.import_module(f"dash{major:d}")'
+  - 'importlib.import_module(f"{prefix}dash")'
+  - importlib.import_module(f"{names['dash']}")
+  - importlib.import_module("dash" + suffix)
+  - importlib.import_module("dash" "board")
+  - importlib.import_module("dash-board")
+  - importlib.import_module(names["dash"])
+  - importlib.import_module(names.get("dash"))
+  - importlib.import_module("json" if name == "dash" else "csv")
+  - importlib.import_module("json" if name in ("dash", "x") else "csv")
+  - '__import__("json", {"dash": 1})'
+  - pytest.importorskip("json", reason="dash")
+  - prüfe("dash")
+  - répertoire("dash")
+  - pytest.importorskip("mlflow", "2.0", "needs mlflow.langchain")
+  - remote_module("dash")
 invalid:
   - import litellm
   - import os, litellm
@@ -80,6 +96,19 @@ invalid:
   - pytest.importorskip("litellm", minversion="1.0")
   - importlib.ｉmport_module("litellm")
   - __ｉmport__("litellm")
+  - pytest.ｉmportorskip("litellm")
+  - (importlib.import_module)("litellm")
+  - ((__import__))("langchain")
+  - importlib.import_module(("litellm"))
+  - importlib.import_module(name or "litellm")
+  - importlib.import_module(name := "litellm")
+  - importlib.import_module(*["litellm"])
+  - importlib.import_module(ｎame="litellm")
+  - importlib.import_module(".utils", pａckage="litellm")
+  - 'importlib.import_module(f"{name:{width}}.litellm")'
+  - importlib.import_module(f"{names['x']}.litellm")
+  - importlib.import_module(f"mlflow.{name}.langchain")
+  - __import__("mlflow", globals(), locals(), ("langchain", "x"))
 ---
 id: ban-wildcard-bind
 valid:

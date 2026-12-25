@@ -3,9 +3,10 @@ language: python
 severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
 utils:
-  # A whole name, or one dotted part of the text of a string.
+  # A name in an import statement, or a string that holds a dotted module name. In the string, a quote or a dot must
+  # stand on both sides, so `f"{name}.dash"` matches, but not `f"dash{number}"`, which can be another module.
   banned-name:
-    regex: '(?:^|\.)(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)(?:\.|$)'
+    regex: '^(?:[A-Za-z]*["'']+(?:(?:[^{}"''\s]|\{(?:[^{}]|\{[^{}]*\})*\})*\.)?)?(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)(?:$|["''.])'
   banned-module:
     kind: dotted_name
     any:
@@ -13,11 +14,27 @@ utils:
       - has: { kind: identifier, matches: banned-name }
       # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
       - regex: '[^\x00-\x7F]'
+  # import_module, __import__ or importorskip. Any letter can be a look-alike, which Python also reads as ASCII.
   import-function:
+    regex: '^(?:[i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][_[:^ascii:]][m[:^ascii:]][o[:^ascii:]][d[:^ascii:]][u[:^ascii:]][l[:^ascii:]][e[:^ascii:]]|[_[:^ascii:]][_[:^ascii:]][i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][_[:^ascii:]][_[:^ascii:]]|[i[:^ascii:]][m[:^ascii:]][p[:^ascii:]][o[:^ascii:]][r[:^ascii:]][t[:^ascii:]][o[:^ascii:]][r[:^ascii:]][s[:^ascii:]][k[:^ascii:]][i[:^ascii:]][p[:^ascii:]])$'
+  import-callee:
     any:
-      - regex: '^(?:import_module|__import__|importorskip)$'
-      # Python reads look-alikes in this name as ASCII too.
-      - regex: '[^\x00-\x7F]'
+      - { kind: identifier, matches: import-function }
+      - { kind: attribute, has: { field: attribute, matches: import-function } }
+      - { kind: parenthesized_expression, has: { matches: import-callee } }
+  # What can stand between the call and a string that is a module name by itself. A string in an index, in another
+  # call, or in an operation such as `"dash" + suffix` is not.
+  name-holder:
+    any:
+      - { kind: keyword_argument, not: { has: { field: name, regex: '^(?:minversion|reason)$' } } }
+      - kind: parenthesized_expression
+      - kind: conditional_expression
+      - kind: boolean_operator
+      - kind: named_expression
+      - kind: list_splat
+      - kind: list
+      - kind: tuple
+      - kind: set
 rule:
   any:
     # An alias after `as` is no dotted_name, so it may have any name.
@@ -25,17 +42,13 @@ rule:
       has: { matches: banned-module, stopBy: end }
     - kind: import_from_statement
       has: { matches: banned-module, stopBy: end }
-    # A call such as `importlib.import_module("litellm")` with a banned name in any string between its parentheses.
+    # A call such as `importlib.import_module("litellm")`.
     - kind: call
       all:
-        - has:
-            field: function
-            any:
-              - { kind: identifier, matches: import-function }
-              - { kind: attribute, has: { field: attribute, matches: import-function } }
+        - has: { field: function, matches: import-callee }
         - has:
             field: arguments
-            has: { kind: string_content, matches: banned-name, stopBy: end }
+            has: { kind: string, matches: banned-name, stopBy: { not: { matches: name-holder } } }
 ---
 id: ban-wildcard-bind
 language: yaml
