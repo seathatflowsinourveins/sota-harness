@@ -4919,8 +4919,8 @@ def test_freeze_lift_command_jq_filter() -> None:
         "nodes { __typename "
         "... on IssueComment { author { login } body createdAt includesCreatedEdit "
         "isMinimized lastEditedAt url } "
-        "... on PullRequestReview { author { login } body createdAt includesCreatedEdit "
-        "isMinimized lastEditedAt state url } } "
+        "... on PullRequestReview { author { login } body includesCreatedEdit "
+        "isMinimized lastEditedAt state submittedAt url } } "
         "pageInfo { endCursor hasNextPage } } } } }"
     )
 
@@ -4935,6 +4935,7 @@ def test_freeze_lift_command_jq_filter() -> None:
         "lastEditedAt": None,
     }
     missing = object()  # Leaves the field out of the comment.
+    review_ts = f"{CANONICAL_FREEZE_LIFT_NOT_BEFORE}T00:00:00Z"
     # Accepted comments stand between rejected ones, so no filter by position finds the same ones.
     cases: list[tuple[bool, dict[str, object] | None]] = [
         (False, None),
@@ -4957,32 +4958,132 @@ def test_freeze_lift_command_jq_filter() -> None:
         (False, {"body": f"> {line}"}),
         (False, {"body": f"{line}0"}),
         (False, {"body": line.lower()}),
-        (True, {"__typename": "PullRequestReview", "state": "COMMENTED"}),
-        (True, {"__typename": "PullRequestReview", "state": "COMMENTED", "body": f"{line}\n"}),
-        (False, {"__typename": "PullRequestReview", "state": "PENDING"}),
-        (False, {"__typename": "PullRequestReview", "state": "DISMISSED"}),
-        (False, {"__typename": "PullRequestReview", "state": "APPROVED"}),
-        (False, {"__typename": "PullRequestReview", "state": "CHANGES_REQUESTED"}),
-        (False, {"__typename": "PullRequestReview"}),
+        (
+            True,
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+            },
+        ),
+        (
+            True,
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+                "body": f"{line}\n",
+            },
+        ),
+        # Cross-midnight: drafted Dec 23, submitted Dec 24 -> accepted, prints submittedAt.
+        (
+            True,
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": "2026-12-23T23:59:59Z",
+                "submittedAt": "2026-12-24T00:00:00Z",
+            },
+        ),
+        # Cross-midnight: submitted Dec 23 even with Dec 24 createdAt -> refused.
         (
             False,
             {
                 "__typename": "PullRequestReview",
                 "state": "COMMENTED",
+                "createdAt": "2026-12-24T01:00:00Z",
+                "submittedAt": "2026-12-23T23:59:59Z",
+            },
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "state": "COMMENTED", "submittedAt": missing},
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "state": "COMMENTED", "submittedAt": None},
+        ),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "PENDING",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+            },
+        ),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "DISMISSED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+            },
+        ),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "APPROVED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+            },
+        ),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "CHANGES_REQUESTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+            },
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "createdAt": missing, "submittedAt": review_ts},
+        ),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
                 "lastEditedAt": "2026-12-25T16:25:00Z",
             },
         ),
         (
             False,
-            {"__typename": "PullRequestReview", "state": "COMMENTED", "lastEditedAt": missing},
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+                "lastEditedAt": missing,
+            },
         ),
         (
             False,
-            {"__typename": "PullRequestReview", "state": "COMMENTED", "includesCreatedEdit": True},
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+                "includesCreatedEdit": True,
+            },
         ),
         (
             False,
-            {"__typename": "PullRequestReview", "state": "COMMENTED", "isMinimized": True},
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "createdAt": missing,
+                "submittedAt": review_ts,
+                "isMinimized": True,
+            },
         ),
         (False, {"__typename": "CrossReferencedEvent"}),
         (False, {"createdAt": None}),
@@ -5009,7 +5110,11 @@ def test_freeze_lift_command_jq_filter() -> None:
     )
     assert (res.returncode, res.stderr) == (0, "")
     assert res.stdout.splitlines() == [
-        f"{node['createdAt']} {node['url']}"
+        f"{
+            node['submittedAt']
+            if node.get('__typename') == 'PullRequestReview'
+            else node['createdAt']
+        } {node['url']}"
         for node, (accepted, _) in zip(nodes, cases, strict=True)
         if accepted and node is not None
     ]
