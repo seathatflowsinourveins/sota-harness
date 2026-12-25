@@ -2,14 +2,14 @@
 
 `test_harness_contracts.py` and `test_sdk_contracts.py` compare the observability files with
 reviewed copies. The checks here are rules instead, which must still hold after a file and its
-copies change together. Each rule is also run on mistakes that it must refuse.
+copies change together. They refuse what nobody has reviewed. So a new setting of the collector,
+SQL function, or way to write a build also needs a change here, even if it is harmless.
 """
 
-import copy
 import datetime
 import json
+import os
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -23,7 +23,8 @@ import tomli
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-OVERVIEW = REPO_ROOT / "configs/observability/grafana/dashboards/l10-overview.json"
+WORKFLOWS = REPO_ROOT / ".github/workflows"
+DASHBOARDS = REPO_ROOT / "configs/observability/grafana/dashboards"
 COLLECTOR = REPO_ROOT / "configs/observability/otel-collector.yaml"
 COMPOSE = REPO_ROOT / "configs/observability/compose.yaml"
 MANIFEST = REPO_ROOT / "UPSTREAM_MANIFEST.toml"
@@ -32,75 +33,155 @@ ADRS = {
     "L9": REPO_ROOT / "docs/adrs/ADR-0009-L9-observability-and-strict-docs.md",
 }
 
+# Names in double quotes are "other" too, because they can hide the name of a function.
 SQL_TOKEN = re.compile(
     r"(?P<text>'[^'\\]*')|(?P<word>[a-z_][a-z0-9_]*)|(?P<number>[0-9]+)|(?P<space>\s+)"
-    r"|(?P<comment>--|/\*)|(?P<symbol>::|[(),.=<>*+/-])|(?P<other>.)",
+    r"|(?P<comment>--|/\*)|(?P<symbol>::|!=|\|\||[(),.=<>*+/%-])|(?P<other>.)",
     re.ASCII | re.IGNORECASE | re.DOTALL,
 )
 # `INTO`, `SHARE`, and `UPDATE` can also be part of a SELECT, which then writes or locks rows.
 WRITE_WORD = re.compile(
-    "alter|analyze|call|cluster|comment|copy|create|delete|do|drop|execute|grant|insert|into|lock"
+    "alter|analyze|call|cluster|copy|create|delete|do|drop|execute|grant|insert|into|lock"
     "|merge|refresh|reindex|revoke|set|share|truncate|update|vacuum"
 )
 # A SELECT can write through a function, such as `lo_create` or `set_config`, and `query_to_xml`
-# runs SQL from a string. So only these functions are allowed. Add others only if they just read.
+# runs SQL from a string. So only these may stand before a bracket. Add others only if they just
+# read.
 READ_FUNCTIONS = {"count", "current_database", "current_setting", "pg_database_size"}
-WORDS_BEFORE_A_BRACKET = {"and", "exists", "from", "in", "not", "or", "select", "where"}
+# These can stand before a bracket and are no functions.
+KEYWORDS = set(
+    re.findall(
+        r"\w+",
+        "all and any as by case cast distinct else exists filter from having in join not on or "
+        "over select then using when where",
+    )
+)
 TARGET_KEYS = {"datasource", "editorMode", "format", "rawQuery", "rawSql", "refId"}
 
+# Every setting of the collector. Another one could listen, such as an extension, send, such as
+# `proxy_url`, or lift a limit, such as `enabled: false`, `block_on_overflow`, or `batch`.
+COLLECTOR_SETTINGS = {
+    ("receivers", "otlp", "protocols", "grpc", "endpoint"),
+    ("receivers", "otlp", "protocols", "http", "endpoint"),
+    ("exporters", "otlp_http/mlflow", "endpoint"),
+    ("exporters", "otlp_http/mlflow", "headers", "x-mlflow-experiment-id"),
+    ("exporters", "otlp_http/mlflow", "sending_queue", "sizer"),
+    ("exporters", "otlp_http/mlflow", "sending_queue", "queue_size"),
+    ("service", "telemetry", "metrics", "level"),
+    ("service", "pipelines", "traces", "receivers"),
+    ("service", "pipelines", "traces", "exporters"),
+}
+# Another key could change the configuration, the network, or the proxy of the collector.
+SERVICE_KEYS = set(
+    re.findall(
+        r"\w+",
+        "cap_drop cpus depends_on hostname image logging mem_limit pids_limit ports read_only "
+        "restart security_opt volumes",
+    )
+)
+
+STRICT_BUILD = "uv run --no-sync zensical build --clean --strict"
+# One plain command, without a shell operator that could hide its failure.
+PLAIN_COMMAND = re.compile(r"uv run --no-sync [\w .=/-]+")
+
 COOLDOWN = datetime.timedelta(days=7)
-OSI_LICENSES = {"AGPL-3.0-only", "Apache-2.0", "MIT", "MPL-2.0", "PostgreSQL"}
+DAY = "`?([0-9]{4}-[0-9]{2}-[0-9]{2})"
 # These two manifest entries are a file of this repository and a kind of tool, so they have no row.
 NOT_AN_UPSTREAM = {"REVIEW.md", "custom-html-dashboards"}
-GITHUB = "https://github.com"
-RELEASE_PAGES = {
+# Rejected, but in no list of the manifest: other stores for the L10 data, and other eval runners.
+ONLY_IN_THE_ADR = {
+    "www.sqlite.org",
+    "mariadb/server",
+    "motherduckdb/grafana-duckdb-datasource",
+    "openai/evals",
+    "eleutherai/lm-evaluation-harness",
+    "confident-ai/deepeval",
+}
+STATUS_WORDS = {
+    "winners": ("Released", "`v"),
+    "candidates_not_adopted": ("Candidate",),
+    "rejected": ("Rejected", "Superseded"),
+}
+
+
+def _github(name: str, tag: str) -> tuple[str, str]:
+    return f"https://github.com/{name}/releases/tag/", tag
+
+
+OTEL = ("Apache-2.0", *_github("open-telemetry/opentelemetry-python", "v{0}"))
+MLFLOW = ("Apache-2.0", *_github("mlflow/mlflow", "v{0}"))
+# For each pin: the license, the release page, and what else its row must say about the version.
+# {0} is the version, and {1} is the version with underscores.
+RELEASES: dict[str, dict[str, tuple[str, ...]]] = {
     "L8": {
-        "inspect_ai": f"{GITHUB}/UKGovernmentBEIS/inspect_ai/releases/tag/{{0}}",
-        "openai": f"{GITHUB}/openai/openai-python/releases/tag/v{{0}}",
-        "pytest": f"{GITHUB}/pytest-dev/pytest/releases/tag/{{0}}",
-        "pytest_xdist": f"{GITHUB}/pytest-dev/pytest-xdist/releases/tag/v{{0}}",
-        "hypothesis": f"{GITHUB}/HypothesisWorks/hypothesis/releases/tag/v{{0}}",
+        "inspect_ai": ("MIT", *_github("UKGovernmentBEIS/inspect_ai", "{0}")),
+        "openai": ("Apache-2.0", *_github("openai/openai-python", "v{0}")),
+        "pytest": ("MIT", *_github("pytest-dev/pytest", "{0}")),
+        "pytest_xdist": ("MIT", *_github("pytest-dev/pytest-xdist", "v{0}")),
+        "hypothesis": ("MPL-2.0", *_github("HypothesisWorks/hypothesis", "v{0}")),
     },
     "L9": {
-        "opentelemetry_api": f"{GITHUB}/open-telemetry/opentelemetry-python/releases/tag/v{{0}}",
-        "opentelemetry_sdk": f"{GITHUB}/open-telemetry/opentelemetry-python/releases/tag/v{{0}}",
-        "mlflow": f"{GITHUB}/mlflow/mlflow/releases/tag/v{{0}}",
-        "mlflow_skinny": f"{GITHUB}/mlflow/mlflow/releases/tag/v{{0}}",
-        "alembic": f"{GITHUB}/sqlalchemy/alembic/releases/tag/rel_{{1}}",
-        "sqlalchemy": f"{GITHUB}/sqlalchemy/sqlalchemy/releases/tag/rel_{{1}}",
-        "zensical": f"{GITHUB}/zensical/zensical/releases/tag/v{{0}}",
-        "otel_collector": f"{GITHUB}/open-telemetry/opentelemetry-collector-releases"
-        "/releases/tag/v{0}",
-        "grafana": f"{GITHUB}/grafana/grafana/releases/tag/v{{0}}",
+        "opentelemetry_api": OTEL,
+        "opentelemetry_sdk": OTEL,
+        # The server and the wheel are two pins in one row.
+        "mlflow": (*MLFLOW, "`ghcr.io/mlflow/mlflow:v{0}`"),
+        "mlflow_skinny": (*MLFLOW, "[PyPI `{0}`](https://pypi.org/project/mlflow-skinny/{0}/)"),
+        "alembic": ("MIT", *_github("sqlalchemy/alembic", "rel_{1}")),
+        "sqlalchemy": ("MIT", *_github("sqlalchemy/sqlalchemy", "rel_{1}")),
+        "zensical": ("MIT", *_github("zensical/zensical", "v{0}")),
+        "otel_collector": (
+            "Apache-2.0",
+            *_github("open-telemetry/opentelemetry-collector-releases", "v{0}"),
+        ),
+        "grafana": ("AGPL-3.0-only", *_github("grafana/grafana", "v{0}")),
         # In the manifest, this one is in [layers.L10_L11], because PostgreSQL stores L10 data.
-        "postgres": "https://www.postgresql.org/docs/release/{0}/",
+        "postgres": (
+            "PostgreSQL",
+            "https://www.postgresql.org/docs/release/",
+            "{0}/",
+            "/REL_{1}/COPYRIGHT",
+        ),
     },
 }
 
 
+def _load_yaml(path: Path) -> dict[Any, Any]:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
 def _strings(node: object) -> Iterator[str]:
     """Yield every string at any depth, and also the names of the keys."""
-    if isinstance(node, str):
-        yield node
-    elif isinstance(node, dict):
-        for key, value in node.items():
-            yield from _strings(key)
-            yield from _strings(value)
+    if isinstance(node, dict):
+        yield from _strings([*node, *node.values()])
     elif isinstance(node, list):
         for value in node:
             yield from _strings(value)
+    elif isinstance(node, str):
+        yield node
 
 
 def _find(node: object, key: str) -> Iterator[Any]:
     """Yield every value that is stored under `key`, at any depth."""
     if isinstance(node, dict):
-        for name, value in node.items():
-            if name == key:
-                yield value
-            yield from _find(value, key)
-    elif isinstance(node, list):
+        if key in node:
+            yield node[key]
+        node = list(node.values())
+    if isinstance(node, list):
         for value in node:
             yield from _find(value, key)
+
+
+def _settings(node: object, *path: str) -> Iterator[tuple[str, ...]]:
+    """Yield the path of every value that is not a mapping with keys of its own."""
+    if isinstance(node, dict) and node:
+        for key, value in node.items():
+            yield from _settings(value, *path, str(key))
+    else:
+        yield path
 
 
 def _sql_problems(query: str) -> list[str]:
@@ -115,119 +196,137 @@ def _sql_problems(query: str) -> list[str]:
         problems.append("not a SELECT")
     words = [text for kind, text in tokens if kind == "word"]
     problems += [f"write {word}" for word in words if WRITE_WORD.fullmatch(word)]
-    for (kind, name), following in zip(tokens, tokens[1:], strict=False):
-        called = kind == "word" and following == ("symbol", "(")
-        if called and name not in READ_FUNCTIONS | WORDS_BEFORE_A_BRACKET:
+    for before, (kind, name), after in zip([("", ""), *tokens], tokens, tokens[1:], strict=False):
+        # A function in another schema can have the name of a harmless one.
+        known = name in READ_FUNCTIONS | KEYWORDS and before != ("symbol", ".")
+        if kind == "word" and after == ("symbol", "(") and not known:
             problems.append(f"function {name}")
+        # PostgreSQL also calls a function for `(1).lo_unlink`.
+        if name == ")" and after == ("symbol", "."):
+            problems.append("function after a bracket")
     return problems
 
 
 def _dashboard_problems(text: str) -> list[str]:
-    """Return how a dashboard could change data, be edited, or be expanded."""
+    """Return how the SQL of a dashboard could change data, and if it can be edited or expanded."""
     dashboard = json.loads(text)
     problems = [] if dashboard.get("editable") is False else ["editable"]
+    # Grafana also runs the queries of variables and annotations, and has several forms for them.
+    for key in ("annotations", "templating"):
+        if dashboard.get(key) != {"list": []}:
+            problems.append(key)
     # After decoding, because JSON can also write a dollar sign as \u0024. Grafana 13.4.1 replaces
-    # `[[name]]` too, and built-in variables need no entry under `templating`.
+    # `[[name]]` too, and its built-in variables need no entry under `templating`.
     problems += [f"expansion {s}" for s in _strings(dashboard) if "$" in s or "[[" in s]
+    # The content of a library panel is in Grafana's database and not in this file.
+    problems += ["library panel" for _ in _find(dashboard, "libraryPanel")]
     targets = [target for found in _find(dashboard, "targets") for target in found]
     for target in targets:
-        # Any other key could hold a second query.
         if set(target) != TARGET_KEYS or target["rawQuery"] is not True:
             problems.append(f"target {sorted(target)}")
     queries = list(_find(dashboard, "rawSql"))
-    # A query outside a target could be one of a variable or an annotation.
     if not queries or len(queries) != len(targets):
-        problems.append(f"{len(queries)} queries in {len(targets)} targets")
+        problems.append(f"queries: {len(queries)} in {len(targets)} targets")
     return problems + [problem for query in queries for problem in _sql_problems(query)]
-
-
-def _byte_count(size: str) -> int:
-    return int(size[:-1]) * {"m": 1024**2, "g": 1024**3}[size[-1]]
 
 
 def _collector_problems(collector: dict[str, Any], compose: dict[str, Any]) -> list[str]:
     """Return how the collector could be reached, grow without a limit, or send data elsewhere."""
-    services = compose["services"]
-    service = services["otel-collector"]
-    manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
-    problems = []
-
-    # An extension, a connector, or the collector's own metrics could listen or send too.
-    if not set(collector) <= {"receivers", "processors", "exporters", "service"}:
-        problems.append(f"sections {sorted(collector)}")
-    if collector["service"].get("telemetry") != {"metrics": {"level": "none"}}:
-        problems.append("telemetry")
+    changed = set(_settings(collector)) ^ COLLECTOR_SETTINGS
+    if changed:
+        return [f"setting {'.'.join(path)}" for path in sorted(changed)]
+    service, mlflow = compose["services"]["otel-collector"], compose["services"]["mlflow"]
+    problems = [f"service {key}" for key in sorted(set(service) ^ SERVICE_KEYS)]
+    # A network of its own could have another driver, and `include` could bring one in.
+    problems += [f"section {k}" for k in set(compose) - {"name", "secrets", "services", "volumes"}]
+    # Otherwise, the image would run with its own configuration, which listens on every address.
+    if service.get("volumes") != ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]:
+        problems.append("configuration file")
+    if not str(service.get("image")).startswith("otel/opentelemetry-collector:"):
+        problems.append("image")
     # The collector replaces ${NAME} and ${https:...} before it reads the values.
     problems += [f"expansion {s}" for s in _strings(collector) if "$" in s]
 
     # Docker can't publish a container's own loopback, so the receivers listen on the hostname of
     # the container, and the published address is what has to be a loopback one (ADR-0009).
     listening = []
-    for name, receiver in collector["receivers"].items():
-        if name != "otlp":
-            problems.append(f"receiver {name}")
-            continue
-        for protocol in receiver["protocols"].values():
-            host, _, port = protocol["endpoint"].rpartition(":")
-            listening.append(port)
-            if host != service["hostname"]:
-                problems.append(f"listens on {host}")
-    # These keys could change the configuration, the network, or the proxy of the collector.
-    changed = {"command", "entrypoint", "env_file", "extra_hosts", "network_mode", "networks"}
-    problems += [f"service {key}" for key in sorted(changed & set(service))]
-    # Upstream recommends this variable. Others, such as HTTPS_PROXY, could send data elsewhere.
-    if not set(service.get("environment", {})) <= {"GOMEMLIMIT"}:
-        problems.append("service environment")
+    for protocol in collector["receivers"]["otlp"]["protocols"].values():
+        host, _, port = protocol["endpoint"].rpartition(":")
+        listening.append(port)
+        if host != service["hostname"]:
+            problems.append(f"listens on {host}")
+    forbidden = set(_load_toml(MANIFEST)["layers"]["L10_L11"]["forbidden_ports"])
     for port in service["ports"]:
-        if port.get("host_ip") not in ("127.0.0.1", "::1"):
-            problems.append(f"published on {port.get('host_ip')}")
-        if int(port["published"]) in manifest["layers"]["L10_L11"]["forbidden_ports"]:
-            problems.append(f"forbidden port {port['published']}")
+        if set(port) != {"host_ip", "published", "target"} or port["host_ip"] != "127.0.0.1":
+            problems.append(f"published as {port}")
+        # The broker ports are also forbidden inside a container (REVIEW.md).
+        ports = {int(port["published"]), int(port["target"])}
+        problems += [f"forbidden port {number}" for number in ports & forbidden]
+    # With this, the check of the container ports above also covers the receivers.
     if sorted(listening) != sorted(str(port["target"]) for port in service["ports"]):
         problems.append("receivers and published ports differ")
 
-    for name, exporter in collector["exporters"].items():
-        if name.split("/")[0] != "otlp_http":
-            problems.append(f"exporter {name}")
-            continue
-        # Only the exact address of another container of this stack, so nothing leaves the host.
-        peers = {
-            f"http://{peer['hostname']}:{argument.removeprefix('--port=')}"
-            for peer in services.values()
-            for argument in peer.get("command", [])
-            if argument.startswith("--port=")
-        }
-        addresses = {key: v for key, v in exporter.items() if key.endswith(("endpoint", "url"))}
-        problems += [f"exports to {value}" for value in addresses.values() if value not in peers]
-        if "endpoint" not in addresses:
-            problems.append("no endpoint")
-        # While MLflow is down, spans wait in memory. The default counts requests of any size.
-        queue = exporter.get("sending_queue", {})
-        size = queue.get("queue_size")
-        # Decoded spans need more memory than their serialized size, so the queue gets one eighth.
-        most = _byte_count(service["mem_limit"]) // 8
-        if queue.get("sizer") != "bytes" or type(size) is not int or not 0 < size <= most:
-            problems.append(f"queue {queue}")
-        # Without a limit, blocked requests wait in memory outside the queue.
-        if queue.get("block_on_overflow", False) is not False:
-            problems.append("queue blocks")
-        # Without `max_size`, a batch has no limit. No batch at all is the default.
-        batch = queue.get("batch", {"max_size": 1})
-        if type(batch.get("max_size")) is not int or batch["max_size"] <= 0:
-            problems.append(f"batch {batch}")
-        # Zero means that the collector never stops repeating a request.
-        if str(exporter.get("retry_on_failure", {}).get("max_elapsed_time", "300s"))[0] == "0":
-            problems.append("endless retries")
+    exporter = collector["exporters"]["otlp_http/mlflow"]
+    [mlflow_port] = [arg[7:] for arg in mlflow["command"] if arg.startswith("--port=")]
+    if exporter["endpoint"] != f"http://{mlflow['hostname']}:{mlflow_port}":
+        problems.append(f"exports to {exporter['endpoint']}")
+    pipeline = collector["service"]["pipelines"]["traces"]
+    if pipeline != {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}:
+        problems.append("pipeline")
+    # Metrics would open one more port in the container.
+    if collector["service"]["telemetry"]["metrics"]["level"] != "none":
+        problems.append("telemetry")
 
-    for name, pipeline in collector["service"]["pipelines"].items():
-        processors = [processor.split("/")[0] for processor in pipeline.get("processors", [])]
-        # Upstream deprecated `batch` on 2026-11-24 and wants `memory_limiter` to come first.
-        if "batch" in processors or "memory_limiter" in processors[1:]:
-            problems.append(f"processors {processors} in {name}")
-        for kind in ("receivers", "exporters"):
-            if set(pipeline[kind]) != set(collector[kind]):
-                problems.append(f"unused or unknown {kind} in {name}")
+    # While MLflow is down, spans wait in memory. The default counts requests of any size. Decoded
+    # spans need more memory than their serialized size, so the queue gets at most one eighth.
+    memory = re.fullmatch("([1-9][0-9]*)([mg])", str(service.get("mem_limit")))
+    most = int(memory[1]) * {"m": 1024**2, "g": 1024**3}[memory[2]] // 8 if memory else 0
+    queue = exporter["sending_queue"]
+    size = queue["queue_size"]
+    if queue["sizer"] != "bytes" or type(size) is not int or not 0 < size <= most:
+        problems.append(f"queue {queue} in {service.get('mem_limit')}")
     return problems
+
+
+def _jobs_with_a_strict_build(workflow: dict[str, Any]) -> set[str]:
+    """Return the jobs with a step that always runs the strict docs build and can fail on it."""
+    # GitHub also skips a job that needs a skipped one, or whose matrix is empty.
+    optional = {"continue-on-error", "defaults", "if", "needs", "strategy"}
+    jobs = {} if "defaults" in workflow else workflow["jobs"]
+    found = set()
+    for name, job in jobs.items():
+        for step in job.get("steps", []):
+            lines = [line.strip() for line in step.get("run", "").splitlines()]
+            # By default, GitHub runs the lines with `bash -e`, so every one of them can fail.
+            plain = set(step) == {"name", "run"} and all(map(PLAIN_COMMAND.fullmatch, lines))
+            if not optional & set(job) and plain and STRICT_BUILD in lines:
+                found.add(name)
+    return found
+
+
+def _just_check_problems(just: dict[str, Any]) -> list[str]:
+    """Return why `just check` would not fail on a failed docs build."""
+    docs = just["recipes"]["docs"]
+    problems = []
+    if "docs" not in [needed["recipe"] for needed in just["recipes"]["check"]["dependencies"]]:
+        problems.append("dependency")
+    # `just` stops after a failed line, unless the line starts with `-`. A line above the build
+    # could skip it or join it with a backslash. A script goes on after a failed line.
+    script = docs["shebang"] or just["settings"]["default_script"]
+    if script or docs["body"][:1] != [[STRICT_BUILD]]:
+        problems.append("recipe")
+    return problems
+
+
+def _nav_pages(node: object) -> Iterator[str]:
+    """Yield every page in a Zensical nav, but no titles and no web addresses."""
+    if isinstance(node, dict):
+        node = list(node.values())
+    if isinstance(node, list):
+        for child in node:
+            yield from _nav_pages(child)
+    elif isinstance(node, str) and "://" not in node:
+        yield node
 
 
 def _evidence_rows(adr: str) -> list[list[str]]:
@@ -237,87 +336,125 @@ def _evidence_rows(adr: str) -> list[list[str]]:
     header, line, *rows = section[section.index("\n|") + 1 :].split("\n\n")[0].splitlines()
     assert header == "| Upstream | License | Version | Proof / status |"
     assert line == "| :--- | :--- | :--- | :--- |"
-    return [[cell.strip() for cell in row.strip().strip("|").split("|")] for row in rows]
+    return [[cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]] for row in rows]
 
 
 def _names(url: str) -> set[str]:
-    """Return `owner/repository` and `repository` for a link to GitHub."""
+    """Return `owner/repository` and `repository` for a link to GitHub, or else the host."""
     parts = urlsplit(url).path.casefold().strip("/").split("/")
     on_github = urlsplit(url).hostname == "github.com" and len(parts) > 1
-    return {"/".join(parts[:2]), parts[1]} if on_github else set()
+    return {"/".join(parts[:2]), parts[1]} if on_github else {str(urlsplit(url).hostname)}
 
 
-def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[str]:
-    """Return every difference between an evidence table and the manifest entry of its layer."""
-    entry = manifest["layers"][layer]
-    pins = dict(entry["pins"])
-    if layer == "L9":
-        pins["postgres"] = manifest["layers"]["L10_L11"]["pins"]["postgres"]
-    exemption = entry.get("grafana_security_patch_exemption", {})
-    last_check = datetime.date.fromisoformat(manifest["evidence_updated_at"])
-    problems = [f"pin {name}" for name in sorted(set(pins) ^ set(RELEASE_PAGES[layer]))]
-
-    rows = []
-    for cells in _evidence_rows(adr):
-        if len(cells) != 4 or not all(cells):
-            problems.append(f"cells {cells[0]}")
-            continue
-        links = re.findall(r"\]\((https://[^)\s]+)\)", cells[0])
-        if not links:
-            problems.append(f"no link {cells[0]}")
-        rows.append((links, *cells[1:]))
-
-    for name, version in pins.items():
-        page = RELEASE_PAGES[layer].get(name, "").format(version, version.replace(".", "_"))
-        found = [row for row in rows if page in row[0]]
-        if len(found) != 1:
-            problems.append(f"{len(found)} rows for {name} {version}")
-            continue
-        [(_, spdx, shown, proof)] = found
-        if shown != f"`{version}`":
-            problems.append(f"version of {name}")
-        if spdx not in OSI_LICENSES:
-            problems.append(f"license of {name}")
-        released = re.search(r"\bReleased ([0-9]{4}-[0-9]{2}-[0-9]{2})\b", proof)
-        if released is None:
-            problems.append(f"no release date of {name}")
-        elif name == "grafana" and version == exemption.get("version"):
-            if released[1] != exemption["published_utc"][:10]:
-                problems.append("exemption of grafana")
-        elif datetime.date.fromisoformat(released[1]) + COOLDOWN > last_check:
-            problems.append(f"cooldown of {name}")
-
-    decided = {
-        "winners": lambda proof: not re.match("Rejected|Superseded|Candidate", proof),
-        "candidates_not_adopted": lambda proof: proof.startswith("Candidate"),
-        "rejected": lambda proof: proof.startswith(("Rejected", "Superseded")),
-    }
-    for kind, agrees in decided.items():
-        for name in set(entry.get(kind, [])) - NOT_AN_UPSTREAM:
-            proofs = [
-                row[3] for row in rows if name.casefold() in set().union(*map(_names, row[0]))
-            ]
+def _status_problems(entry: dict[str, Any], rows: list[tuple[list[str], str]]) -> list[str]:
+    """Compare the first words of each proof with the lists of names in the manifest."""
+    problems = []
+    for kind, words in STATUS_WORDS.items():
+        listed = {name.casefold() for name in set(entry.get(kind, [])) - NOT_AN_UPSTREAM}
+        for name in listed:
+            proofs = [proof for links, proof in rows if name in set().union(*map(_names, links))]
             if not proofs:
                 problems.append(f"no row for {name}")
-            problems += [f"{name} is in {kind}" for proof in proofs if not agrees(proof)]
-    # ADR-0009 also has the rejected names in one list.
-    for listed in re.findall(r"^- \*\*Rejected:\*\* (.+)$", adr, re.MULTILINE):
-        if set(re.findall("`([^`]+)`", listed)) != set(entry["rejected"]) - NOT_AN_UPSTREAM:
-            problems.append("list of rejected names")
+            problems += [f"{name} is in {kind}" for proof in proofs if not proof.startswith(words)]
+        # A row can't show that it is a winner, because others have a release date too.
+        known = listed | (ONLY_IN_THE_ADR if kind == "rejected" else set())
+        for links, proof in rows:
+            if kind != "winners" and proof.startswith(words):
+                names = [_names(link) for link in links]
+                problems += [f"{min(n)} is not in {kind}" for n in names if not n & known]
     return problems
 
 
-def _nav_pages(node: object) -> Iterator[str]:
-    """Yield every page in a Zensical nav, but not the titles."""
-    if isinstance(node, str):
-        yield node
-    elif isinstance(node, dict | list):
-        for child in node.values() if isinstance(node, dict) else node:
-            yield from _nav_pages(child)
+def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[str]:
+    """Return where an evidence table differs from the manifest entry of its layer.
+
+    If a pinned package is in `uv.lock`, its row must also have the date from there.
+    """
+    entry = manifest["layers"][layer]
+    problems, rows = [], []
+    for cells in _evidence_rows(adr):
+        links = re.findall(r"\[([^\]]+)\]\((https://[^)\s]+)\)", cells[0])
+        if len(cells) != 4 or not all(cells) or not links:
+            problems.append(f"cells {cells[0]}")
+            continue
+        # In a copied row, one of the two can still name the other upstream.
+        for text, url in links:
+            repository = re.match(r"https://github\.com/[^/]+/[^/]+(/releases/tag/|$)", url)
+            if repository and text.casefold() not in _names(url):
+                problems.append(f"link of {text}")
+        rows.append(([url for _, url in links], *cells[1:]))
+    problems += _status_problems(entry, [(links, proof) for links, _, _, proof in rows])
+
+    pins = dict(entry["pins"])
+    if layer == "L9":
+        pins["postgres"] = manifest["layers"]["L10_L11"]["pins"]["postgres"]
+        rejected = re.findall(r"^- \*\*Rejected:\*\* (.+)$", adr, re.MULTILINE)
+        if [set(re.findall("`([^`]+)`", names)) for names in rejected] != [
+            set(entry["rejected"]) - NOT_AN_UPSTREAM
+        ]:
+            problems.append("list of rejected names")
+    problems += [f"pin {name}" for name in sorted(set(pins) ^ set(RELEASES[layer]))]
+
+    exempted = None
+    if "grafana_security_patch_exemption" in entry:
+        exemption = entry["grafana_security_patch_exemption"]
+        exempted = exemption["published_utc"][:10]
+        times = [exemption[key] for key in ("published_utc", "cooldown_complete_utc")]
+        start, end = map(datetime.datetime.fromisoformat, times)
+        if exemption["version"] != pins["grafana"] or end - start != COOLDOWN:
+            problems.append("exemption of grafana")
+    # A date in the future, such as a wrong year, would switch the cooldown off.
+    last_check = min(
+        datetime.date.fromisoformat(str(manifest["evidence_updated_at"])),
+        datetime.datetime.now(datetime.UTC).date(),
+    )
+    locked = {p["name"]: p for p in _load_toml(REPO_ROOT / "uv.lock")["package"]}
+    image = _load_yaml(COMPOSE)["services"]["postgres"]["image"]
+
+    for name in sorted(set(pins) & set(RELEASES[layer])):
+        version = pins[name]
+        license_id, pages, *details = RELEASES[layer][name]
+        details = [text.format(version, version.replace(".", "_")) for text in details]
+        # A row that stays for an old version counts too.
+        found = [row for row in rows if any(link.startswith(pages) for link in row[0])]
+        if len(found) != 1:
+            problems.append(f"{len(found)} rows for {name}")
+            continue
+        [(links, spdx, shown, proof)] = found
+        if pages + details.pop(0) not in links or shown != f"`{version}`":
+            problems.append(f"version of {name}")
+        if spdx != license_id:
+            problems.append(f"license of {name}")
+        if name == "postgres":
+            tag, _, digest = image.partition("@")
+            details += [f"`{tag}`", f"/tags/{tag.partition(':')[2]})", digest]
+        problems += [f"proof of {name}: {text}" for text in details if text not in proof]
+
+        # A wheel or an image in the row can be newer than the release. Other dates in the row are
+        # those of other versions.
+        dates = re.findall(rf"(?:^Released|/\), released|pushed) {DAY}", proof)
+        if not re.match(f"Released {DAY}", proof):
+            problems.append(f"no release date of {name}")
+            continue
+        package = locked.get(name.replace("_", "-"), {})
+        files = [package.get("sdist", {}), *package.get("wheels", [])]
+        uploaded = {str(file["upload-time"])[:10] for file in files if file}
+        if package and (package["version"] != version or not set(dates) <= uploaded):
+            problems.append(f"release date of {name}")
+        if name == "grafana" and exempted:
+            if dates != [exempted]:
+                problems.append("exemption of grafana")
+        elif datetime.date.fromisoformat(max(dates)) + COOLDOWN > last_check:
+            problems.append(f"cooldown of {name}")
+    return problems
 
 
 def test_l9_dashboard_sql_only_reads() -> None:
-    assert _dashboard_problems(OVERVIEW.read_text(encoding="utf-8")) == []
+    files = sorted(DASHBOARDS.rglob("*.json"))
+    assert files
+    assert {f.name: _dashboard_problems(f.read_text(encoding="utf-8")) for f in files} == {
+        f.name: [] for f in files
+    }
 
 
 @pytest.mark.parametrize(
@@ -331,6 +468,7 @@ def test_l9_dashboard_sql_only_reads() -> None:
         ("DROP TABLE l10.t", "write drop"),
         ("GRANT SELECT ON l10.t TO PUBLIC", "write grant"),
         ("CREATE TABLE l10.t (x int)", "write create"),
+        ("COMMENT ON TABLE l10.t IS 'x'", "not a SELECT"),
         ("WITH t AS (DELETE FROM l10.t RETURNING x) SELECT x FROM t", "not a SELECT"),
         ("SELECT x FROM (MERGE l10.t) AS t", "write merge"),
         ("SELECT 1; DROP TABLE l10.t", "other ;"),
@@ -339,7 +477,9 @@ def test_l9_dashboard_sql_only_reads() -> None:
         ("SELECT x FROM l10.t FOR KEY SHARE", "write share"),
         ("SELECT set_config('default_transaction_read_only', 'off', false)", "function set_config"),
         ("SELECT pg_catalog.lo_create (0)", "function lo_create"),
+        ("SELECT l10.count(1)", "function count"),
         ("SELECT query_to_xml('DROP TABLE l10.t', true, true, '')", "function query_to_xml"),
+        ("SELECT (16400::oid).lo_unlink", "function after a bracket"),
         ('SELECT "lo_create"(0)', 'other "'),
         ("SELECT E'\\', lo_create(0), '", "other \\"),
         ("SELECT 1 -- hidden", "comment --"),
@@ -356,50 +496,51 @@ def test_l9_a_query_that_can_write_is_refused(query: str, problem: str) -> None:
     [
         "SELECT 'DROP TABLE l10.t; -- GRANT' AS note",
         "select count (*) from l10.updates where updated_at > '2026-12-24' and (x = 1)",
+        "SELECT a.x || '.' || b.y AS name FROM l10.a JOIN l10.b ON (a.x != b.y) WHERE a.x % 2 = 0",
+        "SELECT count(*) FILTER (WHERE x > 0) AS positive, CAST(x AS int) FROM l10.t GROUP BY (x)",
+        "SELECT name, comment FROM pg_available_extensions",
     ],
 )
-def test_l9_a_query_that_only_mentions_a_write_is_accepted(query: str) -> None:
+def test_l9_a_query_that_only_reads_is_accepted(query: str) -> None:
     assert _sql_problems(query) == []
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "problem"),
+    ("change", "problem"),
     [
-        ('"editable": false', '"editable": true', "editable"),
-        ('"editable": false', '"editable": 0', "editable"),
-        ('"editable": false,', "", "editable"),
-        ("schemaname = 'l10'", "schemaname = '${schema}'", "expansion "),
-        ("schemaname = 'l10'", "schemaname = '\\u0024schema'", "expansion "),
-        ("schemaname = 'l10'", "schemaname = '[[schema]]'", "expansion "),
-        ('"rawQuery": true', '"rawQuery": false', "target "),
-        ('"rawQuery": true,', '"rawQuery": true, "sql": "SELECT 1",', "target "),
-        (
-            '"templating": { "list": [] }',
-            '"templating": { "list": [{ "query": { "rawSql": "SELECT 1" } }] }',
-            "5 queries in 4 targets",
-        ),
-        ("SELECT schemaname, ", "SELECT lo_unlink(oid), ", "function lo_unlink"),
+        ({"editable": True}, "editable"),
+        ({"editable": 0}, "editable"),
+        ({"title": "${name}"}, "expansion ${name}"),
+        ({"title": "[[name]]"}, "expansion [[name]]"),
+        ({"templating": {"list": [{"type": "query", "query": "DELETE FROM l10.t"}]}}, "templating"),
+        ({"annotations": {"list": [{"rawQuery": "DELETE FROM l10.t"}]}}, "annotations"),
+        ({"panels": []}, "queries: 0 in 0 targets"),
+        ({"panels": [{"libraryPanel": {"uid": "x"}}]}, "library panel"),
+        ({"extra": {"rawSql": "SELECT 1"}}, "queries: "),
+        ({"extra": {"targets": [{"rawSql": "SELECT 1", "sql": {}}]}}, "target ['rawSql', 'sql']"),
+        ({"panels": [{"targets": [{"rawSql": "SELECT lo_create(0)"}]}]}, "function lo_create"),
     ],
 )
-def test_l9_a_weaker_dashboard_is_refused(old: str, new: str, problem: str) -> None:
-    text = OVERVIEW.read_text(encoding="utf-8")
-    assert old in text
-    problems = _dashboard_problems(text.replace(old, new, 1))
+def test_l9_a_weaker_dashboard_is_refused(change: dict[str, Any], problem: str) -> None:
+    dashboard = json.loads((DASHBOARDS / "l10-overview.json").read_text(encoding="utf-8"))
+    # `json.dumps` with \u0024 for a dollar sign, which a search in the file would miss.
+    text = json.dumps(dashboard | change).replace("$", "\\u0024")
+    problems = _dashboard_problems(text)
     assert any(found.startswith(problem) for found in problems), problems
 
 
 def test_l9_collector_is_local_and_bounded() -> None:
     """The bounds are the queue and the memory of the container, as no processor is configured.
 
-    These are settings. Nothing in Docker's default bridge network blocks a connection to outside.
+    These are settings. Compose's bridge network doesn't block a connection to the outside.
     """
-    collector = yaml.safe_load(COLLECTOR.read_text(encoding="utf-8"))
-    assert _collector_problems(collector, yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))) == []
+    assert _collector_problems(_load_yaml(COLLECTOR), _load_yaml(COMPOSE)) == []
 
 
 GRPC = "receivers.otlp.protocols.grpc.endpoint"
-MLFLOW = "exporters.otlp_http/mlflow"
-PORTS = "services.otel-collector.ports"
+HTTP = "receivers.otlp.protocols.http"
+EXPORTER = "exporters.otlp_http/mlflow"
+SERVICE = "services.otel-collector"
 
 
 @pytest.mark.parametrize(
@@ -408,73 +549,130 @@ PORTS = "services.otel-collector.ports"
         (GRPC, "0.0.0.0:4317", "listens on 0.0.0.0"),  # noqa: S104
         (GRPC, ":4317", "listens on "),
         (GRPC, "otel-collector:14317", "receivers and published ports differ"),
-        ("receivers.prometheus", {"config": {}}, "receiver prometheus"),
-        (f"{PORTS}.0.host_ip", "0.0.0.0", "published on 0.0.0.0"),  # noqa: S104
-        (f"{PORTS}.0.host_ip", None, "published on None"),
-        (f"{PORTS}.0.published", "4002", "forbidden port 4002"),
-        ("extensions", {"zpages": {"endpoint": "otel-collector:55679"}}, "sections "),
+        (f"{HTTP}.cors", {"allowed_origins": ["*"]}, "setting receivers.otlp.protocols.http.cors"),
+        ("receivers.prometheus", {}, "setting receivers.prometheus"),
+        (f"{SERVICE}.ports.0.host_ip", "0.0.0.0", "published as "),  # noqa: S104
+        (f"{SERVICE}.ports.0", {"published": "4317", "target": 4317}, "published as "),
+        (f"{SERVICE}.ports.0.published", "4002", "forbidden port 4002"),
+        (f"{SERVICE}.ports.0.target", 4002, "forbidden port 4002"),
+        ("extensions", {"zpages": {"endpoint": "otel-collector:55679"}}, "setting extensions."),
         ("service.telemetry.metrics.level", "basic", "telemetry"),
-        (f"{MLFLOW}.endpoint", "https://collector.example.com", "exports to https:"),
-        (f"{MLFLOW}.endpoint", "http://mlflow:5001", "exports to http://mlflow:5001"),
-        (f"{MLFLOW}.traces_endpoint", "http://192.0.2.1:4318", "exports to http://192.0.2.1"),
-        (f"{MLFLOW}.proxy_url", "http://proxy.example.com", "exports to http://proxy."),
-        (MLFLOW, {"sending_queue": {"sizer": "bytes", "queue_size": 1}}, "no endpoint"),
-        ("services.otel-collector.network_mode", "host", "service network_mode"),
-        ("services.otel-collector.command", ["--config=https://example.com"], "service command"),
-        ("services.otel-collector.environment", {"HTTPS_PROXY": "x"}, "service environment"),
-        (f"{MLFLOW}.headers.authorization", "${env:TOKEN}", "expansion "),
-        ("exporters.debug", {}, "exporter debug"),
-        (f"{MLFLOW}.sending_queue.sizer", "requests", "queue {"),
-        (f"{MLFLOW}.sending_queue.queue_size", 1024**3, "queue {"),
-        (f"{MLFLOW}.sending_queue.queue_size", 0, "queue {"),
-        (f"{MLFLOW}.sending_queue", {}, "queue {"),
-        (f"{MLFLOW}.sending_queue.block_on_overflow", True, "queue blocks"),
-        (f"{MLFLOW}.sending_queue.batch", {}, "batch {"),
-        (f"{MLFLOW}.sending_queue.batch", {"max_size": 0}, "batch {"),
-        (f"{MLFLOW}.retry_on_failure", {"max_elapsed_time": 0}, "endless retries"),
-        ("services.otel-collector.mem_limit", "256m", "queue {"),
-        ("service.pipelines.traces.processors", ["batch"], "processors "),
-        ("service.pipelines.traces.processors", ["filter", "memory_limiter"], "processors "),
-        ("service.pipelines.traces.exporters", ["otlp_http"], "unused or unknown exporters"),
+        ("service.telemetry.traces", {"processors": []}, "setting service.telemetry.traces."),
+        (f"{EXPORTER}.endpoint", "https://collector.example.com", "exports to https:"),
+        (f"{EXPORTER}.endpoint", "http://mlflow:5001", "exports to http://mlflow:5001"),
+        (f"{EXPORTER}.traces_endpoint", "http://192.0.2.1", f"setting {EXPORTER}.traces_endpoint"),
+        (f"{EXPORTER}.proxy_url", "http://192.0.2.1", f"setting {EXPORTER}.proxy_url"),
+        (f"{EXPORTER}.headers.x-mlflow-experiment-id", "${env:TOKEN}", "expansion "),
+        ("exporters.debug", {}, "setting exporters.debug"),
+        (f"{EXPORTER}.sending_queue.sizer", "requests", "queue "),
+        (f"{EXPORTER}.sending_queue.queue_size", 1024**5, "queue "),
+        (f"{EXPORTER}.sending_queue.queue_size", 0, "queue "),
+        (f"{EXPORTER}.sending_queue.queue_size", True, "queue "),
+        (f"{EXPORTER}.sending_queue", {}, f"setting {EXPORTER}.sending_queue"),
+        (f"{EXPORTER}.sending_queue.enabled", False, f"setting {EXPORTER}.sending_queue.enabled"),
+        (f"{EXPORTER}.sending_queue.block_on_overflow", True, f"setting {EXPORTER}.sending_queue."),
+        (f"{EXPORTER}.sending_queue.batch", {}, f"setting {EXPORTER}.sending_queue.batch"),
+        (f"{EXPORTER}.retry_on_failure", {"max_elapsed_time": 0}, f"setting {EXPORTER}.retry_on"),
+        ("processors", {"batch": None}, "setting processors.batch"),
+        ("service.pipelines.traces.processors", ["memory_limiter"], "setting service.pipelines."),
+        ("service.pipelines.traces.exporters", ["otlp_http"], "pipeline"),
+        ("networks", {"default": {"driver": "macvlan"}}, "section networks"),
+        (f"{SERVICE}.mem_limit", "1m", "queue "),
+        (f"{SERVICE}.mem_limit", "0", "queue "),
+        (f"{SERVICE}.network_mode", "host", "service network_mode"),
+        (f"{SERVICE}.command", ["--config=https://example.com"], "service command"),
+        (f"{SERVICE}.environment", {"HTTPS_PROXY": "x"}, "service environment"),
+        (f"{SERVICE}.image", "otel/opentelemetry-collector-contrib:0.167.0", "image"),
+        (
+            f"{SERVICE}.volumes",
+            ["./otel-collector.yaml:/etc/otelcol/config.yml:ro"],
+            "configuration file",
+        ),
     ],
 )
 def test_l9_a_weaker_collector_is_refused(path: str, value: object, problem: str) -> None:
-    collector = yaml.safe_load(COLLECTOR.read_text(encoding="utf-8"))
-    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    collector, compose = _load_yaml(COLLECTOR), _load_yaml(COMPOSE)
     *parents, last = path.split(".")
-    node: Any = compose if parents[:1] == ["services"] else collector
+    node: Any = compose if path.startswith(("services", "networks")) else collector
     for parent in parents:
         node = node[int(parent)] if isinstance(node, list) else node[parent]
-    node[last] = value
+    node[int(last) if isinstance(node, list) else last] = value
     problems = _collector_problems(collector, compose)
     assert any(found.startswith(problem) for found in problems), problems
 
 
 @pytest.mark.parametrize(
-    "processors", [["memory_limiter"], ["memory_limiter", "filter"], ["queue_batch"]]
+    ("name", "event", "jobs"),
+    [
+        ("ci.yml", "pull_request", {"linux-gates", "macos-arm64-native"}),
+        ("pages.yml", "push", {"build"}),
+    ],
 )
-def test_l9_processors_that_upstream_recommends_are_accepted(processors: list[str]) -> None:
-    collector = yaml.safe_load(COLLECTOR.read_text(encoding="utf-8"))
-    collector["processors"] = {name: {} for name in processors}
-    collector["service"]["pipelines"]["traces"]["processors"] = processors
-    assert _collector_problems(collector, yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))) == []
+def test_l9_workflows_run_the_strict_build(name: str, event: str, jobs: set[str]) -> None:
+    workflow = _load_yaml(WORKFLOWS / name)
+    assert _jobs_with_a_strict_build(workflow) >= jobs
+    # YAML 1.1 reads the key `on` as true. With `paths-ignore`, a change could go unchecked.
+    assert workflow[True][event] == {"branches": ["main"]}
 
 
-def test_l9_every_docs_build_is_strict() -> None:
-    # The rest of each line counts too, so `|| true` or a missing option fails.
-    for name, builds in (
-        ("justfile", 1),
-        (".github/workflows/ci.yml", 2),
-        (".github/workflows/pages.yml", 1),
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (STRICT_BUILD, f"# {STRICT_BUILD}"),
+        (STRICT_BUILD, f"echo {STRICT_BUILD}"),
+        (STRICT_BUILD, f"{STRICT_BUILD} || true"),
+        (STRICT_BUILD, STRICT_BUILD.removesuffix(" --strict")),
+        ("uv run --no-sync ruff", "set +e"),
+        ("uv run --no-sync ruff", "if false; then"),
+        ("uv run --no-sync ruff", "uv run --no-sync ruff \\"),
+        ("        run: |\n", "        if: false\n        run: |\n"),
+        ("        run: |\n", "        shell: bash {0}\n        run: |\n"),
+        ("        run: |\n", "        continue-on-error: true\n        run: |\n"),
+        ("    steps:\n", "    continue-on-error: true\n    steps:\n"),
+        ("    steps:\n", "    needs: changes\n    steps:\n"),
+        ("jobs:\n", "defaults:\n  run:\n    shell: bash {0}\njobs:\n"),
+    ],
+)
+def test_l9_a_workflow_without_a_strict_build_is_found(old: str, new: str) -> None:
+    workflow = (
+        "jobs:\n  docs:\n    steps:\n      - name: Docs\n        run: |\n"
+        f"          uv run --no-sync ruff\n          {STRICT_BUILD}\n"
+    )
+    assert _jobs_with_a_strict_build(yaml.safe_load(workflow)) == {"docs"}
+    assert old in workflow
+    assert _jobs_with_a_strict_build(yaml.safe_load(workflow.replace(old, new))) == set()
+
+
+def test_l9_just_check_runs_the_strict_build() -> None:
+    res = subprocess.run(
+        ["just", "--dump", "--dump-format", "json"],
+        cwd=REPO_ROOT,
+        # Each JUST_* variable sets an option.
+        env={key: value for key, value in os.environ.items() if not key.startswith("JUST_")},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    just = json.loads(res.stdout)
+    assert _just_check_problems(just) == []
+    docs, check = just["recipes"]["docs"], just["recipes"]["check"]
+    for recipe, change, problem in (
+        (docs, {"body": [[f"-{STRICT_BUILD}"], ["rm -rf site"]]}, "recipe"),
+        (docs, {"body": [[f"# {STRICT_BUILD}"], ["rm -rf site"]]}, "recipe"),
+        (docs, {"body": [["echo docs \\"], [STRICT_BUILD]]}, "recipe"),
+        (docs, {"shebang": True}, "recipe"),
+        (just["settings"], {"default_script": True}, "recipe"),
+        (check, {"dependencies": []}, "dependency"),
     ):
-        text = (REPO_ROOT / name).read_text(encoding="utf-8")
-        found = re.findall(r"\bzensical build.*", text)
-        assert found == ["zensical build --clean --strict"] * builds, name
+        reviewed = dict(recipe)
+        recipe.update(change)
+        assert _just_check_problems(just) == [problem], change
+        recipe.update(reviewed)
 
 
 def test_l9_nav_has_every_page_once() -> None:
     # `test_harness_contracts.py` looks for the other mistake, an entry without a page. The strict
-    # build accepts both. The nav uses TOML 1.1, which `tomllib` can't read before Python 3.15.
+    # build accepts both. The nav uses TOML 1.1, which the `tomllib` of Python 3.13 can't read.
     project = tomli.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))["project"]
     docs = REPO_ROOT / project["docs_dir"]
     pages = sorted(page.relative_to(docs).as_posix() for page in docs.rglob("*.md"))
@@ -493,7 +691,7 @@ def test_l9_strict_build_refuses_a_broken_link(
     tmp_path: Path, link: str, status: int, report: str
 ) -> None:
     """Use this repository's `zensical.toml`, because its `validation` could turn the check off."""
-    shutil.copy(REPO_ROOT / "zensical.toml", tmp_path)
+    (tmp_path / "zensical.toml").write_bytes((REPO_ROOT / "zensical.toml").read_bytes())
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "index.md").write_text(f"# Index\n\n[link]({link})\n", encoding="utf-8")
@@ -511,55 +709,125 @@ def test_l9_strict_build_refuses_a_broken_link(
 
 @pytest.mark.parametrize("layer", ADRS)
 def test_l8_l9_evidence_matches_the_manifest(layer: str) -> None:
-    manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
-    assert _evidence_problems(layer, ADRS[layer].read_text(encoding="utf-8"), manifest) == []
+    adr = ADRS[layer].read_text(encoding="utf-8")
+    assert _evidence_problems(layer, adr, _load_toml(MANIFEST)) == []
+
+
+def _row(name: str) -> str:
+    """Match the start of a row, so that a later version or date breaks no test below."""
+    return rf"(\n\| \[{name}\][^\n]*?"
 
 
 @pytest.mark.parametrize(
     ("layer", "pattern", "new", "problem"),
     [
-        ("L8", r"\| `9\.2\.0` \|", "| `9.1.0` |", "version of pytest"),
-        ("L8", r"releases/tag/0\.3\.298", "releases/tag/0.3.297", "0 rows for inspect_ai 0.3.298"),
-        ("L8", r"\| MPL-2\.0 \|", "| BUSL-1.1 |", "license of hypothesis"),
-        ("L8", r"\| MPL-2\.0 \|", "|", "cells [HypothesisWorks/hypothesis]"),
-        ("L8", r"Released 2026-12-16 \(PyPI", "Released 2026-12-23 (PyPI", "cooldown of "),
-        ("L8", r"\n\| \[microsoft/playwright-mcp\].*", "", "no row for microsoft/playwright-mcp"),
-        ("L8", r"Candidate(, not adopted: no eval)", r"Now\1", "microsoft/playwright-mcp is in"),
-        ("L9", r"(\n\| \[grafana/grafana\].*)", r"\1\1", "2 rows for grafana 13.4.1"),
-        ("L9", r"(\n\| \[zensical/zensical\])", r"\n\1", "0 rows for zensical 0.1.7"),
-        ("L9", r"Released 2026-12-22\.", "Released 2026-12-21.", "exemption of grafana"),
-        ("L9", r"Released (2026-11-12)", r"\1", "no release date of postgres"),
-        ("L9", r"\n\| \[jaegertracing/jaeger\].*", "", "no row for jaegertracing/jaeger"),
-        ("L9", r"Rejected: a whole cluster", "A whole cluster", "kubernetes-sigs/kind is in rej"),
-        ("L9", r"(- \*\*Rejected:\*\* )`mkdocs`, ", r"\1", "list of rejected names"),
+        ("L8", _row("pytest-dev/pytest") + r"\| `)[^`]+", r"\g<1>0.0.1", "version of pytest"),
+        ("L8", r"(/inspect_ai/releases/tag/)[^)]+", r"\g<1>0.0.1", "version of inspect_ai"),
+        ("L8", _row("HypothesisWorks/hypothesis") + r"\| )[^|]+", r"\1MIT ", "license of hypo"),
+        ("L8", _row("HypothesisWorks/hypothesis") + r"\|)[^|]+\|", r"\1", "cells [Hypothesis"),
+        ("L8", r"\[openai/openai-python\]", "[openai/openai]", "link of openai/openai"),
+        ("L8", _row("openai/openai-python") + "Released )" + DAY, r"\g<1>2999-01-01", "cooldown"),
+        ("L8", _row("openai/openai-python") + "Released )" + DAY, r"\g<1>2020-01-01", "release "),
+        ("L9", _row("grafana/grafana") + r"\|)(?=\n)", r"\1\1", "2 rows for grafana"),
+        ("L9", r"(\n\| \[zensical/zensical\])", r"\n\1", "0 rows for zensical"),
+        ("L9", r"mlflow-skinny/[0-9.]+/", "mlflow-skinny/0.0.1/", "proof of mlflow_skinny"),
+        ("L9", _row("mlflow/mlflow") + r"\[PyPI `)[0-9.]+", r"\g<1>0.0.1", "proof of mlflow_sk"),
+        ("L9", _row("mlflow/mlflow") + ", released )" + DAY, r"\g<1>2999-01-01", "cooldown of ml"),
+        (
+            "L9",
+            _row("mlflow/mlflow") + "Released )" + DAY,
+            r"\g<1>2020-01-01",
+            "release date of ml",
+        ),
+        ("L9", _row("mlflow/mlflow") + r"/mlflow:v)[0-9.]+", r"\g<1>0.0.1", "proof of mlflow:"),
+        ("L9", r"`postgres:[0-9.]+(-alpine[^|]*pushed)", r"`postgres:0.1\1", "proof of postgres"),
+        ("L9", r"(/tags/[0-9.]+-alpine)[0-9.]+", r"\g<1>0.1", "proof of postgres"),
+        ("L9", r"(Digest: `sha256:)[0-9a-f]", r"\1x", "proof of postgres"),
+        ("L9", "(pushed )" + DAY, r"\g<1>2999-01-01", "cooldown of postgres"),
+        ("L9", _row("postgres/postgres") + "Released )" + DAY, r"\1", "no release date of postg"),
+        ("L9", r"\[mkdocs/mkdocs\]", "[a/b]", "link of a/b"),
+        ("L9", r"(\*\*Rejected:\*\* [^`\n]*)`[^`]+`", r"\1", "list of rejected names"),
+        ("L9", r"\n- \*\*Rejected:\*\* .*", "", "list of rejected names"),
     ],
 )
 def test_l8_l9_drifted_evidence_is_refused(
     layer: str, pattern: str, new: str, problem: str
 ) -> None:
-    manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
     adr, edits = re.subn(pattern, new, ADRS[layer].read_text(encoding="utf-8"), count=1)
     assert edits == 1
-    problems = _evidence_problems(layer, adr, manifest)
+    problems = _evidence_problems(layer, adr, _load_toml(MANIFEST))
     assert any(found.startswith(problem) for found in problems), problems
 
 
 @pytest.mark.parametrize(
     ("layer", "change", "problem"),
     [
-        ("L8", {"pins": {"promptfoo": "0.128.0"}}, "pin promptfoo"),
-        ("L8", {"pins": {"openai": "3.73.0"}}, "0 rows for openai 3.73.0"),
+        ("L8", {"pins": {"example": "1.0"}}, "pin example"),
+        ("L8", {"pins": {"openai": "0.0.1"}}, "version of openai"),
         ("L8", {"winners": ["example/evals"]}, "no row for example/evals"),
-        ("L9", {"winners": ["grafana/alloy"]}, "grafana/alloy is in winners"),
-        ("L9", {"rejected": ["prometheus/prometheus"]}, "no row for prometheus/prometheus"),
+        ("L9", {"rejected": ["example/metrics"]}, "no row for example/metrics"),
+        ("L9", {"rejected": ["grafana/grafana"]}, "grafana/grafana is in rejected"),
     ],
 )
 def test_l8_l9_manifest_change_without_evidence_is_refused(
     layer: str, change: dict[str, Any], problem: str
 ) -> None:
-    manifest = copy.deepcopy(tomllib.loads(MANIFEST.read_text(encoding="utf-8")))
+    manifest = _load_toml(MANIFEST)
     entry = manifest["layers"][layer]
     for key, value in change.items():
         entry[key] = entry[key] | value if isinstance(value, dict) else entry[key] + value
-    problems = _evidence_problems(layer, ADRS[layer].read_text(encoding="utf-8"), manifest)
-    assert problem in problems
+    assert problem in _evidence_problems(layer, ADRS[layer].read_text(encoding="utf-8"), manifest)
+
+
+@pytest.mark.parametrize(
+    ("layer", "kind"),
+    [("L8", "winners"), ("L8", "candidates_not_adopted"), ("L9", "winners"), ("L9", "rejected")],
+)
+def test_l8_l9_a_name_with_another_status_is_refused(layer: str, kind: str) -> None:
+    adr, manifest = ADRS[layer].read_text(encoding="utf-8"), _load_toml(MANIFEST)
+    entry = manifest["layers"][layer]
+    name = next((name for name in entry[kind] if name not in NOT_AN_UPSTREAM), None)
+    if name is None:
+        pytest.skip(f"no {kind} in {layer}")
+    # The first cell has a link to the repository. The proof is the last cell.
+    link = rf"\n\| [^|]*github\.com/(?:[\w.-]+/)?{re.escape(name)}[)/]"
+    row = rf"(?i)({link}[^\n]*(?<!\\)\| )(\S+)((?:\\\||[^|\n])*\|)"
+    changed, edits = re.subn(row, r"\1Unknown\3", adr)
+    assert edits == 1
+    assert f"{name.casefold()} is in {kind}" in _evidence_problems(layer, changed, manifest)
+    assert f"no row for {name.casefold()}" in _evidence_problems(
+        layer, re.sub(row, "", adr), manifest
+    )
+    if kind != "winners":
+        entry[kind].remove(name)
+        problems = _evidence_problems(layer, adr, manifest)
+        assert any(found.endswith(f" is not in {kind}") for found in problems), problems
+
+
+def test_l9_only_the_exempted_grafana_may_skip_the_cooldown() -> None:
+    adr, manifest = ADRS["L9"].read_text(encoding="utf-8"), _load_toml(MANIFEST)
+    entry, key = manifest["layers"]["L9"], "grafana_security_patch_exemption"
+
+    def problems() -> set[str]:
+        return {p for p in _evidence_problems("L9", adr, manifest) if p.endswith(" of grafana")}
+
+    [released] = re.findall(_row("grafana/grafana")[1:] + "Released ([0-9-]+)", adr)
+    day = datetime.date.fromisoformat(released)
+    manifest["evidence_updated_at"] = released
+    entry[key] = {
+        "version": entry["pins"]["grafana"],
+        "published_utc": f"{day}T14:37:00Z",
+        "cooldown_complete_utc": f"{day + COOLDOWN}T14:37:00Z",
+    }
+    assert problems() == set()
+    for change in (
+        {"version": "0.0.1"},
+        {"published_utc": "2020-01-01T14:37:00Z", "cooldown_complete_utc": "2020-01-08T14:37:00Z"},
+        {"cooldown_complete_utc": f"{day}T14:37:00Z"},
+    ):
+        reviewed = dict(entry[key])
+        entry[key] |= change
+        assert problems() == {"exemption of grafana"}, change
+        entry[key] = reviewed
+    del entry[key]
+    assert problems() == {"cooldown of grafana"}
