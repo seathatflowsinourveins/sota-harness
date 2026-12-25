@@ -919,7 +919,7 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
     "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
 }
 EXPECTED_FLEET_BOT_COUNTS = {
-    "target_ecosystem_front_door_bots": 1,
+    "target_ecosystem_front_door_bots": 0,
     "transition_freeze_active_bot_cap": 13,
 }
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
@@ -938,14 +938,12 @@ EXPECTED_FLEET_KEYS = {
     "deterministic_sensor_gate",
     "mac_broker_ports",
     "lanes",
-    "lead",
     "review_plane",
     "pools",
     "local_embeddings",
 }
 EXPECTED_FLEET_TABLE_KEYS = {
     "lanes": {"harness_l0_l10", "trading_l11"},
-    "lead": {"name", "role", "host", "runtime", "model", "effort"},
     "review_plane": {
         "author_reviewer_rule",
         "same_family_waiver_permitted",
@@ -960,7 +958,6 @@ EXPECTED_FLEET_POOL_KEYS = {
     "mac": {"host", "worker_mode", "primary_models"},
     "wsl": {
         "host",
-        "lead",
         "worker_mode",
         "primary_models",
         "trading_repo_isolation",
@@ -2117,7 +2114,9 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     for pool_name, expected_keys in EXPECTED_FLEET_POOL_KEYS.items():
         pool_keys = fleet["pools"][pool_name].keys()
         assert pool_keys == expected_keys, f"Unexpected keys in [pools.{pool_name}]"
-    assert fleet["schema_version"] == "2.0.0"
+    assert fleet["schema_version"] == "3.0.0"
+    assert "lead" not in fleet
+    assert "lead" not in fleet["pools"]["wsl"]
     assert "active_bot_cap" not in fleet
     assert "fleet_active_bots" not in l2
     assert fleet["topology"] == "stateless_ephemeral_workers"
@@ -2136,16 +2135,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert lanes["harness_l0_l10"] == f"{manifest['owner']}/sota-harness"
     assert lanes["trading_l11"] == CANONICAL_TRADING_REPO
 
-    lead = fleet["lead"]
-    assert lead["name"] == "MASTER"
-    assert lead["role"] == "thin_stateless_front_door_dispatcher"
-    assert lead["host"] == "wsl"
-    assert lead["runtime"] == "claude-code"
-    assert lead["runtime"] in RUNTIME_MODELS
-    assert lead["model"] == "claude-opus-5-6"
-    assert lead["model"] in RUNTIME_MODELS[lead["runtime"]]
-    assert lead["effort"] == "xhigh"
-
     review = fleet["review_plane"]
     assert review["author_reviewer_rule"] == "author_family != reviewer_family"
     assert review["same_family_waiver_permitted"] is False
@@ -2162,7 +2151,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     wsl = fleet["pools"]["wsl"]
     assert fleet["pools"]["mac"]["host"] == "darwin-arm64"
     assert wsl["host"] == "linux-x86_64"
-    assert wsl["lead"] == "MASTER"
     assert l10_l11["trading_repo"] == CANONICAL_TRADING_REPO
     assert wsl["trading_repo_isolation"] == CANONICAL_TRADING_REPO
     for custody in (l10_l11, wsl):
@@ -4505,7 +4493,6 @@ def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
     leaders = sorted(roles[f"{vendor}_primary"] for vendor in ("anthropic", "openai", "google"))
     for name, pool in fleet["pools"].items():
         assert sorted(pool["primary_models"]) == leaders, f"[pools.{name}].primary_models drift"
-    assert fleet["lead"]["model"] == primary
     assert fleet["local_embeddings"]["model"] == embedding
     routed = sorted([provider, model] for provider, model in _banked_gateway_pairs())
     assert routed == [
@@ -4643,6 +4630,23 @@ def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
         pool["primary_models"].append("gemini-helium")
         assert not ci_accepts(), pool["host"]
         pool["primary_models"].pop()
+    l2 = manifest["layers"]["L2"]
+    fleet["target_ecosystem_front_door_bots"] = l2["target_ecosystem_front_door_bots"] = 1
+    assert not ci_accepts(), "target_ecosystem_front_door_bots=1"
+    fleet["target_ecosystem_front_door_bots"] = l2["target_ecosystem_front_door_bots"] = 0
+    fleet["lead"] = {
+        "name": "MASTER",
+        "role": "thin_stateless_front_door_dispatcher",
+        "host": "wsl",
+        "runtime": "claude-code",
+        "model": "claude-opus-5-6",
+        "effort": "xhigh",
+    }
+    assert not ci_accepts(), "fleet.lead"
+    del fleet["lead"]
+    wsl["lead"] = "MASTER"
+    assert not ci_accepts(), "pools.wsl.lead"
+    del wsl["lead"]
     assert ci_accepts()
 
 
@@ -4719,7 +4723,6 @@ def test_opa_live_policy_allows_repo() -> None:
             *(model for _, model in _banked_gateway_pairs()),
             *(model for _, model in _banked_eval_pairs()),
             *(_agent_spec_pair(rel)[1] for rel in AGENT_SPECS),
-            fleet["lead"]["model"],
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],
             fleet["local_embeddings"]["model"],
