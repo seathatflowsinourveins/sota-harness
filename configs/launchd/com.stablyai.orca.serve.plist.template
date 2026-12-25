@@ -12,6 +12,8 @@
   Only one Orca can serve a profile. While another one does, a start is refused, and launchd tries
   again after 30 seconds. A clean exit is final until the next login.
   Orca reads the PATH of your login shell itself, so the PATH here only has to start Orca.
+  ORCA_USER_DATA_PATH is pinned to the default macOS profile so inherited launchd environment
+  variables cannot serve a different profile under the com.stablyai.orca.serve label.
   ExitTimeOut is the value of upstream's own unit, so launchd doesn't kill Orca while it shuts down.
   ProcessType Background gives Orca little CPU time while the Mac is busy, so it can answer slowly then.
 -->
@@ -30,6 +32,8 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>ORCA_USER_DATA_PATH</key>
+    <string>REPLACE_WITH_HOME/Library/Application Support/orca</string>
     <key>PATH</key>
     <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

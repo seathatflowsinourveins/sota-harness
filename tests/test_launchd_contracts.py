@@ -54,7 +54,10 @@ AGENTS = {
             "--no-pairing",
             "--refuse-public",
         ],
-        EnvironmentVariables={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+        EnvironmentVariables={
+            "ORCA_USER_DATA_PATH": f"{HOME}/Library/Application Support/orca",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        },
         ExitTimeOut=90,
     ),
     NODE: _agent(
@@ -82,10 +85,10 @@ FORBIDDEN_TEXT = {
     "shared temp folder": r"/tmp\b",  # noqa: S108
     # Only loopback and the Tailscale range. Rejects other IPv4 and non-loopback/wildcard IPv6.
     "address": (
-        r"(?<![\d.])(?!127\.0\.0\.1(?![\d.])|100\.64\.0\.0/10(?!\d))\d+(?:\.\d+){3}"
+        r"(?<![\d.])(?!127\.0\.0\.1(?!\d|\.\d)|100\.64\.0\.0/10(?!\d))\d+(?:\.\d+){3}"
         r"|(?<![0-9A-Fa-f:])[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){7}(?![0-9A-Fa-f:])"
         r"|(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){6}\d+(?:\.\d+){3}"
-        r"|(?<![0-9A-Fa-f:])(?!::1(?![0-9A-Fa-f:./])|::1/128(?![0-9A-Fa-f:./]))"
+        r"|(?<![0-9A-Fa-f:])(?!::1(?![0-9A-Fa-f:/]|\.\d)|::1/128(?![0-9A-Fa-f:/]|\.\d))"
         r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?::"
         r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?![0-9A-Fa-f:])"
     ),
@@ -264,6 +267,8 @@ def test_a_changed_service_argument_is_found(
         ("0:0:0:0:0:ffff:127.0.0.1", "address"),
         ("fe80::1", "address"),
         ("2001:db8::1", "address"),
+        ("127.0.0.1.2", "address"),
+        ("::1.2.3.4", "address"),
         ("127.0.0.1:4001", "broker port"),
         ("127.0.0.1:4002", "broker port"),
         ("127.0.0.1:7496", "broker port"),
@@ -302,9 +307,39 @@ def test_node_environment_overrides_are_found(env: dict[str, str]) -> None:
     assert _errors(NODE, _changed(NODE, EnvironmentVariables=env)) == {"EnvironmentVariables"}
 
 
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+        {
+            "ORCA_USER_DATA_PATH": f"{HOME}/Library/Application Support/orca-alt",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        {"ORCA_USER_DATA_PATH": "", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+        {},
+    ],
+)
+def test_orca_profile_override_is_found(env: dict[str, str]) -> None:
+    assert _errors(ORCA, _changed(ORCA, EnvironmentVariables=env)) == {"EnvironmentVariables"}
+
+
 @pytest.mark.parametrize("label", AGENTS)
-@pytest.mark.parametrize("text", ["::1", "[::1]", "http://[::1]:9210/", "::1/128"])
-def test_permitted_ipv6_loopback_is_accepted_in_comments(label: str, text: str) -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "::1",
+        "[::1]",
+        "http://[::1]:9210/",
+        "::1/128",
+        "Only listens on 127.0.0.1.",
+        "Or ::1.",
+        "in 100.64.0.0/10.",
+        "Uses ::1/128.",
+    ],
+)
+def test_permitted_addresses_and_sentence_punctuation_are_accepted_in_comments(
+    label: str, text: str
+) -> None:
     assert _errors(label, _read(label).replace("<!--", f"<!-- {text}", 1)) == set()
 
 
