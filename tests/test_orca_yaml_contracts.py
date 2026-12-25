@@ -8,6 +8,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -38,10 +39,13 @@ UNEXPORTED_UV_VARS = (
 )
 LOCKED_PYTHON = "3.13.18"
 SETUP_COMMAND = (
-    'test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    '${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} '
-    '"$(mise which uv 2>/dev/null || command -v uv)" '
-    "sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress"
+    'test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && '
+    'case "$uv" in */shims/*) exit 1;; esac && '
+    'case "$(readlink "$uv" 2>/dev/null || true)" in mise|*/mise) exit 1;; esac && '
+    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
+    '${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} '
+    '"$uv" sync --python 3.13.18 --python-preference only-system '
+    "--locked --all-groups --no-progress"
 )
 EXPECTED_ORCA_YAML = (
     f"scripts:\n  setup: {SETUP_COMMAND}\nsetupAgentStartupPolicy: wait-for-setup\n"
@@ -127,6 +131,20 @@ def _dry_run_setup(work: Path, env: dict[str, str] | None = None) -> dict[str, A
     res = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout)
+
+
+def _real_uv() -> str:
+    """Return the real uv, not a mise shim. CI installs uv without mise, so there it is on PATH."""
+    resolve_uv = ["/bin/sh", "-c", "mise which uv 2>/dev/null || command -v uv"]
+    res = subprocess.run(resolve_uv, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    return res.stdout.strip()
+
+
+def _write_stub(path: Path, body: str) -> None:
+    """Write an executable shell stub, creating its directory if needed."""
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    path.chmod(0o700)
 
 
 def test_orca_yaml_is_plain_canonical_file() -> None:
@@ -217,24 +235,58 @@ def test_setup_command_preserves_writable_uv_cache_dir_with_spaces(tmp_path: Pat
 def test_setup_command_bypasses_mise_uv_shim(tmp_path: Path) -> None:
     work, ext_venv = _project_copy(tmp_path)
     shim_bin = tmp_path / "shim-bin"
-    shim_bin.mkdir()
-    # The real binary, not a mise shim. CI installs uv without mise, so there it comes from PATH.
-    resolve_uv = ["/bin/sh", "-c", "mise which uv 2>/dev/null || command -v uv"]
-    res = subprocess.run(resolve_uv, cwd=REPO_ROOT, capture_output=True, text=True, check=True)
-    real_uv = shlex.quote(res.stdout.strip())
+    real_uv = shlex.quote(_real_uv())
     stubs = {
         "uv": f'UV_PROJECT_ENVIRONMENT={shlex.quote(str(ext_venv))} exec {real_uv} "$@"\n',
         "mise": f'if [ "$1" = "which" ] && [ "$2" = "uv" ]; then echo {real_uv}; exit 0; fi\n'
         "exit 1\n",
     }
     for name, body in stubs.items():
-        (shim_bin / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
-        (shim_bin / name).chmod(0o700)
+        _write_stub(shim_bin / name, body)
     data = _dry_run_setup(
         work, os.environ | {"PATH": f"{shim_bin}{os.pathsep}{os.environ['PATH']}"}
     )
     assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
     assert not (ext_venv / "bin").exists()
+
+
+def test_setup_command_refuses_unresolved_mise_shim(tmp_path: Path) -> None:
+    work, ext_venv = _project_copy(tmp_path)
+    real_uv, ran = _real_uv(), tmp_path / "stub-ran"
+    # Without a system Python on PATH uv fails anyway, so `ran` proves that the stub never started.
+    body = (
+        f": >{shlex.quote(str(ran))}\n"
+        f'UV_PROJECT_ENVIRONMENT={shlex.quote(str(ext_venv))} exec {shlex.quote(real_uv)} "$@"\n'
+    )
+    shims, plain_dir, standalone = (tmp_path / name for name in ("shims", "plain", "standalone"))
+    _write_stub(shims / "uv", body)
+    _write_stub(tmp_path / "bin" / "mise", body)
+    plain_dir.mkdir()
+    (plain_dir / "uv").symlink_to(tmp_path / "bin" / "mise")
+    command = ["/bin/sh", "-c", f"{SETUP_COMMAND} --offline --dry-run --output-format json"]
+    for stub_dir in (shims, plain_dir):
+        env = os.environ | {"PATH": f"{stub_dir}:/usr/bin:/bin"}
+        res = subprocess.run(
+            command, cwd=work, env=env, capture_output=True, text=True, check=False
+        )
+        assert res.returncode != 0, stub_dir
+        assert not ran.exists(), stub_dir
+        assert not (ext_venv / "bin").exists(), stub_dir
+    # A linked uv that does not lead to mise, as Homebrew installs it, still works.
+    standalone.mkdir()
+    (standalone / "uv").symlink_to(real_uv)
+    python_dir = Path(sys.base_prefix) / "bin"
+    data = _dry_run_setup(work, os.environ | {"PATH": f"{standalone}:{python_dir}:/usr/bin:/bin"})
+    assert Path(data["sync"]["environment"]["path"]) == (work / ".venv").resolve()
+
+
+def test_setup_command_preserves_uv_offline(tmp_path: Path) -> None:
+    work, _ = _project_copy(tmp_path)
+    command = ["/bin/sh", "-c", f"{SETUP_COMMAND} --show-settings"]
+    env = os.environ | {"UV_OFFLINE": "1"}
+    res = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    assert "connectivity: Offline" in res.stdout + res.stderr
 
 
 def test_just_unexport_keeps_uv_run_on_repo_venv(tmp_path: Path) -> None:

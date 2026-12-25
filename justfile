@@ -48,10 +48,10 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} "$(mise which uv 2>/dev/null || command -v uv)" sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+    test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && case "$uv" in */shims/*) exit 1;; esac && case "$(readlink "$uv" 2>/dev/null || true)" in mise|*/mise) exit 1;; esac && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} "$uv" sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sync-all:
-    test ! -L .venv && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} "$(mise which uv 2>/dev/null || command -v uv)" sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
+    test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && case "$uv" in */shims/*) exit 1;; esac && case "$(readlink "$uv" 2>/dev/null || true)" in mise|*/mise) exit 1;; esac && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} "$uv" sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
