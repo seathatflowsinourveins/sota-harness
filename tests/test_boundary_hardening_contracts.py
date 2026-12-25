@@ -83,6 +83,7 @@ def _fnox_set(root: Path, template: str, project: str, command: str) -> tuple[bo
         check=False,
     )
     assert res.returncode == 0, res.stderr
+    assert key not in res.stdout + res.stderr, "fnox must not print the key"
     written = [path.read_text(encoding="utf-8") for path in root.rglob("*.toml")]
     encrypted = re.compile(
         r"^OPENAI_API_KEY *= *\{.*-----BEGIN AGE|^OPENAI_API_KEY.*YWdlLWVuY3J5", re.M
@@ -106,12 +107,21 @@ def test_fnox_template_keeps_keys_out_of_plain_text(tmp_path: Path) -> None:
         '[providers.p]\ntype = "plain"\n\n[profiles.banked_api]\ndefault_provider = "p"\n'
     )
     same_name = '[providers.age]\ntype = "plain"\n'
+    # An old key in plain text. fnox can keep it, so the result is about the new key only.
+    old = 'OPENAI_API_KEY = { value = "old-copy", default = "old-copy" }\n'
+    table = "[profiles.banked_api.secrets]\n"
+    old_in_profile = template.replace(f"\n{table}", f"\n{table}{old}")
+    assert old_in_profile != template
     plain_text, encrypted = (True, False), (False, True)
     for name, text, project, command, stored in (
         ("documented", template, "", documented, encrypted),
         ("documented-second", template, second, documented, encrypted),
         ("documented-same-profile", template, same_profile, documented, encrypted),
         ("documented-same-name", template, same_name, documented, encrypted),
+        ("old-in-profile", old_in_profile, "", documented, encrypted),
+        ("old-in-top-level", f"{template}\n[secrets]\n{old}", "", documented, encrypted),
+        ("old-in-both", f"{old_in_profile}\n[secrets]\n{old}", "", documented, encrypted),
+        ("old-in-project", template, table + old, documented, encrypted),
         ("short", template, "", short, encrypted),
         ("short-second", template, second, short, encrypted),
         ("short-plain", template, plain, short, encrypted),

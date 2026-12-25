@@ -17,10 +17,9 @@ default_provider = "age"
 [profiles.banked_api.secrets]
 # Example encrypted key entries — populate out-of-band with
 # `fnox -c ~/.config/fnox/config.toml -P banked_api set -p age <NAME>`, which asks for the value. Keep `-c`: without it, a
-# fnox config in the current or a parent folder can replace the default above and even [providers.age] itself. If a key is
-# already stored in plain text, first use `remove <NAME>` in place of `set -p age <NAME>`, because `set` keeps a plain copy.
-# For that `remove`, `-c` must name the file with the plain copy. In the folder where the key was set, `fnox -P banked_api
-# list --sources` shows it.
+# fnox config in the current or a parent folder can replace the default above and even [providers.age] itself. `set` can
+# leave an old plain copy of a key in this file or in another fnox config. So if a key was ever stored in plain text, revoke
+# it and store a new one.
 # OPENAI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
