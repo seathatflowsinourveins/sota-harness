@@ -1,6 +1,6 @@
-schema_version = "2.0.0"
+schema_version = "3.0.0"
 topology = "stateless_ephemeral_workers"
-target_ecosystem_front_door_bots = 1
+target_ecosystem_front_door_bots = 0
 transition_freeze_active_bot_cap = 13
 # Remove only clean worktrees with all commits merged or pushed. Keep and flag others for owner review.
 ephemeral_worktree_lifecycle = "destroy_on_merge_or_close"
@@ -11,14 +11,6 @@ mac_broker_ports = 0
 [lanes]
 harness_l0_l10 = "seathatflowsinourveins/sota-harness"
 trading_l11 = "seathatflowsinourveins/noesis"
-
-[lead]
-name = "MASTER"
-role = "thin_stateless_front_door_dispatcher"
-host = "wsl"
-runtime = "claude-code"
-model = "claude-opus-5-6"
-effort = "xhigh"
 
 [review_plane]
 author_reviewer_rule = "author_family != reviewer_family"
@@ -34,7 +26,6 @@ primary_models = ["gemini-4-neon", "gpt-6.3-astra", "claude-opus-5-6"]
 
 [pools.wsl]
 host = "linux-x86_64"
-lead = "MASTER"
 worker_mode = "ephemeral_worktree"
 primary_models = ["claude-opus-5-6", "gemini-4-neon", "gpt-6.3-astra"]
 trading_repo_isolation = "seathatflowsinourveins/noesis"
