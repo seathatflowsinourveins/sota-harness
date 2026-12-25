@@ -12,7 +12,7 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 ## Considered Options
 
-- **Pure declarative upstream toolchain (`mise` + `uv` + `fnox` + `age` + `prek` + `just` + `yq`), OSI-licensed except `just` (`CC0-1.0`, recorded exception)** — Chosen for zero custom maintenance and dual-OS locks that fix the SHA-256 of every downloaded artifact.
+- **Pure declarative upstream toolchain (`mise` + `uv` + `fnox` + `age` + `prek` + `just` + `yq`), OSI-licensed except `just`, a recorded exception** — Chosen for zero custom maintenance and dual-OS locks that fix the SHA-256 of every tool in `mise.toml` and of every Python package.
 - **Custom Python validator/manifest scripts** — Rejected due to drift, bloat, and false-positive contract debt. This is our own experience, not an upstream finding.
 - **Unpinned shell/Homebrew installs with plaintext `.env` files** — Rejected due to supply-chain and secret-exposure risk. Homebrew is "a rolling release package manager", so it [does not support installing arbitrary older versions](https://docs.brew.sh/Brew-Bundle-and-Brewfile), and `brew bundle` will not get a lock file.
 - **`poetry` or `pipenv` instead of `uv`** — Rejected, see the falsification table below.
@@ -21,12 +21,12 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 Adopt a strictly declarative `L0` foundation powered solely by verified upstream tools. Every tool is OSI-licensed except `just`, which has the recorded license exception below:
 
-- **`mise` (`2026.12.10` cooled CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
+- **`mise` (`2026.12.10` CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an [offline check](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md) that `mise.lock` has an entry with a checksum for every tool request in `mise.toml` on both platforms. It downloads nothing and does not verify any artifact digest. It matches an entry by its `specifiers`, so it accepts a locked `version` that differs from the pin (ADR-0007). Its documentation says that it also refuses a missing URL and a malformed checksum, but in a test `mise` `2026.12.10` accepted `uv` without its URL and with a truncated digest. The contract tests refuse both for the `L0` tools.
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`, or `locked = true` as here). `mise` does not check tools that are [already on disk](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md), and `mise-action` [caches installed tools by default](https://github.com/jdx/mise/blob/v2026.12.10/docs/continuous-integration.md). So a CI job that restores this cache trusts it as is.
   - `minimum_release_age = "7d"` applies when `mise` resolves a non-exact request such as `python = "3.13"`. It [does not filter](https://github.com/jdx/mise/blob/v2026.12.10/settings.toml) exact pins or versions that are already in `mise.lock`.
 - **Python build age:** `minimum_release_age` limits which Python version `mise` picks, but not which build of it. If `mise.lock` has no build of that version yet, the [Python backend](https://github.com/jdx/mise/blob/v2026.12.10/src/plugins/core/python.rs) takes the newest `python-build-standalone` build, whatever its age (with `python.compile` unset, as here). A build that is already locked stays. So check the release date of a new build before committing `mise.lock`.
-  - The locked build `20261215` (published `2026-12-15T21:46:23Z`) was selected that way. Its exemption ended when the 7 days were over on `2026-12-22T21:46:23Z`.
+  - The locked build `20261215` (published `2026-12-15T21:46:23Z`) was selected that way.
   - It delivers Python `3.13.18`, the [expedited upstream security release](https://www.python.org/downloads/release/python-31318/) of 2026-10-25.
 - **`uv` (`0.14.0`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`). `python-preference = "system"` makes a new `.venv` prefer a Python that `uv` [does not manage itself](https://github.com/astral-sh/uv/blob/0.14.0/docs/concepts/python-versions.md), such as the one `mise` puts on `PATH`.
   - On macOS, `uv` `0.14.0` [trusts the system certificate store](https://github.com/astral-sh/uv/releases/tag/0.14.0) by default instead of its bundled Mozilla roots. On Linux it still uses the bundled roots. Nothing here overrides that. If a Mac reports a certificate error, `UV_TLS_CA_STORE=bundled` restores the old behavior.
@@ -41,12 +41,12 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Consequences
 
-- Fresh macOS Apple Silicon and Linux `x86_64` hosts that have the pinned `mise` on them, activated, install the locked toolchain in two commands (`mise install && uv sync --locked --all-groups`). `mise.toml` does not pin `mise` itself. A host that already has an older build of the same Python version needs the one-time rebuild in `README.md`, because `mise` and `uv` compare only the version.
+- Fresh macOS Apple Silicon and Linux `x86_64` hosts that have the pinned `mise` on them, activated, install the locked toolchain in two commands (`mise install && uv sync --locked --all-groups`). `mise.toml` does not pin `mise` itself. In a shell without a terminal, `mise trust` has to come first. A host that already has an older build of the same Python version needs the one-time rebuild in `README.md`, because `mise` and `uv` compare only the version.
 - Standard GitHub-hosted runners are [free in public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions), and [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) are available there on every plan. This repository therefore needs no paid plan for either.
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again on 2026-12-25 UTC, starting at that time. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
@@ -59,19 +59,19 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again on 2026-1
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | 2026-12-07T08:24:33Z | 2026-12-14T08:24:33Z | No published advisory. |
 | [casey/just](https://github.com/casey/just/releases/tag/1.59.0) | CC0-1.0 | `1.59.0` | 2026-10-15T06:41:04Z | 2026-10-22T06:41:04Z | [Not OSI-approved](https://spdx.org/licenses/CC0-1.0.html). Accepted under the license exception above. |
 | [mikefarah/yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | MIT | `4.55.1` | 2026-12-13T04:23:40Z | 2026-12-20T04:23:40Z | Latest release. Newer than the fixes for its [three advisories](https://github.com/mikefarah/yq/security/advisories) of November 2026. |
-| [astral-sh/python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) | MPL-2.0 | `3.13.18` | 2026-12-15T21:46:23Z | 2026-12-22T21:46:23Z | Latest build, `20261215`. MPL-2.0 covers the build project. The bundled CPython and libraries [keep their own licenses](https://github.com/astral-sh/python-build-standalone/blob/20261215/docs/running.rst). |
+| [astral-sh/python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) | MPL-2.0 | `3.13.18` | 2026-12-15T21:46:23Z | 2026-12-22T21:46:23Z | Latest build, `20261215`. CPython has open advisories, see below. MPL-2.0 covers the build project. The bundled CPython and libraries [keep their own licenses](https://github.com/astral-sh/python-build-standalone/blob/20261215/docs/running.rst). |
 
 - OSI approval is taken from the [SPDX License List](https://spdx.org/licenses/).
 
-**Locked artifacts.** `mise.lock` has these digests, and each one equals the asset digest that the GitHub API reports. Provenance is what `mise.lock` records. Without `locked_verify_provenance`, `mise` may check only the checksum.
+**Locked artifacts.** `mise.lock` has these digests, and each one equals the asset digest that the GitHub API reports. Provenance is what `mise lock --check` reports for the entry. For `fnox`, the entry also names the signer that `mise` [expects](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock-reference.md), but that is not recorded provenance. Without `locked_verify_provenance`, `mise` may check only the checksum.
 
 | Tool | `linux-x64` | `macos-arm64` | Provenance |
 | :--- | :--- | :--- | :--- |
 | `uv` | `sha256:5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9` | `sha256:9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1` | `github-attestations` |
-| `fnox` | `sha256:d5fdcf4c3a99918ae9dbf4fbfae4d3e047826b562fc8aeb06b35169f8bd8efd6` | `sha256:84a6f3017d022f9d02b25da63da60e84d77fc0dae4cd737677f055798fe4b01a` | `sigstore-oidc` |
+| `fnox` | `sha256:d5fdcf4c3a99918ae9dbf4fbfae4d3e047826b562fc8aeb06b35169f8bd8efd6` | `sha256:84a6f3017d022f9d02b25da63da60e84d77fc0dae4cd737677f055798fe4b01a` | checksum only |
 | `age` | `sha256:63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` | `sha256:4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` | `github-attestations` |
 | `prek` | `sha256:4b227c3b6c6d0cba663971b1e0ad5a9c10eae0cc40bf5690778201e08be5c9b5` | `sha256:eb5fbb30a3e66f0c574dc2aa2459151809a47c5263f9979f20a9a991036441e8` | `github-attestations` |
-| `just` | `sha256:409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e` | `sha256:6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d` | `none` |
+| `just` | `sha256:409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e` | `sha256:6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d` | checksum only |
 | `yq` | `sha256:6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9` | `sha256:62907c8dd0e5b1679716271c7f9b1e21f09678f0a2d3b02cbad27d86b3189c13` | `cosign` |
 | `python` | `sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7` | `sha256:d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8` | `github-attestations` |
 
@@ -81,7 +81,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again on 2026-1
 | :--- | :--- | :--- | :--- |
 | [GHSA-88vw-p7pp-r9v8](https://github.com/jdx/mise/security/advisories/GHSA-88vw-p7pp-r9v8) (`mise`) | High | `2026.12.17` | Published 2026-12-24T22:48:51Z. An untrusted project can run an unpublished commit of an `npm:`, `pypi:`, or `pipx:` tool that the user installed from Git. `mise.toml` and the workflows have no such tool. A host with one in its own `mise` config is exposed until the update, unless it sets the advisory's workaround `paranoid = ["config"]`. |
 | [GHSA-6mpx-394w-6p3x](https://github.com/jdx/mise/security/advisories/GHSA-6mpx-394w-6p3x) (`mise`) | Medium | `2026.12.17` | Published 2026-12-24T22:47:51Z. `mise` still trusts a revoked Node.js release key. `mise.toml` and the workflows install no Node.js with `mise`. |
-| CVEs in [Python `3.13.18`](https://www.python.org/downloads/release/python-31318/) | Mixed | No `3.13` release | The [PSF advisories](https://github.com/psf/advisory-database/tree/main/advisories/python) in OSV cover the commit of `v3.13.18` with CVE-2026-103995, CVE-2026-116566, CVE-2026-107784, CVE-2026-115559, CVE-2026-115791, CVE-2026-124249, and CVE-2026-16052. The fixes are [on the `3.13` branch](https://github.com/python/cpython/compare/v3.13.18...3.13), but `3.13.18` is still the latest `3.13` release. Only newer minor versions have them (`3.14.11` and `3.15.3`). |
+| CVEs in [Python `3.13.18`](https://www.python.org/downloads/release/python-31318/) | Mixed | No `3.13` release | The [PSF advisories](https://github.com/psf/advisory-database/tree/main/advisories/python) in OSV cover the commit of `v3.13.18` with CVE-2026-103995, CVE-2026-116566, CVE-2026-107784, CVE-2026-115559, CVE-2026-115791, CVE-2026-124249, and CVE-2026-16052. The fixes are [on the `3.13` branch](https://github.com/python/cpython/compare/v3.13.18...3.13), but no `3.13` release has them yet. Only newer minor versions do (`3.14.11` and `3.15.3`). |
 | More CVEs in Python `3.13.18` | Mixed | No `3.13` release | The CVE records of [CVE-2026-147483](https://www.cve.org/CVERecord?id=CVE-2026-147483), [CVE-2026-19552](https://www.cve.org/CVERecord?id=CVE-2026-19552), [CVE-2025-15367](https://www.cve.org/CVERecord?id=CVE-2025-15367), and [CVE-2025-12781](https://www.cve.org/CVERecord?id=CVE-2025-12781) cover every version before `3.14.12` or `3.15.0a6`. The range of [CVE-2026-5713](https://www.cve.org/CVERecord?id=CVE-2026-5713) includes `3.13` too, but its text names only features of later versions. |
 
 **Newer releases.** None is adopted. A release waits until it is cooled. The older `mise` `2026.12.11` is already cooled, but the advisories above cover it too.

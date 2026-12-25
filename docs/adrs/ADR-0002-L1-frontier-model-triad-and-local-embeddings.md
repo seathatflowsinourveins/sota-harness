@@ -12,7 +12,7 @@ Multi-model agentic governance requires current frontier models across three ind
 
 ## Considered Options
 
-- **Independent three-family Frontier Triad (`claude-opus-5-6` / `claude-sonnet-5-6`, `gpt-6.3-astra`, `gemini-4-neon`/`carbon`/`hydrogen`, and `gemini-helium` for focused executor tasks) + local embeddings only (`embeddinggemma-2:740m`)** — Chosen because each vendor builds its primary model for complex coding, and a reviewer from another family does not share the author's model.
+- **Independent three-family Frontier Triad (`claude-opus-5-6` / `claude-sonnet-5-6`, `gpt-6.3-astra`, `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-hydrogen`, and `gemini-helium` for focused executor tasks) + local embeddings only (`embeddinggemma-2:740m`)** — Chosen because each vendor builds its primary model for complex coding, and a reviewer from another family does not share the author's model.
 - **Single-vendor model routing** — Rejected because it eliminates opposite-family blind review.
 - **Local quantized chat models on workstation GPU** — Rejected by the owner: they would take disk and memory from the embeddings, and the hosted models do the chat work. See the `local-chat-models` row below.
 - **Consumer OAuth logins behind a shared proxy** — Rejected on policy, see the `consumer-oauth-proxy` row below and ADR-0005.
@@ -28,15 +28,17 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
     - **Access:** In this harness, only through `AGY`, where `agy models` lists it once per effort level, such as `gemini-helium-high`. Google also serves it on the Gemini API, but the banked gateway (ADR-0005) has no route for it.
     - **Relation to Hydrogen:** Google says Helium "[succeeds](https://aistudio.google.com/docs/whats-new-gemini-helium)" Hydrogen and [recommends the upgrade](https://aistudio.google.com/docs/choosing-a-model). Hydrogen is still a stable model with no announced shutdown date, so it keeps its role until the owner retires it.
 - **Local Embeddings Only:** `embeddinggemma-2:740m` (`local_embedding_only`, `Apache-2.0`) served by Ollama strictly on `http://127.0.0.1:11434`. Zero local chat models.
-    - **Which build:** Ollama picks the build behind plain `740m` for the machine. On 2026-12-25 UTC that was the pinned `740m-q8_0` for its llama.cpp runner, but for its MLX runner (Apple Silicon) it was a build that is not pinned: `sha256:eaff2253e2bac3d274a149848ff2af480c47c42d28c81ee7b4ced9246e3d9ba0`, with the same layers as `740m-nvfp4`. A new pull on a Mac can therefore install an unpinned build. `just doctor` then fails until that digest is checked and added.
-- **Task-Matched Effort (`[effort_routing]`):** Match reasoning effort to the task instead of running everything at the highest level. `high` is the default of this repository, not of the vendors: both Claude models [default to `medium`](https://platform.claude.com/docs/en/build-with-claude/effort), and Codex `0.179.0` [lists `low`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/models-manager/models.json) as the default for `gpt-6.3-astra`.
+    - **Which build:** Ollama picks the build behind plain `740m` for the machine. On 2026-12-25 UTC that was the pinned GGUF build for its llama.cpp runner, but for its MLX runner (Apple Silicon) it was a build that is not pinned: `sha256:eaff2253e2bac3d274a149848ff2af480c47c42d28c81ee7b4ced9246e3d9ba0`, with the same layers as `740m-nvfp4`. A new pull on a Mac can therefore install an unpinned build. `just doctor` then fails until that digest is checked and added.
+- **Task-Matched Effort (`[effort_routing]`):** Match reasoning effort to the task instead of running everything at the highest level. `high` is the default of this repository, not of the vendors: both Claude models [default to `medium`](https://platform.claude.com/docs/en/build-with-claude/effort), and for `gpt-6.3-astra`, the model list [bundled](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/models-manager/models.json) with Codex `0.179.0` says `low`, while the one it downloads said `medium` on 2026-12-25 UTC.
 
 | Effort | Task | Claude Code | Codex |
 | :--- | :--- | :--- | :--- |
 | `low` | Routine hygiene and checks | `--effort low` | `-p fast` |
 | `medium` | Straightforward edits and PRs | `--effort medium` | `-p standard` |
 | `high` (default) | Complex engineering and standard blind reviews | `effortLevel` in the project settings, `upstream-researcher` | `-p deep` |
-| `xhigh` | Deep architecture, security, concurrency, and high-stakes blind reviews | `--effort xhigh`, `sota-architect`, `adversarial-verifier`. For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_routing]` | `-p adversarial` |
+| `xhigh` | Deep architecture, security, concurrency, and high-stakes blind reviews | `--effort xhigh`, `sota-architect`, `adversarial-verifier` | `-p adversarial` |
+
+For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_routing]`.
 
 ## Consequences
 
@@ -45,7 +47,7 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again on 2026-12-25 UTC, starting at that time. Licenses are SPDX identifiers. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/), and none of those is OSI-approved. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. Licenses are SPDX identifiers. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/), and none of those is OSI-approved. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 **Models in use.** The hosted models are proprietary services: see the terms of [Anthropic](https://www.anthropic.com/legal/commercial-terms), [OpenAI](https://openai.com/policies/services-agreement/), and [Google](https://aistudio.google.com/docs/terms). Google's dates and lifecycle states are from its [changelog](https://aistudio.google.com/docs/changelog) and its [lifecycle table](https://aistudio.google.com/docs/deprecations).
 
@@ -74,7 +76,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again on 2026-1
 | [gpt-6.3-astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 2026-12-11 | LicenseRef-Proprietary | **Adopted** as the OpenAI primary. 44.1% and 67.3%. |
 | [gemini-4-neon](https://aistudio.google.com/docs/models/gemini-4-neon) | 2026-11-18 | LicenseRef-Proprietary | **Adopted** as the Google primary. 46.2% and 65.2%. |
 | [gemini-4-carbon](https://aistudio.google.com/docs/models/gemini-4-carbon) | 2026-11-10 | LicenseRef-Proprietary | Rejected for this role, although Google calls it its "most capable reasoning model": it is slower than Neon and has no `xhigh` level. It stays approved as `google_long_horizon`. |
-| Anthropic's model of [November 9, 2026](https://platform.claude.com/docs/en/release-notes/overview), then its [most capable](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model). `test_harness_contracts.py` bans its name in this file. | 2026-11-09 | LicenseRef-Proprietary | Rejected: it scores lower than `claude-opus-5-6` on both benchmarks (50.2% and 68.0%) at [twice the price](https://platform.claude.com/docs/en/models/overview). |
+| Anthropic's [most capable model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model). `test_harness_contracts.py` bans its name in this file. | 2026-11-09 | LicenseRef-Proprietary | Rejected: it scores lower than `claude-opus-5-6` on both benchmarks (50.2% and 68.0%) at [twice the price](https://platform.claude.com/docs/en/models/overview). Date from the [release notes](https://platform.claude.com/docs/en/release-notes/overview). |
 
 **2026 Focused Executor Primary-Source Falsification Table.** Released is the date in the vendor's changelog or model page. All are proprietary API models. What `AGY` offers is from its [model page](https://antigravity.google/docs/models/) and from `agy models` of the installed `AGY 1.6.1`.
 
