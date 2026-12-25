@@ -11,11 +11,17 @@ unexport UV_FROZEN
 unexport UV_ENV_FILE
 unexport UV_ISOLATED
 unexport UV_PYTHON
+unexport UV_PYTHON_PREFERENCE
 unexport UV_MANAGED_PYTHON
 unexport UV_NO_MANAGED_PYTHON
 unexport UV_PYTHON_DOWNLOADS
 unexport UV_CONFIG_FILE
 unexport UV_NO_CONFIG
+unexport UV_NO_PROJECT
+unexport UV_NO_INSTALL_WORKSPACE
+unexport UV_NO_INSTALL_PROJECT
+unexport UV_NO_INSTALL_LOCAL
+unexport UV_NO_SOURCES
 
 # Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
 # repository. CI repeats that evaluation with yq and jq, starts the observability stack, looks for dead links in
@@ -48,10 +54,12 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && real_uv="$(realpath "$uv")" && case "$uv" in */shims/*|mise|*/mise) exit 1;; esac && case "$real_uv" in */shims/*|mise|*/mise) exit 1;; esac && py="$(mise where python@3.13.18 2>/dev/null || true)" && { test -x "${py:+$py/bin/python}" && py="$py/bin/python" || py=3.13.18; } && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${XDG_DATA_HOME:+"XDG_DATA_HOME=$XDG_DATA_HOME"} ${MISE_DATA_DIR:+"MISE_DATA_DIR=$MISE_DATA_DIR"} ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} "$real_uv" sync --python "$py" --python-preference only-system --locked --all-groups --no-progress
+    test ! -L .venv
+    uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sync-all:
-    test ! -L .venv && uv="$(mise which uv 2>/dev/null || command -v uv)" && real_uv="$(realpath "$uv")" && case "$uv" in */shims/*|mise|*/mise) exit 1;; esac && case "$real_uv" in */shims/*|mise|*/mise) exit 1;; esac && py="$(mise where python@3.13.18 2>/dev/null || true)" && { test -x "${py:+$py/bin/python}" && py="$py/bin/python" || py=3.13.18; } && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${XDG_DATA_HOME:+"XDG_DATA_HOME=$XDG_DATA_HOME"} ${MISE_DATA_DIR:+"MISE_DATA_DIR=$MISE_DATA_DIR"} ${UV_CACHE_DIR:+"UV_CACHE_DIR=$UV_CACHE_DIR"} ${UV_OFFLINE:+"UV_OFFLINE=$UV_OFFLINE"} "$real_uv" sync --python "$py" --python-preference only-system --locked --all-groups --no-progress
+    test ! -L .venv
+    uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
