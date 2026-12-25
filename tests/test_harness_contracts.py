@@ -928,6 +928,7 @@ CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
 CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-24"
 CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
 CANONICAL_FREEZE_LIFT_FIRST_LINE = "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
+CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION = "independent_out_of_band"
 EXPECTED_FLEET_KEYS = {
     "schema_version",
     "topology",
@@ -964,6 +965,7 @@ EXPECTED_FLEET_POOL_KEYS = {
         "freeze_until_utc",
         "freeze_lift_not_before",
         "freeze_lift_signal",
+        "freeze_lift_owner_confirmation",
     },
 }
 WORKTREE_RULE = (
@@ -2157,6 +2159,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
         assert custody["freeze_lift_not_before"] == CANONICAL_FREEZE_LIFT_NOT_BEFORE
         assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
+        assert custody["freeze_lift_owner_confirmation"] == CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION
     assert l10_l11["freeze_lift_first_line"] == CANONICAL_FREEZE_LIFT_FIRST_LINE
 
     embeddings = fleet["local_embeddings"]
@@ -4660,6 +4663,7 @@ def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
         ("freeze_until_utc", CANONICAL_FREEZE_UNTIL_UTC),
         ("freeze_lift_not_before", CANONICAL_FREEZE_LIFT_NOT_BEFORE),
         ("freeze_lift_signal", CANONICAL_FREEZE_LIFT_SIGNAL),
+        ("freeze_lift_owner_confirmation", CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION),
     ):
         assert l11[key] == wsl[key] == value
         l11[key] = wsl[key] = f"{value}0"
