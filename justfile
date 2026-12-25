@@ -1,5 +1,14 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+unexport UV_PROJECT_ENVIRONMENT
+unexport UV_PROJECT
+unexport UV_WORKING_DIR
+unexport VIRTUAL_ENV
+unexport UV_NO_DEV
+unexport UV_NO_GROUP
+unexport UV_NO_DEFAULT_GROUPS
+unexport UV_FROZEN
+
 # Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
 # repository. CI repeats that evaluation with yq and jq, starts the observability stack, looks for dead links in
 # the built docs, and also runs Trivy, the full-history gitleaks scan, prek config validation, and the SBOM.
@@ -31,10 +40,10 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
 
 sync:
-    env -u UV_PROJECT_ENVIRONMENT -u UV_PROJECT -u UV_WORKING_DIR -u VIRTUAL_ENV uv sync --locked --all-groups --no-progress
+    uv sync --locked --all-groups --no-progress
 
 sync-all:
-    env -u UV_PROJECT_ENVIRONMENT -u UV_PROJECT -u UV_WORKING_DIR -u VIRTUAL_ENV uv sync --locked --all-groups --no-progress
+    uv sync --locked --all-groups --no-progress
 
 sbom:
     syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
