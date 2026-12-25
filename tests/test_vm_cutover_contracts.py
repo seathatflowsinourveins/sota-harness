@@ -86,7 +86,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "52dfa7459e7e7d6d6582632d447e27f9506a07df92ec8d74691ab125dec4ac09"
+REVIEWED_SHA256 = "e0348289f197574d0f2960a322293fa68d6d48abd6bb16c2a3f82158d9c0be1a"
 
 
 def _decision(adr: str) -> str:
@@ -418,6 +418,9 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 f"`{ORCA} status --environment local --json`",
                 "ExitOnForwardFailure=yes",
                 "lastSeenAt > 0",
+                "zero surviving remote-origin terminal or agent processes remain running on the "
+                "Mac before opening the forward",
+                "revokes the Mac's pairing grant inside the virtual machine",
                 "target_ecosystem_front_door_bots = 0",
             ),
         ),

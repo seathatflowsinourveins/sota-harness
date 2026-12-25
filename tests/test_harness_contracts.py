@@ -2665,25 +2665,48 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
             )
 
 
-def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
-    required_parts = (
-        "127.0.0.1",
-        "only two bounded host-bind exceptions",
-        "never 0.0.0.0 or a LAN address",
-        "Mac Orca",
-        "Tailscale CGNAT",
-        "--bind",
-        "ADR-0003",
-        "ADR-0010",
-        "post-freeze only",
-        "15 ACL deny rules",
-        "3 Defender Firewall blocks",
+# The exact clauses as plain text, without backticks and with `[label](url)` as `label`.
+LICENSE_EXCEPTIONS = (
+    "just (CC0-1.0, ADR-0001), the xerj prebuilt binary (ADR-0006), and openssh-server "
+    "(SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)"
+)
+HOST_BIND_EXCEPTIONS = (
+    "only two bounded host-bind exceptions apply, never 0.0.0.0 or a LAN address: "
+    "(1) the Mac Orca desktop runtime pinned via --bind to the host's private Tailscale utun "
+    "interface (Tailscale CGNAT 100.64.0.0/10:6768) solely for paired Mac↔WSL remote "
+    "orchestration (ADR-0003), and "
+    "(2) the key-only openssh-server of SOTA-Harness-VM on 192.168.77.2:22 on the Hyper-V "
+    "internal switch SOTA-Internal (ADR-0010), post-freeze only, after the noesis#622 "
+    "freeze-lift comment, independent out-of-band owner confirmation, an L11 maintenance "
+    "window, the 15 ACL deny rules, and the 3 Defender Firewall blocks"
+)
+# What follows each clause is checked, so no condition can be added to its end.
+LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, (?:are )?recorded)")
+HOST_BIND_CLAUSE = re.compile(
+    rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
+)
+STALE_EXCEPTION_COUNT = re.compile(
+    r"sole exception|\b(?:only )?two\b(?: [\w-]+){0,3} license[ _]exceptions?",
+    re.IGNORECASE,
+)
+
+
+def _check_canonical_exception_doc(rel: str, text: str) -> None:
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text.replace("`", ""))
+    lines = plain.splitlines()
+    assert any("127.0.0.1" in line and HOST_BIND_CLAUSE.search(line) for line in lines), (
+        f"Incomplete bind exceptions beside the loopback rule in {rel}"
     )
-    # The end of each port is checked, so `192.168.77.2:2222` can't match.
-    endpoints = [
-        re.compile(rf"{re.escape(endpoint)}(?![0-9-])")
-        for endpoint in ("100.64.0.0/10:6768", "192.168.77.2:22")
-    ]
+    assert any(
+        "three bounded personal-workspace license" in line.lower()
+        and "license_exceptions" in line
+        and LICENSE_CLAUSE.search(line)
+        for line in lines
+    ), f"Incomplete license exceptions in {rel}"
+    assert STALE_EXCEPTION_COUNT.findall(plain) == [], f"Stale exception count in {rel}"
+
+
+def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     for rel in (
         "AGENTS.md",
         "REVIEW.md",
@@ -2694,13 +2717,43 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
         ".claude/agents/sota-architect.md",
         ".claude/agents/upstream-researcher.md",
     ):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
-        assert any(
-            all(part in line for part in required_parts) and all(e.search(line) for e in endpoints)
-            for line in text.splitlines()
-        ), f"Incomplete bind exceptions beside the loopback rule in {rel}"
-        for stale in ("sole exception", "two bounded personal-workspace license"):
-            assert stale not in text.lower(), f"Stale {stale!r} in {rel}"
+        _check_canonical_exception_doc(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new", "message"),
+    [
+        ("README.md", "key-only ", "", "Incomplete bind"),
+        (
+            "README.md",
+            "independent out-of-band owner confirmation, an L11 maintenance window, ",
+            "",
+            "Incomplete bind",
+        ),
+        (
+            "README.md",
+            "3 Defender Firewall blocks",
+            "13 Defender Firewall blocks",
+            "Incomplete bind",
+        ),
+        # Without old text, the new text is appended.
+        (
+            ".claude/agents/sota-architect.md",
+            "",
+            "only two license exceptions",
+            "Stale exception count",
+        ),
+        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
+    ],
+)
+def test_mutated_exception_clauses_in_canonical_docs_are_refused(
+    rel: str, old: str, new: str, message: str
+) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
+    assert old in text
+    mutated = text.replace(old, new) if old else text + new
+    with pytest.raises(AssertionError, match=message):
+        _check_canonical_exception_doc(rel, mutated)
 
 
 def test_task_matched_effort_routing() -> None:
