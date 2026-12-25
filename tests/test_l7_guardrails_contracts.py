@@ -8,6 +8,7 @@ import itertools
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,12 @@ from test_harness_contracts import _banned_names, _git_tracked_files
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IMPORTS, WILDCARD = "ban-legacy-imports", "ban-wildcard-bind"
 ANY_HOST = "0.0.0.0"  # noqa: S104
+# The macOS CI job doesn't install ast-grep, so there the scan and these tests run only in the Linux
+# job. On any other system a missing ast-grep is an error.
+needs_ast_grep = pytest.mark.skipif(
+    sys.platform == "darwin" and shutil.which("ast-grep") is None,
+    reason="ast-grep is not installed on this Mac",
+)
 VALID_INPUT = {
     "non_test_script_files": [],
     "dependencies": ["pytest"],
@@ -83,6 +90,7 @@ def _denials(field: str, values: list[Any]) -> list[list[str]]:
     return [verdict["deny"] for verdict in verdicts]
 
 
+@needs_ast_grep
 def test_every_banned_package_is_refused_in_every_kind_of_import(tmp_path: Path) -> None:
     forms = (
         "import {}",
@@ -111,6 +119,7 @@ def test_every_banned_package_is_refused_in_every_kind_of_import(tmp_path: Path)
     assert found == {name: {IMPORTS} for name in files}
 
 
+@needs_ast_grep
 def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
     lines = [
         line
@@ -131,6 +140,7 @@ def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
     assert (code, found) == (0, {})
 
 
+@needs_ast_grep
 def test_a_wildcard_bind_is_refused_in_every_yaml_scalar(tmp_path: Path) -> None:
     scalars = (
         "a: 0.0.0.0\n",
@@ -150,6 +160,7 @@ def test_a_wildcard_bind_is_refused_in_every_yaml_scalar(tmp_path: Path) -> None
     assert found == {name: {WILDCARD} for name in files}
 
 
+@needs_ast_grep
 def test_a_loopback_bind_or_a_yaml_comment_is_accepted(tmp_path: Path) -> None:
     files = {
         "configs/a.yaml": "a: 127.0.0.1:80\nb: '::1' # never 0.0.0.0\n",
@@ -158,17 +169,19 @@ def test_a_loopback_bind_or_a_yaml_comment_is_accepted(tmp_path: Path) -> None:
     assert _scan(tmp_path, files) == (0, {})
 
 
+@needs_ast_grep
 def test_only_the_rule_tests_may_contain_what_the_rules_ban(tmp_path: Path) -> None:
     imports, bind = 'import_module("litellm")\n', "a: 0.0.0.0\n"
     refused = {
         "tests/test_x.py": imports,
         "tests/ast-grep/x.py": imports,
         "tests/ast_grep/x.yml": bind,
-        "x/tests/ast-grep/x.yml": bind,
+        "tests/ast-grep/x-test.yml": bind,
+        "x/tests/ast-grep/zero_legacy_and_self_invention-test.yml": bind,
         "x/rules/x.yml": bind,
     }
-    # The scan skips hidden folders. The rule files contain the address in a message.
-    accepted = {"tests/ast-grep/x-test.yml": bind, "rules/x.yaml": f"# {bind}"}
+    # The scan also accepts the copied rule file, which has the address in a message.
+    accepted = {"tests/ast-grep/zero_legacy_and_self_invention-test.yml": bind}
     code, found = _scan(tmp_path, refused | accepted)
     assert code == 1
     assert found == {name: {IMPORTS if name.endswith(".py") else WILDCARD} for name in refused}

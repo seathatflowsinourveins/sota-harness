@@ -51,5 +51,5 @@ rule:
 ignores:
   - .github/**
   - rules/**
-  # The tests of this rule contain the address on purpose.
-  - tests/ast-grep/**
+  # The tests of this rule contain the address on purpose. Other files in that folder are scanned.
+  - tests/ast-grep/zero_legacy_and_self_invention-test.yml
