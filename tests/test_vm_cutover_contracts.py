@@ -88,7 +88,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "75d4aa7a39186fd3f87770f2015ab9506975b11b762e292567d0feb44cabd725"
+REVIEWED_SHA256 = "283be6c55f0056a47a0fb5e5dc6cf32604c12a3e4720d009614442caecc695b1"
 
 
 def _decision(adr: str) -> str:
@@ -431,6 +431,8 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
                 "independently verified invalidation",
                 "orca serve reset-identity",
                 "terminates any unauthorized guest terminal or agent processes",
+                'the owner also applies the complete guest recovery gate from "As long as the '
+                'access lasts" below before reopening the forward',
                 "target_ecosystem_front_door_bots = 0",
             ),
         ),

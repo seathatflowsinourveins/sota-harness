@@ -2691,7 +2691,7 @@ _COUNT_WORD = (
 STALE_EXCEPTION_COUNT = re.compile(
     rf"sole exception"
     rf"|\b(?!three\b|3\b){_COUNT_WORD}\b(?: [\w-]+){{0,3}} license[ _]exceptions?"
-    rf"|\blicense[ _]exceptions are the (?:only )?(?!only\b|three\b|3\b)\w+"
+    rf"|\blicense[ _]exceptions are the (?:(?:only|following) )?(?!three\b|3\b){_COUNT_WORD}\b"
     rf"|\b(?!two\b|2\b){_COUNT_WORD}\b(?: [\w-]+){{0,2}} host-bind exceptions?",
     re.IGNORECASE,
 )
@@ -2709,10 +2709,10 @@ def _check_canonical_exception_doc(rel: str, text: str) -> None:
         and LICENSE_CLAUSE.search(line)
         for line in lines
     ), f"Incomplete license exceptions in {rel}"
-    # A line break in Markdown is only a space, so it must not hide a count.
-    assert STALE_EXCEPTION_COUNT.findall(" ".join(plain.split())) == [], (
-        f"Stale exception count in {rel}"
-    )
+    # In Markdown, a line break is only a space and emphasis is only style, so neither must hide a
+    # count. The underscore inside license_exceptions stays.
+    normalized = " ".join(re.sub(r"\*+|(?<!\w)_+|_+(?!\w)", "", plain).split())
+    assert STALE_EXCEPTION_COUNT.findall(normalized) == [], f"Stale exception count in {rel}"
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
@@ -2801,6 +2801,18 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "Stale exception count",
         ),
         (
+            "REVIEW.md",
+            "",
+            "Existing use of the **two** recorded license_exceptions.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Existing use of the _2_ recorded license_exceptions.",
+            "Stale exception count",
+        ),
+        (
             "AGENTS.md",
             "",
             "only 10 bounded host-bind exceptions",
@@ -2822,6 +2834,8 @@ def test_mutated_exception_clauses_in_canonical_docs_are_refused(
 def test_the_current_exception_count_is_accepted() -> None:
     current = "license exceptions are the only three named below."
     assert STALE_EXCEPTION_COUNT.findall(current) == []
+    following = "license exceptions are the following three named below."
+    assert STALE_EXCEPTION_COUNT.findall(following) == []
 
 
 def test_task_matched_effort_routing() -> None:
