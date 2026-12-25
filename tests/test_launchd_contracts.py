@@ -1,6 +1,5 @@
 """Contract tests for the macOS LaunchAgent templates of Orca and XERJ (ADR-0003, ADR-0006)."""
 
-import json
 import os
 import plistlib
 import re
@@ -17,7 +16,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ORCA = "com.stablyai.orca.serve"
 NODE = "org.xerj.node-sota-harness"
-MCP = "org.xerj.mcp-sota-harness"
 # launchd expands neither $HOME nor ~, so the owner puts the absolute path here.
 HOME = "REPLACE_WITH_HOME"
 XERJ_FILES = f"{HOME}/.local/share/xerj"
@@ -67,21 +65,11 @@ AGENTS = {
             *("--port", "9210"),
             *("--config", f"{XERJ_FILES}/xerj.sota-harness.toml"),
             *("--data-dir", f"{XERJ_FILES}/sota-harness-data"),
+            "--no-auto-port",
+            *("--embed-mode", "proxy"),
         ],
+        EnvironmentVariables={"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "proxy"},
         WorkingDirectory=f"{XERJ_FILES}/sota-harness-data",
-    ),
-    MCP: _agent(
-        MCP,
-        [
-            f"{HOME}/.local/bin/xerj",
-            "mcp",
-            "--http",
-            *("--bind", "127.0.0.1:9330"),
-            *("--url", "http://127.0.0.1:9210"),
-            "--no-autostart",
-            "--disable-feedback",
-            *("--token-file", f"{XERJ_FILES}/mcp.token"),
-        ],
     ),
 }
 FORBIDDEN_PORTS = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
@@ -92,8 +80,15 @@ FORBIDDEN_TEXT = {
     "home path": r"/(?:Users|home)/|~[A-Za-z0-9_]",
     "email or login": r"[\w.+-]+@[\w-]",
     "shared temp folder": r"/tmp\b",  # noqa: S108
-    # Only loopback and the Tailscale range itself. This also finds 0.0.0.0 and a real address.
-    "address": r"(?<![\d.])(?!127\.0\.0\.1(?![\d.])|100\.64\.0\.0/10(?!\d))\d+(?:\.\d+){3}",
+    # Only loopback and the Tailscale range. Rejects other IPv4 and non-loopback/wildcard IPv6.
+    "address": (
+        r"(?<![\d.])(?!127\.0\.0\.1(?![\d.])|100\.64\.0\.0/10(?!\d))\d+(?:\.\d+){3}"
+        r"|(?<![0-9A-Fa-f:])[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){7}(?![0-9A-Fa-f:])"
+        r"|(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){6}\d+(?:\.\d+){3}"
+        r"|(?<![0-9A-Fa-f:])(?!::1(?![0-9A-Fa-f:./])|::1/128(?![0-9A-Fa-f:./]))"
+        r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?::"
+        r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?![0-9A-Fa-f:])"
+    ),
     "broker port": rf"(?<!\d)(?:{'|'.join(map(str, FORBIDDEN_PORTS))})(?!\d)",
     "no authentication": r"--insecure|(?<![\w-])-k\b",
     "write tools": r"--allow-writes",
@@ -133,7 +128,7 @@ def _changed(label: str, **change: Any) -> str:
     return plistlib.dumps(plistlib.loads(_read(label).encode()) | change).decode()
 
 
-def test_launchd_folder_has_only_the_three_reviewed_templates() -> None:
+def test_launchd_folder_has_only_the_two_reviewed_templates() -> None:
     # A Git hook sets GIT_* variables, which could point git at another repository.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     listed = subprocess.check_output(
@@ -165,13 +160,13 @@ def test_templates_agree_with_the_documented_commands() -> None:
     orca = " ".join(AGENTS[ORCA]["ProgramArguments"][1:])
     assert f"`orca {orca.replace('REPLACE_WITH_TAILSCALE_IP', '<tailscale-ip>')}`" in adr
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    node = " ".join(AGENTS[NODE]["ProgramArguments"][1:]).replace(HOME, "~")
-    assert f"\nxerj service install --name sota-harness {node}\n" in readme
-    mcp_config = json.loads((REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))
-    stdio = mcp_config["mcpServers"]["xerj"]
-    mcp = AGENTS[MCP]["ProgramArguments"]
-    assert mcp[mcp.index("--url") + 1] == stdio["env"]["XERJ_URL"]
-    assert set(stdio["args"]) <= set(mcp)
+    node_base = " ".join(AGENTS[NODE]["ProgramArguments"][1:9]).replace(HOME, "~")
+    assert f"\nxerj service install --name sota-harness {node_base}\n" in readme
+    assert AGENTS[NODE]["ProgramArguments"][9:] == ["--no-auto-port", "--embed-mode", "proxy"]
+    assert AGENTS[NODE]["EnvironmentVariables"] == {
+        "XERJ_AUTO_PORT": "0",
+        "XERJ_EMBED_MODE": "proxy",
+    }
 
 
 @pytest.mark.parametrize("label", AGENTS)
@@ -227,15 +222,14 @@ def test_every_missing_or_added_argument_is_found(label: str) -> None:
         (ORCA, "REPLACE_WITH_TAILSCALE_IP", "0.0.0.0", "address"),  # noqa: S104
         (ORCA, "REPLACE_WITH_TAILSCALE_IP", "192.168.1.20", "address"),
         (ORCA, "REPLACE_WITH_TAILSCALE_IP", "100.64.1.20", "address"),
-        (ORCA, "REPLACE_WITH_TAILSCALE_IP", "::", None),
+        (ORCA, "REPLACE_WITH_TAILSCALE_IP", "::", "address"),
         (ORCA, "--refuse-public", "--allow-public", None),
         (ORCA, "--no-pairing", "--mobile-pairing", None),
         (NODE, "127.0.0.1", "0.0.0.0", "address"),  # noqa: S104
         (NODE, "127.0.0.1", "localhost", None),
         (NODE, "9210", "9200", None),
-        (MCP, "127.0.0.1:9330", "0.0.0.0:9330", "address"),
-        (MCP, "http://127.0.0.1:9210", "http://127.0.0.1:9200", None),
-        (MCP, f"{XERJ_FILES}/mcp.token", f"{XERJ_FILES}/sota-harness-data/admin.key", None),
+        (NODE, "--no-auto-port", "--auto-port", None),
+        (NODE, "proxy", "neural", None),
     ],
 )
 def test_a_changed_service_argument_is_found(
@@ -260,6 +254,16 @@ def test_a_changed_service_argument_is_found(
         ("/private/tmp/agent.log", "shared temp folder"),
         ("0.0.0.0", "address"),  # noqa: S104
         ("100.101.102.103", "address"),
+        ("::", "address"),
+        ("[::]", "address"),
+        ("http://[::]:9210/", "address"),
+        ("::0", "address"),
+        ("0:0:0:0:0:0:0:0", "address"),
+        ("::ffff:0.0.0.0", "address"),
+        ("::ffff:127.0.0.1", "address"),
+        ("0:0:0:0:0:ffff:127.0.0.1", "address"),
+        ("fe80::1", "address"),
+        ("2001:db8::1", "address"),
         ("127.0.0.1:4001", "broker port"),
         ("127.0.0.1:4002", "broker port"),
         ("127.0.0.1:7496", "broker port"),
@@ -281,6 +285,27 @@ def test_forbidden_text_is_found_in_arguments_and_comments(
     # XML doesn't allow two hyphens in a comment, so a long flag there breaks the file as well.
     invalid = {"XML"} if "--" in text else set()
     assert _errors(label, _read(label).replace("<!--", f"<!-- {text}", 1)) == {error} | invalid
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"XERJ_AUTO_PORT": "1", "XERJ_EMBED_MODE": "proxy"},
+        {"XERJ_AUTO_PORT": "true", "XERJ_EMBED_MODE": "proxy"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "neural"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "auto"},
+        {"XERJ_EMBED_MODE": "proxy"},
+        {},
+    ],
+)
+def test_node_environment_overrides_are_found(env: dict[str, str]) -> None:
+    assert _errors(NODE, _changed(NODE, EnvironmentVariables=env)) == {"EnvironmentVariables"}
+
+
+@pytest.mark.parametrize("label", AGENTS)
+@pytest.mark.parametrize("text", ["::1", "[::1]", "http://[::1]:9210/", "::1/128"])
+def test_permitted_ipv6_loopback_is_accepted_in_comments(label: str, text: str) -> None:
+    assert _errors(label, _read(label).replace("<!--", f"<!-- {text}", 1)) == set()
 
 
 @pytest.mark.parametrize("label", AGENTS)
