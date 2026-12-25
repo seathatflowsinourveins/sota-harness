@@ -38,9 +38,45 @@ forbidden_ports := {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 
 allowed_hosts := {"127.0.0.1", "::1"}
 
+input_fields := {
+	"non_test_script_files",
+	"dependencies",
+	"bind_hosts",
+	"bound_ports",
+	"active_models",
+	"adr_count",
+}
+
+package_name := `[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?`
+
+extras := sprintf(`\[[ \t]*(?:%[1]s(?:[ \t]*,[ \t]*%[1]s)*)?[ \t]*\]`, [package_name])
+
+version := `(?:===|[<>=!~]=|[<>])[ \t]*[0-9a-z.*+!_-]*[0-9a-z*]`
+
+versions := sprintf(`%[1]s(?:[ \t]*,[ \t]*%[1]s)*(?:[ \t]*,)?`, [version])
+
+url := `@[ \t]*[a-z][a-z0-9+.-]*:[!-~]+`
+
+marker_value := `(?:'[ -&(-~\t]*'|"[ !#-~\t]*"|[a-z_.]+)`
+
+marker_test := sprintf(
+	`[ \t(]*%[1]s[ \t]*(?:===|[<>=!~]=|[<>]|(?:not[ \t]+)?in)[ \t]*%[1]s[ \t)]*`,
+	[marker_value],
+)
+
+# The outline of a PEP 508 line in lower case: a name, extras, versions or a URL, and a marker made of comparisons. It
+# refuses any other text between or after them, such as a second package. It doesn't check that the parentheses of a
+# marker match, that its variables exist, that a version follows PEP 440, or what a URL contains.
+requirement := sprintf(
+	`^%[1]s[ \t]*(?:%[2]s[ \t]*)?(?:%[3]s|\([ \t]*(?:%[3]s)?[ \t]*\)|%[4]s)?[ \t]*(?:;%[5]s(?:(?:and|or)%[5]s)*)?$`,
+	[package_name, extras, versions, url, marker_test],
+)
+
 default allow := false
 
 normalize_pkg(name) := regex.replace(regex.replace(lower(trim_space(name)), `[\s\[(<>=!~;@].*$`, ""), `[-_.]+`, "-")
+
+valid_name(dep) if regex.match(sprintf(`^%s(?:\s*[\[(<>=!~;@].*)?$`, [package_name]), lower(trim_space(dep)))
 
 valid_port(port) if {
 	port == floor(port)
@@ -61,6 +97,18 @@ allow if {
 	is_number(input.adr_count)
 	input.adr_count == 10
 	count(deny) == 0
+}
+
+# A rule of its own, because `not is_object(input)` is undefined when there is no input at all.
+object_input if is_object(input)
+
+deny contains "input must be an object" if not object_input
+
+# A misspelled or new field would otherwise pass without a check.
+deny contains msg if {
+	object_input
+	some field in (object.keys(input) - input_fields)
+	msg := sprintf("unknown input field: %v", [field])
 }
 
 deny contains msg if {
@@ -145,8 +193,16 @@ deny contains msg if {
 deny contains msg if {
 	some dep in input.dependencies
 	is_string(dep)
-	not regex.match(`^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?:\s*[\[(<>=!~;@].*)?$`, lower(trim_space(dep)))
+	not valid_name(dep)
 	msg := sprintf("invalid PEP 508 package name in dependencies: %s", [dep])
+}
+
+deny contains msg if {
+	some dep in input.dependencies
+	is_string(dep)
+	valid_name(dep)
+	not regex.match(requirement, lower(trim(dep, " \t\r\n")))
+	msg := sprintf("malformed requirement in dependencies: %s", [dep])
 }
 
 deny contains msg if {

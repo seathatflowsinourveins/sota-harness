@@ -7,6 +7,22 @@ valid:
   - from dashboards import panel as langgraph
   - import json as autogen_core
   - import dashboards, my_litellm
+  - importlib.import_module("json")
+  - importlib.import_module("dashboards.my_litellm")
+  - importlib.import_module(name)
+  - importlib.util.find_spec("litellm")
+  - import_module("json"), describe("litellm")
+  - describe(import_module("json"), "litellm")
+  - import_module("json")  # not litellm
+  - loader.import_module_names("litellm")
+  - pytest.importorskip("json", reason="litellm is banned")
+  - '"import_module(litellm)"'
+  - my_import_module("litellm")
+  - import_module("json").get("litellm")
+  - import_module.describe("litellm")
+  - loaders["litellm"].import_module("json")
+  - pytest.importorskip("json", reason="needs litellm")
+  - ｉmport_module("json")
 invalid:
   - import litellm
   - import os, litellm
@@ -43,3 +59,55 @@ invalid:
   - import streamlit
   - import dash
   - import ccxt
+  - importlib.import_module("litellm")
+  - importlib.import_module('litellm.utils')
+  - importlib.import_module("mlflow.langchain")
+  - importlib.import_module(name="crewai")
+  - importlib.import_module(".utils", package="litellm")
+  - importlib.import_module(".utils", "litellm")
+  - importlib.import_module(f"litellm.{name}")
+  - importlib.import_module(f"{name}.langchain")
+  - importlib.import_module(r"litellm")
+  - importlib.import_module("""litellm""")
+  - importlib.import_module("litellm" if new else "json")
+  - "importlib.import_module(\n    'litellm',\n)"
+  - client = import_module("litellm").Client()
+  - il.import_module("litellm")
+  - __import__("langchain")
+  - builtins.__import__("langchain")
+  - __import__("mlflow", fromlist=["langchain"])
+  - pytest.importorskip("litellm")
+  - pytest.importorskip("litellm", minversion="1.0")
+  - importlib.ｉmport_module("litellm")
+  - __ｉmport__("litellm")
+---
+id: ban-wildcard-bind
+valid:
+  - "host: 127.0.0.1"
+  - "host: '::1'"
+  - "host: 127.0.0.1 # never 0.0.0.0"
+  - "command: |\n  serve --host 127.0.0.1"
+  - "version: 0.0.0"
+  - "size: 1000000000"
+  - "size: '1000000000'"
+  - 'size: "1000000000"'
+  - "size: |\n  1000000000"
+  - "command: | # never 0.0.0.0\n  serve --host 127.0.0.1"
+  - "command: >- # never 0.0.0.0\n  serve --host 127.0.0.1"
+  - "command: |\n  serve --host 127.0.0.1\n# never 0.0.0.0"
+invalid:
+  - "host: 0.0.0.0"
+  - "host: '0.0.0.0'"
+  - 'host: "0.0.0.0"'
+  - "bind: 0.0.0.0:20128"
+  - "ports: ['0.0.0.0:5432:5432']"
+  - "url: http://0.0.0.0:4318/v1/traces"
+  - "0.0.0.0: host"
+  - "host: &any 0.0.0.0"
+  - "command: |\n  serve \\\n    --host 0.0.0.0"
+  - "command: |-\n  serve --host 0.0.0.0"
+  - "command: >\n  serve\n  --host 0.0.0.0"
+  - "command: >+\n  serve --host 0.0.0.0\n"
+  - "- |\n  serve --host 0.0.0.0"
+  - "command: | # local\n  serve --host 0.0.0.0"
+  - "command: |\r\n  serve --host 0.0.0.0\r\n"

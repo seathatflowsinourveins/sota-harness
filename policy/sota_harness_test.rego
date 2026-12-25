@@ -46,6 +46,22 @@ test_missing_or_empty_input_denied if {
 	not harness.allow with input as []
 }
 
+# With no reason, the message that CI prints for a denied input would be empty.
+test_input_that_is_no_object_denied_with_a_reason if {
+	harness.deny == {"input must be an object"}
+	every bad in [null, true, 10, "x", [], [valid_input]] {
+		not harness.allow with input as bad
+		harness.deny == {"input must be an object"} with input as bad
+	}
+}
+
+test_unknown_field_denied if {
+	every field in ["bind_host", "Bind_Hosts", "bind_hosts ", "bind-hosts", "images", ""] {
+		denied_only_for({field: ["0.0.0.0"]}, {sprintf("unknown input field: %s", [field])})
+	}
+	denied_only_for({"b": null, "a": false}, {"unknown input field: a", "unknown input field: b"})
+}
+
 test_missing_field_denied if {
 	every field in ["non_test_script_files", "dependencies", "bind_hosts", "bound_ports", "active_models"] {
 		bad := object.remove(valid_input, [field])
@@ -75,6 +91,32 @@ test_non_string_and_non_number_elements_denied if {
 	not harness.allow with input as object.union(valid_input, {"bound_ports": ["4001"]})
 	not harness.allow with input as object.union(valid_input, {"bind_hosts": [null]})
 	not harness.allow with input as object.union(valid_input, {"active_models": [null]})
+}
+
+# Each value is put next to a valid one, so a check of only the first entry fails here.
+test_entry_of_another_type_denied if {
+	every bad in [null, true, false, [], ["127.0.0.1"], {}, {"0": "127.0.0.1"}] {
+		every field in ["non_test_script_files", "dependencies", "bind_hosts", "active_models"] {
+			entries := array.concat(valid_input[field], [bad])
+			denied_only_for({field: entries}, {sprintf("%s entries must be strings, got %v", [field, bad])})
+		}
+		msg := sprintf("bound_ports entries must be numbers, got %v", [bad])
+		denied_only_for({"bound_ports": [20128, bad]}, {msg})
+	}
+	every field in ["dependencies", "bind_hosts", "active_models"] {
+		entries := array.concat(valid_input[field], [10])
+		denied_only_for({field: entries}, {sprintf("%s entries must be strings, got 10", [field])})
+	}
+	denied_only_for({"bound_ports": [20128, "20128"]}, {"bound_ports entries must be numbers, got 20128"})
+}
+
+test_repeated_entry_changes_nothing if {
+	every field in ["dependencies", "bind_hosts", "bound_ports", "active_models"] {
+		allowed_with({field: array.concat(valid_input[field], valid_input[field])})
+	}
+	denied_only_for({"dependencies": ["litellm", "pytest", "litellm"]}, {"banned package in dependencies: litellm"})
+	denied_only_for({"bind_hosts": ["::", "::1", "::"]}, {"non-loopback bind host forbidden: ::"})
+	denied_only_for({"bound_ports": [4001, 20128, 4001]}, {"forbidden broker/CDP port bound: 4001"})
 }
 
 test_non_test_scripts_denied if {
@@ -172,6 +214,82 @@ test_dependency_that_is_no_requirement_denied if {
 	}
 }
 
+test_malformed_requirement_denied if {
+	every dep in [
+		"pytest==1, litellm",
+		"pytest==1 litellm",
+		"pytest; litellm",
+		"pytest; litellm>=1",
+		"pytest @ litellm",
+		"pytest @ https://example.org/x.whl litellm",
+		"pytest[a b]",
+		"pytest[xdist",
+		"pytest(>=9",
+		"pytest>=",
+		"pytest=9",
+		"pytest=>9",
+		"pytest>9<10",
+		"pytest @",
+		"pytest;",
+		"pytest>=9 # comment",
+		"pytest>=${VERSION}",
+		"pytest\n>=9",
+		"pytest>=9\u0000",
+		"pytest>=9\u2028",
+		"pytest\u00a0",
+		"pytest==1,litellm",
+		"pytest>=9;litellm",
+		"pytest>=9/litellm",
+		"pytest>=9(litellm",
+		"pytest(litellm)",
+		"pytest>=9#comment",
+		"pytest>=$VERSION",
+		"pytest>=9.",
+		"pytest>=9-",
+		"pytest==9+",
+		"pytest>=9,,",
+		"pytest[a],>=9",
+		"pytest[a,]",
+		"pytest[a][b]",
+		"pytest[-a]",
+		"pytest; '",
+		"pytest; python_version",
+		"pytest; python_version >=",
+		"pytest; python_version >= '3.13",
+		"pytest; python_version >= '3.13' and",
+		"pytest; python_version >= '3.13' litellm",
+		"pytest; python_version >= '3.13', litellm>=1",
+		"pytest; python_version >= '3.13' ; litellm",
+		"pytest; python_version >= '3.13' # comment",
+	] {
+		denied_only_for({"dependencies": ["ruff", dep]}, {sprintf("malformed requirement in dependencies: %s", [dep])})
+	}
+}
+
+test_well_formed_requirement_allowed if {
+	allowed_with({"dependencies": [
+		" pytest\t",
+		"pytest\n",
+		"pytest[]",
+		"PyTest [a , B_c] >= 9 , < 10",
+		"pytest()",
+		"pytest (>=9,<10)",
+		"pytest>=9,",
+		"pytest==9.*",
+		"pytest~=9.2",
+		"pytest!=9.1",
+		"pytest===9.2.0",
+		"pytest==1!9.2.0rc1.post2.dev3+Local.7-x_y",
+		"pytest>=9;python_version>='3.13'",
+		"pytest; python_version >= \"3.13\"",
+		"pytest; '3.13' <= python_version and 'x' not in os_name or extra in 'a b'",
+		"pytest @ file:///srv/pytest.whl",
+		"pytest ; (os_name == \"posix\" or extra == 'x') and python_version >= '3.13'",
+		"pytest @ https://example.org/pytest-9.2.0-py3-none-any.whl ; python_version >= '3.13'",
+		"pytest@git+https://example.org/pytest@9.2.0#egg=pytest",
+	]})
+}
+
 test_similar_package_name_allowed if {
 	allowed_with({"dependencies": ["dash-x", "my-litellm", "langchain-community", "talib", "Pydantic_AI.slim[openai]>=2"]})
 }
@@ -185,7 +303,9 @@ test_loopback_binds_allowed if {
 test_non_loopback_bind_denied if {
 	every host in [
 		"0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "::0", "::ffff:0.0.0.0", "*", "", "localhost", "127.0.0.1 ",
-		"127.0.0.2", "192.168.1.10", "[::1]", "::1%lo0",
+		"127.0.0.2", "192.168.1.10", "[::1]", "::1%lo0", "0", "0.0", "0x0", "0::0", "::0.0.0.0", "0000::", "::%lo0",
+		"::/0", "[::]:20128", " ::", "::\n", " ", "\t", "0.0.0.0 ", "127.0.0.1,0.0.0.0", "127.0.0.1\n", "127.0.0.1\u0000",
+		"127.1", "\uff11\uff12\uff17.0.0.1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1",
 	] {
 		msg := sprintf("non-loopback bind host forbidden: %s", [host])
 		denied_only_for({"bind_hosts": [host]}, {msg})
@@ -222,10 +342,10 @@ test_port_out_of_range_denied if {
 }
 
 test_wrong_adr_count_denied if {
-	every n in [0, -10, 9, 10.5, 11, 100] {
+	every n in [0, -10, 9, 9.99, 10.01, 10.5, 11, 100] {
 		denied_only_for({"adr_count": n}, {sprintf("bounded ADR count must equal 10, got %v", [n])})
 	}
-	every n in ["10", null, [10], true] {
+	every n in ["10", "", null, [10], [], {"n": 10}, true, false] {
 		denied_only_for({"adr_count": n}, {"missing required numeric field: adr_count"})
 	}
 }
@@ -235,6 +355,10 @@ test_unlisted_legacy_models_denied if {
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-opus-5-5"]})
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-opus-5.5"]})
 	not harness.allow with input as object.union(valid_input, {"active_models": ["claude-fable-5-2"]})
+
+	not harness.allow with input as object.union(valid_input, {"active_models": [""]})
+	not harness.allow with input as object.union(valid_input, {"active_models": [" gpt-6.3-astra"]})
+	not harness.allow with input as object.union(valid_input, {"active_models": ["gpt-6.3-astra\n"]})
 
 	# The published identifier has no version number.
 	not harness.allow with input as object.union(valid_input, {"active_models": ["gemini-4-helium"]})

@@ -1,0 +1,358 @@
+"""Contracts for the ast-grep rules and the OPA policy, checked by running the pinned programs.
+
+Banned imports and wildcard binds are written as text here, so the repository scan has nothing to
+report in this file. One scan and one evaluation answer all cases of a test, to keep them fast.
+"""
+
+import itertools
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import tomli
+from packaging.requirements import InvalidRequirement, Requirement
+
+from test_boundary_hardening_contracts import _tool
+from test_harness_contracts import _banned_names, _git_tracked_files
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+IMPORTS, WILDCARD = "ban-legacy-imports", "ban-wildcard-bind"
+ANY_HOST = "0.0.0.0"  # noqa: S104
+VALID_INPUT = {
+    "non_test_script_files": [],
+    "dependencies": ["pytest"],
+    "bind_hosts": ["127.0.0.1"],
+    "bound_ports": [20128],
+    "adr_count": 10,
+    "active_models": ["claude-opus-5-6"],
+}
+
+
+def _scan(folder: Path, files: dict[str, str]) -> tuple[int, dict[str, set[str]]]:
+    """Scan the files with the tracked rules. Return the exit code and the rules each one breaks."""
+    shutil.copy2(REPO_ROOT / "sgconfig.yml", folder)
+    shutil.copytree(REPO_ROOT / "rules", folder / "rules")
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    res = subprocess.run(
+        [_tool("ast-grep"), "scan", "--config", "sgconfig.yml", "--json=compact"],
+        cwd=folder,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    found: dict[str, set[str]] = {}
+    for match in json.loads(res.stdout):
+        found.setdefault(match["file"], set()).add(match["ruleId"])
+    return res.returncode, found
+
+
+def _modules() -> list[str]:
+    """Return the import names of the banned packages. TA-Lib is imported as `talib`."""
+    return sorted({name.replace("-", "_") for name in _banned_names()} | {"talib"})
+
+
+def _verdicts(inputs: list[str]) -> list[dict[str, Any]]:
+    """Evaluate the tracked policy on each JSON text, so a number keeps its spelling."""
+    query = (
+        "[v | some i in input; "
+        'v := {"allow": data.sota.harness.allow, "deny": data.sota.harness.deny} with input as i]'
+    )
+    res = subprocess.run(
+        [_tool("opa"), "eval", "--format", "raw", "-d", "policy/sota_harness.rego", "-I", query],
+        cwd=REPO_ROOT,
+        input=f"[{','.join(inputs)}]",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    verdicts = json.loads(res.stdout)
+    assert len(verdicts) == len(inputs)
+    return verdicts
+
+
+def _denials(field: str, values: list[Any]) -> list[list[str]]:
+    """Return the reasons against a valid input with each value in turn. None means allowed."""
+    verdicts = _verdicts([json.dumps(VALID_INPUT | {field: value}) for value in values])
+    for verdict in verdicts:
+        assert verdict["allow"] is (verdict["deny"] == [])
+    return [verdict["deny"] for verdict in verdicts]
+
+
+def test_every_banned_package_is_refused_in_every_kind_of_import(tmp_path: Path) -> None:
+    forms = (
+        "import {}",
+        "import os, {}.utils as x",
+        "from {} import x",
+        "from mlflow import {}",
+        'importlib.import_module("{}")',
+        "import_module('{}.utils')",
+        'importlib.import_module(name="mlflow.{}")',
+        'importlib.import_module(".utils", package="{}")',
+        'importlib.import_module(f"{}.{{name}}")',
+        '__import__("{}")',
+        'builtins.__import__("mlflow", fromlist=["{}"])',
+        'pytest.importorskip("{}", minversion="1")',
+        # Python reads the full-width letter as `i`.
+        'importlib.\uff49mport_module("{}")',
+    )
+    files = {
+        f"src/{module}_{number}.py": f"{form.format(module)}\n"
+        for module in _modules()
+        for number, form in enumerate(forms)
+    }
+    assert len(files) == len(_modules()) * len(forms)
+    code, found = _scan(tmp_path, files)
+    assert code == 1
+    assert found == {name: {IMPORTS} for name in files}
+
+
+def test_a_name_that_only_looks_banned_is_accepted(tmp_path: Path) -> None:
+    lines = [
+        line
+        for module in _modules()
+        for line in (
+            f'importlib.import_module("my_{module}")',
+            f'importlib.import_module("{module}_x.utils")',
+            f'__import__("json", fromlist=["x{module}"])',
+            f'importlib.util.find_spec("{module}")',
+            f'describe(import_module("json"), "{module}")',
+            f'pytest.importorskip("json", reason="{module} is banned")',
+            f"import json as {module}",
+            f'TEXT = "import {module}"',
+        )
+    ]
+    # Each line has a file of its own, so a syntax error in one can't hide a match in another.
+    code, found = _scan(tmp_path, {f"src/{n}.py": f"{line}\n" for n, line in enumerate(lines)})
+    assert (code, found) == (0, {})
+
+
+def test_a_wildcard_bind_is_refused_in_every_yaml_scalar(tmp_path: Path) -> None:
+    scalars = (
+        "a: 0.0.0.0\n",
+        "a: '0.0.0.0:80'\n",
+        'a: "http://0.0.0.0:80"\n',
+        "a: [127.0.0.1, 0.0.0.0]\n",
+        "0.0.0.0: a\n",
+        "a: |\n  serve \\\n    --host 0.0.0.0\n",
+        "a: |2-\n    serve --host 0.0.0.0\n",
+        "a: >\n  serve\n  --host 0.0.0.0\n",
+        "- >-\n  serve --host 0.0.0.0\n",
+    )
+    files = {f"configs/{number}.yaml": text for number, text in enumerate(scalars)}
+    files |= {"compose.yml": scalars[0], "tests/compose.yml": scalars[0]}
+    code, found = _scan(tmp_path, files)
+    assert code == 1
+    assert found == {name: {WILDCARD} for name in files}
+
+
+def test_a_loopback_bind_or_a_yaml_comment_is_accepted(tmp_path: Path) -> None:
+    files = {
+        "configs/a.yaml": "a: 127.0.0.1:80\nb: '::1' # never 0.0.0.0\n",
+        "configs/b.yaml": "# 0.0.0.0\na: | # 0.0.0.0\n  serve --host 127.0.0.1\n",
+    }
+    assert _scan(tmp_path, files) == (0, {})
+
+
+def test_only_the_rule_tests_may_contain_what_the_rules_ban(tmp_path: Path) -> None:
+    imports, bind = 'import_module("litellm")\n', "a: 0.0.0.0\n"
+    refused = {
+        "tests/test_x.py": imports,
+        "tests/ast-grep/x.py": imports,
+        "tests/ast_grep/x.yml": bind,
+        "x/tests/ast-grep/x.yml": bind,
+        "x/rules/x.yml": bind,
+    }
+    # The scan skips hidden folders. The rule files contain the address in a message.
+    accepted = {"tests/ast-grep/x-test.yml": bind, "rules/x.yaml": f"# {bind}"}
+    code, found = _scan(tmp_path, refused | accepted)
+    assert code == 1
+    assert found == {name: {IMPORTS if name.endswith(".py") else WILDCARD} for name in refused}
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, dict):
+        return [text for item in value.items() for part in item for text in _strings(part)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
+def _wildcards_in_toml(text: str) -> list[str]:
+    # Some tracked files use TOML 1.1, which tomllib of Python 3.13 can't read.
+    return [found for found in _strings(tomli.loads(text)) if ANY_HOST in found]
+
+
+def test_no_tracked_toml_file_has_a_wildcard_bind() -> None:
+    # ast-grep 0.51.4 has no built-in TOML parser, so the rule for YAML can't do this.
+    tracked = [name for name in _git_tracked_files() if name.endswith(".toml")]
+    assert {"mise.toml", "configs/memory/xerj.sota-harness.toml"} <= set(tracked)
+    found = {
+        name: _wildcards_in_toml((REPO_ROOT / name).read_text(encoding="utf-8")) for name in tracked
+    }
+    assert found == {name: [] for name in tracked}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'a = "0.0.0.0"',
+        "a = '0.0.0.0:80'",
+        'a = """\nserve \\\n  --host 0.0.0.0\n"""',
+        'a = ["127.0.0.1", "0.0.0.0"]',
+        'a = { b = "http://0.0.0.0:80" }',
+        '[[a]]\nb.c = "0.0.0.0"',
+        '"0.0.0.0" = 1',
+        r'a = "\u0030.0.0.0"',
+    ],
+)
+def test_a_wildcard_bind_is_found_in_every_toml_string(text: str) -> None:
+    assert len(_wildcards_in_toml(text)) == 1
+    assert _wildcards_in_toml('a = "127.0.0.1" # 0.0.0.0') == []
+
+
+def test_opa_refuses_every_spelling_of_a_wildcard_or_blank_host() -> None:
+    hosts = ["::", "0::0", "[::]", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0", ANY_HOST, "0", "*"]
+    hosts += ["", " ", "\t", "\n", " ::1", "::1\n", "127.0.0.1 ", "127.0.0.1\0", "\u00a0::1"]
+    want = [[f"non-loopback bind host forbidden: {host}"] for host in hosts]
+    assert _denials("bind_hosts", [[host] for host in hosts]) == want
+    # Next to a valid host, and twice.
+    assert _denials("bind_hosts", [["::1", host, host] for host in hosts]) == want
+    assert _denials("bind_hosts", [["127.0.0.1"], ["::1"], ["::1", "::1"]]) == [[], [], []]
+
+
+def test_opa_accepts_only_the_number_ten_as_the_adr_count() -> None:
+    # JSON has one kind of number, so 10.0 and 1e1 are the integer 10.
+    spellings = {
+        "10": [],
+        "10.0": [],
+        "1e1": [],
+        "10.5": ["bounded ADR count must equal 10, got 10.5"],
+        "9.99": ["bounded ADR count must equal 10, got 9.99"],
+        "-10": ["bounded ADR count must equal 10, got -10"],
+        **dict.fromkeys(
+            ('"10"', '""', "null", "true", "[10]", "{}"),
+            ["missing required numeric field: adr_count"],
+        ),
+    }
+    rest = json.dumps({key: value for key, value in VALID_INPUT.items() if key != "adr_count"})
+    verdicts = _verdicts([f'{rest[:-1]}, "adr_count": {text}}}' for text in spellings])
+    assert [verdict["deny"] for verdict in verdicts] == list(spellings.values())
+    assert [verdict["allow"] for verdict in verdicts] == [not deny for deny in spellings.values()]
+
+
+def test_opa_refuses_a_forbidden_port_however_json_spells_it() -> None:
+    rest = json.dumps({key: value for key, value in VALID_INPUT.items() if key != "bound_ports"})
+    spellings = ("4001", "4001.0", "4001.00", "4.001e3", "4001, 4001")
+    for verdict in _verdicts([f'{rest[:-1]}, "bound_ports": [{text}]}}' for text in spellings]):
+        assert verdict == {"allow": False, "deny": ["forbidden broker/CDP port bound: 4001"]}
+
+
+def test_opa_refuses_another_type_in_every_field() -> None:
+    strings = ("non_test_script_files", "dependencies", "bind_hosts", "active_models")
+    for field, kind in (*((name, "strings") for name in strings), ("bound_ports", "numbers")):
+        whole = [None, True, 10, "x", {}]
+        assert _denials(field, whole) == [[f"missing required array field: {field}"]] * len(whole)
+        for deny in _denials(field, [[bad] for bad in (None, False, [], {})]):
+            assert len(deny) == 1 and deny[0].startswith(f"{field} entries must be {kind}, got ")
+
+
+def test_opa_gives_a_reason_for_an_unknown_field_or_no_object() -> None:
+    unknown = [json.dumps(VALID_INPUT | {key: [ANY_HOST]}) for key in ("bind_host", "Bind_Hosts")]
+    no_object = ["null", "[]", '"x"', "10", "false", f"[{json.dumps(VALID_INPUT)}]"]
+    verdicts = _verdicts([json.dumps(VALID_INPUT), *unknown, *no_object])
+    assert not any(verdict["allow"] for verdict in verdicts[1:])
+    assert [verdict["deny"] for verdict in verdicts] == [
+        [],
+        ["unknown input field: bind_host"],
+        ["unknown input field: Bind_Hosts"],
+        *[["input must be an object"]] * len(no_object),
+    ]
+
+
+def test_opa_refuses_a_requirement_that_pypa_refuses() -> None:
+    malformed = [
+        "pytest==1, litellm",
+        "pytest==1 litellm",
+        "pytest; litellm",
+        "pytest; litellm>=1",
+        "pytest @ https://example.org/x.whl litellm",
+        "pytest[a b]",
+        "pytest[xdist",
+        "pytest(>=9",
+        "pytest>=",
+        "pytest=9",
+        "pytest>9<10",
+        "pytest;",
+        "pytest>=9 # comment",
+        "pytest\n>=9",
+        "pytest>=9\0",
+        "pytest\u00a0",
+        "pytest==1,litellm",
+        "pytest>=9;litellm",
+        "pytest>=9/litellm",
+        "pytest>=9(litellm",
+        "pytest(litellm)",
+        "pytest>=9#comment",
+        "pytest>=$VERSION",
+        "pytest>=9.",
+        "pytest>=9-",
+        "pytest==9+",
+        "pytest>=9,,",
+        "pytest[a],>=9",
+        "pytest[a,]",
+        "pytest[a][b]",
+        "pytest[-a]",
+        "pytest; '",
+        "pytest; python_version",
+        "pytest; python_version >=",
+        "pytest; python_version >= '3.13",
+        "pytest; python_version >= '3.13' and",
+        "pytest; python_version >= '3.13' litellm",
+        "pytest; python_version >= '3.13', litellm>=1",
+        "pytest; python_version >= '3.13' ; litellm",
+        "pytest; python_version >= '3.13' # comment",
+    ]
+    for line in malformed:
+        with pytest.raises(InvalidRequirement):
+            Requirement(line)
+    assert _denials("dependencies", [["ruff", line] for line in malformed]) == [
+        [f"malformed requirement in dependencies: {line}"] for line in malformed
+    ]
+
+
+def test_opa_accepts_every_mix_of_parts_that_pypa_accepts() -> None:
+    versions = [
+        *(
+            "",
+            ">=9",
+            "< 10",
+            "~=9.2",
+            "==9.*",
+            "!= 9.1",
+            "===9.2.0",
+            ">=9,",
+            ">=9,<10",
+            ">= 9 , != 9.1 , < 10",
+        ),
+        *("==1!9.2.0rc1.post2.dev3+Local.7", ">=v9.0-beta_1", "()", "(>=9)", "( >=9 , <10 )"),
+    ]
+    urls = ["@https://example.org/x.whl ", "@ git+https://example.org/x@v1#egg=x ", "@file:///x "]
+    markers = [
+        "",
+        ";os_name=='x'",
+        '; python_version >= "3.13"',
+        """ ; (extra == "a" or 'b' not in os_name) and sys_platform != "win32\"""",
+    ]
+    names = ["x", "PyTest", "a.b_c--d9"]
+    extras = ["", "[]", "[a]", "[ A , b_c.d ]"]
+    parts = (["", " "], names, ["", " ", "\t"], extras, ["", " "], versions + urls, markers)
+    lines = ["".join(mix) for mix in itertools.product(*parts)]
+    for line in lines:
+        Requirement(line)
+    # A refused line would be named in the reasons.
+    assert _denials("dependencies", [lines]) == [[]]

@@ -3,19 +3,39 @@ language: python
 severity: error
 message: "Banned legacy/self-invented dependency import rejected by sota-harness pure-upstream policy."
 utils:
+  # A whole name, or one dotted part of the text of a string.
+  banned-name:
+    regex: '(?:^|\.)(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)(?:\.|$)'
   banned-module:
     kind: dotted_name
     any:
       # Any part of the name, as in `mlflow.langchain`. Spaces or a line break before a dot don't matter.
-      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      - has: { kind: identifier, matches: banned-name }
       # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
+      - regex: '[^\x00-\x7F]'
+  import-function:
+    any:
+      - regex: '^(?:import_module|__import__|importorskip)$'
+      # Python reads look-alikes in this name as ASCII too.
       - regex: '[^\x00-\x7F]'
 rule:
   any:
+    # An alias after `as` is no dotted_name, so it may have any name.
     - kind: import_statement
+      has: { matches: banned-module, stopBy: end }
     - kind: import_from_statement
-  # An alias after `as` is no dotted_name, so it may have any name.
-  has: { matches: banned-module, stopBy: end }
+      has: { matches: banned-module, stopBy: end }
+    # A call such as `importlib.import_module("litellm")` with a banned name in any string between its parentheses.
+    - kind: call
+      all:
+        - has:
+            field: function
+            any:
+              - { kind: identifier, matches: import-function }
+              - { kind: attribute, has: { field: attribute, matches: import-function } }
+        - has:
+            field: arguments
+            has: { kind: string_content, matches: banned-name, stopBy: end }
 ---
 id: ban-wildcard-bind
 language: yaml
@@ -26,6 +46,10 @@ rule:
     - { kind: plain_scalar, regex: '0\.0\.0\.0' }
     - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
     - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    # The lines below `|` or `>`, such as a long command. The first line can only have a comment.
+    - { kind: block_scalar, regex: '[\r\n][\s\S]*0\.0\.0\.0' }
 ignores:
   - .github/**
   - rules/**
+  # The tests of this rule contain the address on purpose.
+  - tests/ast-grep/**
