@@ -25,14 +25,20 @@ ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
 GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
-DOCKER, CONTAINERD, OLLAMA = "29.10.2", "2.4.3", "0.40.23"
+DOCKER, DOCKER_COMPOSE, CONTAINERD, OLLAMA = "29.10.2", "5.8.1", "2.4.3", "0.40.24"
 # The package docker-ce-cli comes from docker/cli and not from moby/moby. The times are the ones of
 # its signed tag and of the commit that the tag points to.
 DOCKER_CLI_TAGGED = "2026-12-10T19:00:14Z"
 DOCKER_CLI_COMMIT = "57d3ebd50e85d419aea23dcbab0d012e0863e930"
 DOCKER_CLI_COMMITTED = "2026-12-10T17:21:09Z"
+DOCKER_COMPOSE_COMMIT = "60046ef6022f64924562cb01806aaee0353ea5a1"
+DOCKER_COMPOSE_RELEASED = "2026-11-27T13:24:04Z"
+DOCKER_COMPOSE_COMMITTED = "2026-11-27T13:08:01Z"
+DOCKER_COMPOSE_DEB_SHA256 = "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210"
+BUILDX_UNPATCHED_CVE = "CVE-2026-93325"
+BUILDX_UNPATCHED_GHSA = "GHSA-gwr2-q96m-6682"
 OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
-OLLAMA_SHA256 = "fbf188459b018a528cfac8b6b0c084bf090999a4d68e7508d74cc714b30b5963"
+OLLAMA_SHA256 = "0c19ca9dd31b1c942442ddbe2eb901a9961ee55d127e3d0828f34cb4beef2245"
 CONTAINERD_FIX = "2.4.4"
 CONTAINERD_CVES = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"]
 BROKER_PORTS = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
@@ -72,7 +78,7 @@ ACL_RULES = [
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "f582210f648cf47f677aac274203a6b25743aa30ee9c829bb67bce03c9df973e"
+REVIEWED_SHA256 = "34a832bcaa921100077c68aadb4322b36d3b9e0b4ded166c0fb0fe8f6d948a44"
 
 
 def _decision(adr: str) -> str:
@@ -134,7 +140,7 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     _assert_has(
         adr,
         "Tuning decisions (2026-12-24):",
-        "The versions of Docker Engine, containerd, and Ollama below are pins.",
+        "The versions of Docker Engine, Docker Compose, containerd, and Ollama below are pins.",
         "`UPSTREAM_MANIFEST.toml` under `[layers.L10_L11.sota_harness_vm]`",
     )
     assert guest.keys() == GUEST_KEYS
@@ -143,14 +149,17 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         "docker_ce": DOCKER,
         "docker_ce_cli": DOCKER,
         "containerd_io": CONTAINERD,
+        "docker_compose_plugin": DOCKER_COMPOSE,
         "ollama_linux": OLLAMA,
     }
     docker_deb = f"5:{DOCKER}-1~ubuntu.26.04~resolute"
     containerd_deb = f"{CONTAINERD}-1~ubuntu.26.04~resolute"
+    compose_deb = f"{DOCKER_COMPOSE}-1~ubuntu.26.04~resolute"
     assert guest["apt_versions"] == {
         "docker_ce": docker_deb,
         "docker_ce_cli": docker_deb,
         "containerd_io": containerd_deb,
+        "docker_compose_plugin": compose_deb,
     }
     digests = guest["ollama_linux_sha256"]
     assert digests.keys() == {OLLAMA_ARCHIVE}
@@ -160,13 +169,20 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     docker_text = _assert_has(
         adr,
         "Docker:",
-        f"The pins are Engine `{DOCKER}` and `containerd.io` `{CONTAINERD}`,",
+        f"The pins are Engine `{DOCKER}`, `containerd.io` `{CONTAINERD}`, "
+        f"and `docker-compose-plugin` `{DOCKER_COMPOSE}`,",
         f"`{docker_deb}` for `docker-ce` and `docker-ce-cli`, "
-        f"and `{containerd_deb}` for `containerd.io`.",
-        "installs the three packages with `--no-install-recommends`.",
+        f"`{containerd_deb}` for `containerd.io`, "
+        f"and `{compose_deb}` for `docker-compose-plugin`.",
+        f"unpatched high advisory (`{BUILDX_UNPATCHED_CVE}`, `{BUILDX_UNPATCHED_GHSA}`)",
+        "installs the four packages with `--no-install-recommends`.",
     )
-    assert _versions(docker_text) == {DOCKER, CONTAINERD}
-    assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {docker_deb, containerd_deb}
+    assert _versions(docker_text) == {DOCKER, CONTAINERD, DOCKER_COMPOSE}
+    assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {
+        docker_deb,
+        containerd_deb,
+        compose_deb,
+    }
     ollama_text = _assert_has(
         adr,
         "Ollama:",
@@ -178,6 +194,7 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
     for repo, tag, spdx, version in (
         ("moby/moby", f"docker-v{DOCKER}", "Apache-2.0", DOCKER),
         ("docker/cli", f"v{DOCKER}", "Apache-2.0", DOCKER),
+        ("docker/compose", f"v{DOCKER_COMPOSE}", "Apache-2.0", DOCKER_COMPOSE),
         ("containerd/containerd", f"v{CONTAINERD}", "Apache-2.0", CONTAINERD),
         ("ollama/ollama", f"v{OLLAMA}", "MIT", OLLAMA),
     ):
@@ -192,6 +209,18 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         f"The package `{docker_deb}` is the newest `docker-ce-cli` in the index.",
     ):
         assert fact in cli_status, f"Evidence row of docker/cli lacks: {fact}"
+    compose_sources, _, _, compose_status = _evidence_row(adr, "docker/compose")[1]
+    assert f"(https://github.com/docker/compose/commit/{DOCKER_COMPOSE_COMMIT})" in compose_sources
+    buildx_adv = f"https://github.com/docker/buildx/security/advisories/{BUILDX_UNPATCHED_GHSA}"
+    assert f"({buildx_adv})" in compose_sources
+    for fact in (
+        "Source of the package `docker-compose-plugin`.",
+        f"Released {DOCKER_COMPOSE_RELEASED}, past the cooldown of 7 days;",
+        f"commit `{DOCKER_COMPOSE_COMMIT}` of `{DOCKER_COMPOSE_COMMITTED}`.",
+        f"The package `{compose_deb}` (index SHA-256 `{DOCKER_COMPOSE_DEB_SHA256}`)",
+        f"`{BUILDX_UNPATCHED_GHSA}` (`{BUILDX_UNPATCHED_CVE}`, high)",
+    ):
+        assert fact in compose_status, f"Evidence row of docker/compose lacks: {fact}"
     checksums = f"(https://github.com/ollama/ollama/releases/download/v{OLLAMA}/sha256sum.txt)"
     assert checksums in _evidence_row(adr, "ollama/ollama")[1][0], "Checksums of another release"
 
@@ -414,6 +443,8 @@ def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) 
         ("apt_versions", "containerd_io", "2.4.3-2~ubuntu.26.04~resolute"),
         ("pins", "docker_ce_cli", "29.10.1"),
         ("apt_versions", "docker_ce_cli", "5:29.10.1-1~ubuntu.26.04~resolute"),
+        ("pins", "docker_compose_plugin", "5.8.0"),
+        ("apt_versions", "docker_compose_plugin", "5.8.0-1~ubuntu.26.04~resolute"),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256.upper()),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[:-1]),
         ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[::-1]),
@@ -478,11 +509,11 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("The pin is still `2.4.3`", "The pin is still `2.4.2`"),
         ("`v2.4.2` in Engine `29.10.2`", "`v2.4.2` in Engine `29.10.1`"),
         ("with the library at `2.4.4` or newer", "with the library at `2.4.3` or newer"),
-        ("download/v0.40.23/sha256sum.txt", "download/v0.40.22/sha256sum.txt"),
+        ("download/v0.40.24/sha256sum.txt", "download/v0.40.22/sha256sum.txt"),
         ("and Ollama below are pins.", "and Ollama below are candidates."),
-        ("30b5963` and not installed", f"30b5963` or `{'a' * 64}` and not installed"),
+        ("eef2245` and not installed", f"eef2245` or `{'a' * 64}` and not installed"),
         ("| [moby/moby](", f"{OLD_ROW}| [moby/moby]("),
-        ("| MIT | `0.40.23` |", "| MIT | `0.40.22` |"),
+        ("| MIT | `0.40.24` |", "| MIT | `0.40.22` |"),
         # The client has its own repository, so the evidence of moby/moby does not cover it.
         (
             "| [docker/cli](https://github.com/docker/cli/",
@@ -494,6 +525,12 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("of `2026-12-10T17:21:09Z`", "of `2026-12-20T17:21:09Z`"),
         ("made at `2026-12-10T19:00:14Z`", "made at `2026-12-20T19:00:14Z`"),
         ("is the newest `docker-ce-cli`", "is not the newest `docker-ce-cli`"),
+        ("(`CVE-2026-93325`, `GHSA-gwr2-q96m-6682`)", "(`CVE-2026-00000`, `GHSA-gwr2-q96m-6682`)"),
+        (
+            f"/commit/{DOCKER_COMPOSE_COMMIT}",
+            "/commit/0000000000000000000000000000000000000000",
+        ),
+        (DOCKER_COMPOSE_DEB_SHA256, "0" * 64),
         ("| Apache-2.0 | `29.10.2` | Checked 2026-12-25. Source", "| — | `29.10.2` | Source"),
         ("`CVE-2026-156994` (medium), and ", ""),
         ("and `CVE-2026-53490` (low)", "and `CVE-2026-53940` (low)"),
