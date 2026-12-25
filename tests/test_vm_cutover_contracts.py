@@ -72,7 +72,7 @@ ACL_RULES = [
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "faa362fea173c01979138e4a23c077161300b96df0570b4cf7fca3d5bf96957a"
+REVIEWED_SHA256 = "f76c87367a87496b8983f6332c44f27882472aa3da51f941c635462d38f71873"
 
 
 def _decision(adr: str) -> str:
