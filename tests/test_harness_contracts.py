@@ -2686,7 +2686,10 @@ HOST_BIND_CLAUSE = re.compile(
     rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
 )
 STALE_EXCEPTION_COUNT = re.compile(
-    r"sole exception|\b(?:only )?two\b(?: [\w-]+){0,3} license[ _]exceptions?",
+    r"sole exception"
+    r"|\b(?:one|two|both|four|five)\b(?: [\w-]+){0,3} license[ _]exceptions?"
+    r"|\blicense[ _]exceptions are the (?:only )?(?!three\b)\w+"
+    r"|\b(?:one|sole|three|four|five)\b(?: [\w-]+){0,2} host-bind exceptions?",
     re.IGNORECASE,
 )
 
@@ -2741,6 +2744,18 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             ".claude/agents/sota-architect.md",
             "",
             "only two license exceptions",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "The only license exceptions are the two named below.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Existing use of the two recorded license_exceptions.",
             "Stale exception count",
         ),
         ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
