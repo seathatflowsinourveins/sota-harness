@@ -15,3 +15,13 @@ id = "anthropic-oauth-token"
 description = "Anthropic OAuth access or refresh token"
 regex = '''sk-ant-(?:oat|ort)[0-9]{2}-[A-Za-z0-9_-]{20,}'''
 keywords = ["sk-ant-oat", "sk-ant-ort"]
+
+# The upstream rule knows only 36 letters and digits after ghs_. Since 2026 GitHub issues ghs_<app id>_<JWT>:
+# https://github.blog/changelog/2026-04-24-notice-about-upcoming-new-format-for-github-app-installation-tokens/
+[[rules]]
+id = "github-app-installation-token"
+description = "GitHub App installation token with an app ID and a JWT"
+regex = '''ghs_[A-Za-z0-9]+_eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'''
+# Skips a dummy such as eyJxxxxxxxx.xxxxxxxx.xxxxxxxx.
+entropy = 3.5
+keywords = ["ghs_"]

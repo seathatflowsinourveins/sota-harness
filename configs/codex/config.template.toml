@@ -13,4 +13,6 @@ max_goal_token_budget = 2000000
 
 [agents]
 default_subagent_model = "gpt-6.3-astra"
+# For a spawn that names no effort. Codex 0.179.0 also loads a misspelled value without an error.
+default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 6
