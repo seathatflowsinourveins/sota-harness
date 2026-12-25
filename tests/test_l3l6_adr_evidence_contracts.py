@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 
 from test_harness_contracts import (
     ALLOWED_HOSTS,
@@ -67,7 +68,7 @@ def parse_pin(package: str, version: str) -> Pin:
 
 @server.tool()
 def started_with() -> dict[str, list[str] | dict[str, str]]:
-    return {"args": sys.argv[1:], "env": dict(os.environ)}
+    return {"args": sys.argv[1:], "env": dict(os.environ), "network": network}
 """
 MCP_CLIENT = """
 import anyio
@@ -113,8 +114,13 @@ VERDICTS = {
     "rejected": "Rejected.",
     "non_osi_excluded": "Excluded.",
 }
+# The OSI-approved licenses in use here. A new upstream with another one has to be added.
 OSI_LICENSES = {"Apache-2.0", "MIT"}
-NON_OSI_LICENSES = {"BUSL-1.1", "Elastic-2.0"}
+# Every other upstream here has a `v` before the version in its release tags.
+TAGS_WITHOUT_V = {"dbos-inc/dbos-transact-py"}
+# Versions in a decision that the manifest doesn't have: promptfoo, the first context-mode release
+# under its new license, and the first xerj release with proprietary crates.
+OTHER_VERSIONS = {"L5": {"0.128.0"}, "L6": {"0.9.18", "rc.101"}}
 # The bullet of the decision that must name each upstream of such a list.
 DECISIONS = {
     "candidates_not_adopted": "- **Tracked Candidates (Not Adopted Yet):**",
@@ -122,7 +128,9 @@ DECISIONS = {
     "non_osi_excluded": "- **Excluded (Non-OSI):**",
 }
 LINK_RE = re.compile(r"\[([^\]]+)\]\((https://[^)\s]+)\)")
-VERSION_RE = re.compile(r"(?<![\d.])\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?(?![\d.])")
+VERSION_RE = re.compile(r"(?<![\d.])\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?(?!\.?\d)")
+# Also `rc.107` for `1.0.0-rc.107`, and a code span with only two numbers.
+SHORT_VERSION_RE = re.compile(r"(?<![\w.-])rc\.\d+|(?<=`)v?\d+\.\d+(?=`)")
 ADVISORY_RE = re.compile(r"\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3}|MAL-\d{4}-\d+)\b")
 UTC = r"`(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)`"
 COOLDOWN_RE = re.compile(rf"\(on PyPI {UTC}\)(?: clears the 7-day cooldown)? at {UTC}")
@@ -192,6 +200,7 @@ print(json.dumps(started))
     started = json.loads(output)
     assert set(started) == set(MCP_REVISIONS)
     for process in started.values():
+        assert process["network"] == []
         assert process["args"] == ["mcp", "--no-autostart", "--disable-feedback"]
         assert process["env"]["XERJ_URL"] == "http://127.0.0.1:9210"
         # The SDK passes on only a few harmless variables, so no key of the caller gets through.
@@ -214,27 +223,45 @@ def _local_search_errors(mcp_json: str, node_toml: str) -> set[str]:
     servers, node, errors = raw["mcpServers"], tomllib.loads(node_toml), set()
     if len(servers) > 3:
         errors.add("more than 3 servers")
-    for server in servers.values():
+    for name, server in servers.items():
+        if server.get("command") != name:
+            errors.add("other command")
         # `url` or `headers` would make it a remote server.
-        if server["type"] != "stdio" or set(server) != {"type", "command", "args", "env"}:
+        if server.get("type") != "stdio" or set(server) != {"type", "command", "args", "env"}:
             errors.add("not a stdio server")
-        texts = [server["command"], *server["args"], *server["env"].values()]
-        urls = [url for text in texts for url in re.findall(r"[a-z]+://\S*", text)]
-        if not all(map(_is_loopback, urls)):
+        texts = [
+            str(server.get("command")),
+            *server.get("args", []),
+            *server.get("env", {}).values(),
+        ]
+        urls = [url for text in texts for url in re.findall(r"(?i)[a-z][a-z0-9+.-]*://\S*", text)]
+        if not all(map(_is_loopback, urls)) or any(
+            re.search(r"\b0\.0\.0\.0\b|::(?!1)", x) for x in texts
+        ):
             errors.add("not loopback")
+        # A port can also be an argument of its own, such as `--port 9223`.
+        if FORBIDDEN_PORTS & {int(n) for text in texts for n in re.findall(r"\d+", text)}:
+            errors.add("broker port")
+    # With one variable alone or another folder, this repository shares its store with other lanes.
+    store = "${HOME}/.cache/cbm-sota-harness"
+    if servers["codebase-memory-mcp"]["env"] != {"CBM_CACHE_DIR": store, "CBM_RUNTIME_DIR": store}:
+        errors.add("shared store")
     xerj = servers["xerj"]
     if "--no-autostart" not in xerj["args"]:
         errors.add("autostart")
     if "--disable-feedback" not in xerj["args"]:
         errors.add("feedback")
     # Any other argument or variable could change the address, the key, or the transport.
-    if set(xerj["args"]) - {"mcp", "--no-autostart", "--disable-feedback"}:
+    if xerj["args"][:1] != ["mcp"] or set(xerj["args"][1:]) - {
+        "--no-autostart",
+        "--disable-feedback",
+    }:
         errors.add("other argument")
     if set(xerj["env"]) != {"XERJ_URL"}:
         errors.add("other variable")
     # The node of ADR-0006, and not the one on port 9200 that other workspaces share.
     bind, port = re.findall(r"--(?:bind|port) (\S+)", XERJ_INSTALL)
-    if xerj["env"]["XERJ_URL"] != f"http://{bind}:{port}":
+    if xerj["env"].get("XERJ_URL") != f"http://{bind}:{port}":
         errors.add("other node")
     # Every other table could send text away, such as [wal_tap], [cluster], and [storage].
     if set(node) != {"embedding", "rerank"}:
@@ -243,12 +270,17 @@ def _local_search_errors(mcp_json: str, node_toml: str) -> set[str]:
     rerank = node.get("rerank", {})
     if set(rerank) != {"enabled"} or rerank["enabled"] is not False:
         errors.add("rerank")
-    # Any other mode can download a model.
-    embedding = node["embedding"]
+    # Any other mode can download a model, and any other endpoint can get the text of the files.
+    local, embedding = MANIFEST["frontier_models"], node["embedding"]
     if embedding.get("mode") != "proxy" or "api_key" in embedding:
         errors.add("embedding mode or key")
     if not _is_loopback(embedding.get("default_endpoint", "")):
         errors.add("not loopback")
+    if (embedding.get("default_endpoint"), embedding.get("default_model")) != (
+        f"{local['local_embedding_endpoint']}/v1/embeddings",
+        local["local_embedding_only"],
+    ):
+        errors.add("other embedder")
     return errors
 
 
@@ -274,8 +306,22 @@ def test_l6_tracked_search_configs_stay_local() -> None:
             {"not a stdio server"},
         ),
         ('"command": "xerj"', '"url": "x", "command": "xerj"', {"not a stdio server"}),
+        ('"command": "xerj"', '"command": "xerj-mcp"', {"other command"}),
+        ('"args": [],', '"args": ["--cdp-port", "9223"],', {"broker port"}),
+        ('"args": [],', '"args": ["--host", "0.0.0.0"],', {"not loopback"}),
+        ('"args": [],', '"args": ["HTTPS://example.org"],', {"not loopback"}),
         ("127.0.0.1:9210", "127.0.0.1:9200", {"other node"}),
-        ("127.0.0.1:9210", "127.0.0.1:9223", {"other node", "not loopback"}),
+        ("127.0.0.1:9210", "127.0.0.1:9223", {"other node", "not loopback", "broker port"}),
+        (
+            '"mcp",\n        "--no-autostart",',
+            '"--no-autostart",\n        "mcp",',
+            {"other argument"},
+        ),
+        (
+            '"CBM_RUNTIME_DIR": "${HOME}/.cache/cbm-sota-harness"',
+            '"CBM_RUNTIME_DIR": "/tmp"',
+            {"shared store"},
+        ),
         ("127.0.0.1:9210", "192.0.2.1:9210", {"other node", "not loopback"}),
         ("127.0.0.1:9210", "localhost:9210", {"other node", "not loopback"}),
         ("127.0.0.1:9210", "127.0.0.1:9210@example.org", {"other node", "not loopback"}),
@@ -300,7 +346,9 @@ def test_l6_a_changed_mcp_entry_is_refused(old: str, new: str, error: set[str]) 
         ("enabled = false", "enabled = false\n[wal_tap]\nenabled = true", {"other table"}),
         ('mode = "proxy"', 'mode = "auto"', {"embedding mode or key"}),
         ('mode = "proxy"', 'mode = "proxy"\napi_key = "x"', {"embedding mode or key"}),
-        ("http://127.0.0.1:11434", "https://api.example.org", {"not loopback"}),
+        ("http://127.0.0.1:11434", "https://api.example.org", {"not loopback", "other embedder"}),
+        ("127.0.0.1:11434", "127.0.0.1:20128", {"other embedder"}),
+        ('default_model = "embeddinggemma-2:740m"', "", {"other embedder"}),
     ],
 )
 def test_l6_a_changed_xerj_node_is_refused(old: str, new: str, error: set[str]) -> None:
@@ -333,18 +381,56 @@ def _versions(name: str, layer: dict[str, Any]) -> dict[str, str]:
     return {VERSIONED[name].get(key, key): version for key, version in versions.items()}
 
 
-def _license_is_right(cell: str, key: str, exception: dict[str, str] | None, stated: str) -> bool:
-    """Check a license cell. `stated` is the license that the decision gives, if there is one."""
-    spdx = re.split(r"[ ,;]", cell)[0]
-    if stated in OSI_LICENSES | NON_OSI_LICENSES and spdx != stated:
+def _tag(upstream: str, version: str) -> str:
+    return version if upstream in TAGS_WITHOUT_V else f"v{version}"
+
+
+def _is_spdx(text: str) -> bool:
+    try:
+        return canonicalize_license_expression(text) == text
+    except InvalidLicenseExpression:
         return False
-    if key == "rejected":
-        return True
-    if key == "non_osi_excluded":
-        return spdx in NON_OSI_LICENSES
+
+
+def _stated_licenses(prose: str, names: dict[str, str]) -> dict[str, set[str]]:
+    """Return the license that the prose gives for each upstream.
+
+    It is in a parenthesis that starts with the name of the upstream, or that follows the name or
+    its version. The first code span there counts, or the second one after a requirement such as
+    `mcp>=2`, even if it is misspelled. So does every valid SPDX identifier.
+    """
+    stated: dict[str, set[str]] = {}
+    for match in re.finditer(
+        r"(?:`([^`]+)`\**(?: `v?\d[^`]*`)? \(|\(`([^`]+)`, )([^()]*)\)", prose
+    ):
+        upstream = names.get((match[1] or match[2]).casefold())
+        if upstream:
+            found = {word for word in re.split(r"[ ,;`]+", match[3]) if _is_spdx(word)}
+            first = re.match(r"(?:`[^`]*[<>=][^`]*`, )?`([A-Za-z][\w.+ -]*)`", match[3])
+            if first and first[1].split()[0].casefold() not in names:
+                found.add(first[1])
+            stated.setdefault(upstream, set()).update(found)
+    return stated
+
+
+def _license_is_right(
+    cell: str, key: str, exception: dict[str, str] | None, stated: set[str]
+) -> bool:
+    """Check a license cell, which starts with an SPDX identifier and can name more of them."""
+    words = [word for word in re.split(r"[ ,;()]+", cell) if word]
+    found = [word for word in words if _is_spdx(word)]
+    if found[:1] != words[:1] or stated - set(found[:1]):
+        return False
     if exception:
-        return spdx == exception["source_spdx"] and "proprietary" in cell
-    return spdx in OSI_LICENSES
+        return found == [exception["source_spdx"]] and "proprietary" in cell
+    if key == "non_osi_excluded":
+        return not OSI_LICENSES & set(found)
+    if key == "rejected":
+        # The decision must say so if an upstream has no OSI-approved license at all.
+        return bool(stated or OSI_LICENSES & set(found))
+    # Any other word that isn't plain prose could be a misspelled or unknown license.
+    unknown = [word for word in set(words) - set(found) if not re.fullmatch("[a-z]+", word)]
+    return set(found) <= OSI_LICENSES and not unknown
 
 
 def _evidence_errors(adr: str, name: str, layer: dict[str, Any]) -> set[str]:
@@ -353,8 +439,14 @@ def _evidence_errors(adr: str, name: str, layer: dict[str, Any]) -> set[str]:
     listed = {up.casefold(): (up, key) for key in VERDICTS for up in layer.get(key, [])}
     versions, exceptions = _versions(name, layer), layer.get("license_exceptions", {})
     errors = {f"unknown version: {up}" for up in versions if up.casefold() not in listed}
+    every = [up for key in VERDICTS for up in layer.get(key, [])]
+    errors |= {f"listed twice: {up}" for up in every if every.count(up) > 1}
     decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0].splitlines()
-    seen = []
+    # The prose can shorten a name to the repository or to the name of the package.
+    names = {alias: up for up in every for alias in (up.casefold(), up.casefold().split("/")[-1])}
+    names |= {alias.replace("_", "-"): up for alias, up in VERSIONED[name].items()}
+    stated = _stated_licenses(adr.partition("\n## Consequences\n")[0], names)
+    seen, licenses, documents = [], {}, []
     for first, license_cell, version, status in _evidence_rows(adr):
         link = LINK_RE.match(first)
         assert link, f"The row must start with a link: {first}"
@@ -365,25 +457,39 @@ def _evidence_errors(adr: str, name: str, layer: dict[str, Any]) -> set[str]:
             # A row about a document has words as its name, and not `owner/repository`.
             if " " not in text:
                 errors.add(f"not in the manifest: {text}")
-            if version != "—" and version.strip("`") not in versions.values():
+            # Its version is the one of the repository that it links to, if that has a version.
+            repository = "/".join(urlsplit(url).path.split("/")[1:3])
+            pin = versions.get(repository)
+            if version != (f"`{pin}`" if pin else "—"):
                 errors.add(f"version: {text}")
+            documents.append((text, repository, license_cell))
             continue
         upstream, key = found
         seen.append(upstream)
+        licenses[upstream] = license_cell.split()[0]
         pin = versions.get(upstream)
         if not status.startswith(VERDICTS[key]):
             errors.add(f"verdict: {upstream}")
         if version != (f"`{pin}`" if pin else "—"):
             errors.add(f"version: {upstream}")
-        if pin and not re.fullmatch(rf"https://github\.com/{text}/releases/tag/v?{pin}", url):
+        page = f"https://github.com/{text}"
+        if pin and url != f"{page}/releases/tag/{_tag(upstream, pin)}":
             errors.add(f"release link: {upstream}")
-        elif "/" in text and not f"{url}/".startswith(f"https://github.com/{text}/"):
+        elif "/" in text and not f"{url}/".startswith(f"{page}/"):
             errors.add(f"other repository: {upstream}")
-        stated = re.search(rf"`{re.escape(upstream)}` \(`([^`]+)`", "\n".join(decision))
         exception = exceptions.get(text.split("/")[-1])
-        if not _license_is_right(license_cell, key, exception, stated[1] if stated else ""):
+        if not _license_is_right(license_cell, key, exception, stated.get(upstream, set())):
             errors.add(f"license: {upstream}")
     errors |= {f"{seen.count(up)} rows: {up}" for up, _ in listed.values() if seen.count(up) != 1}
+    # A document has the license of its repository.
+    errors |= {f"license: {text}" for text, up, cell in documents if licenses.get(up, cell) != cell}
+    # Many statements in a decision are about the behavior of one version. After an update, each has
+    # to be checked again.
+    allowed = {*versions.values(), *OTHER_VERSIONS.get(name, set())}
+    allowed |= {version.partition("-")[2] for version in versions.values()}
+    text = "\n".join(decision)
+    others = {*VERSION_RE.findall(text), *SHORT_VERSION_RE.findall(text)} - allowed
+    errors |= {f"other version in the decision: {version}" for version in others}
     for key, start in DECISIONS.items():
         named = {
             n for line in decision if line.startswith(start) for n in re.findall("`([^`]+)`", line)
@@ -395,24 +501,30 @@ def _evidence_errors(adr: str, name: str, layer: dict[str, Any]) -> set[str]:
             for n in named - set(layer.get(key, []))
             if "/" in n or n.casefold() in listed
         }
+    # Outside these bullets, the decision names only what is adopted.
+    rest = "\n".join(line for line in decision if not line.startswith(tuple(DECISIONS.values())))
+    for up, key in listed.values():
+        if (f"`{up}`" in rest) is not (key == "winners"):
+            errors.add(f"{'not ' if key == 'winners' else ''}in the adoption: {up}")
     urls = [url for _, url in LINK_RE.findall(adr)]
     for upstream, pin in versions.items():
         lines = [line for line in decision if f"`{upstream}`" in line]
         if {found for line in lines for found in VERSION_RE.findall(line)} != {pin}:
             errors.add(f"version in the decision: {upstream}")
         # After an update, a link to the source of the old version no longer proves anything.
-        tags = {
-            m[1]
-            for u in urls
-            if (m := re.match(rf"https://github\.com/{upstream}/blob/v?([^/]+)/", u))
-        }
-        errors |= {f"link to the source of {tag}: {upstream}" for tag in tags - {pin}}
+        source = f"https://github.com/{upstream}/blob/"
+        tags = {url.removeprefix(source).split("/")[0] for url in urls if url.startswith(source)}
+        errors |= {f"link to {tag}: {upstream}" for tag in tags - {_tag(upstream, pin)}}
     # Without a link to its own page, a reader can't check an advisory.
     linked = set(ADVISORY_RE.findall(" ".join(urls)))
     errors |= {f"no link: {advisory}" for advisory in set(ADVISORY_RE.findall(adr)) - linked}
     cooldown = datetime.timedelta(days=MANIFEST["lockfile_cooldown_days"])
     dates = [tuple(map(datetime.datetime.fromisoformat, pair)) for pair in COOLDOWN_RE.findall(adr)]
-    if len(dates) != adr.count("(on PyPI") or any(end - start != cooldown for start, end in dates):
+    # Neither a cooldown without the time of the upload nor the reverse can be checked.
+    rest = COOLDOWN_RE.sub("", adr).casefold()
+    if {"cooldown", "(on pypi"} & set(re.findall(r"cooldown|\(on pypi", rest)) or any(
+        end - start != cooldown for start, end in dates
+    ):
         errors.add("cooldown")
     return errors
 
@@ -426,6 +538,10 @@ def _pins(name: str) -> dict[str, str]:
     return _versions(name, MANIFEST["layers"][name])
 
 
+def _stale(upstream: str) -> set[str]:
+    return {f"version in the decision: {upstream}", "other version in the decision: 0.0.1"}
+
+
 TEMPORAL = (
     "| [temporalio/temporal](https://github.com/temporalio/temporal) | MIT | — | Candidate, not"
 )
@@ -437,7 +553,8 @@ CBM, XERJ = _pins("L6")["DeusData/codebase-memory-mcp"], _pins("L6")["xerj-org/x
 
 
 # The versions come from the manifest and the rows are matched without their dates, so that an
-# update of a pin or a new check of the evidence doesn't break these cases.
+# update of a pin or a new check of the evidence doesn't break these cases. If an upstream moves to
+# another list, the cases that name it have to change too.
 @pytest.mark.parametrize(
     ("name", "old", "new", "errors"),
     [
@@ -486,25 +603,25 @@ CBM, XERJ = _pins("L6")["DeusData/codebase-memory-mcp"], _pins("L6")["xerj-org/x
             "L3_L4",
             f"[openai]>={SLIM}`",
             "[openai]>=0.0.1`",
-            {"version in the decision: pydantic/pydantic-ai"},
+            _stale("pydantic/pydantic-ai"),
         ),
         (
             "L3_L4",
             f"`dbos>={DBOS}`",
             "`dbos>=0.0.1`",
-            {"version in the decision: dbos-inc/dbos-transact-py"},
+            _stale("dbos-inc/dbos-transact-py"),
         ),
         (
             "L5",
             f"`mcp>={MCP}`",
             "`mcp>=0.0.1`",
-            {"version in the decision: modelcontextprotocol/python-sdk"},
+            _stale("modelcontextprotocol/python-sdk"),
         ),
         (
             "L5",
             f"** `v{GATEWAY}` (",
             "** `v0.0.1` (",
-            {"version in the decision: agentgateway/agentgateway"},
+            _stale("agentgateway/agentgateway"),
         ),
         (
             "L5",
@@ -523,22 +640,136 @@ CBM, XERJ = _pins("L6")["DeusData/codebase-memory-mcp"], _pins("L6")["xerj-org/x
             "L5",
             f"blob/v{GATEWAY}/schema/config.md",
             "blob/v0.0.1/schema/config.md",
-            {"link to the source of 0.0.1: agentgateway/agentgateway"},
+            {"link to v0.0.1: agentgateway/agentgateway"},
         ),
         (
             "L6",
             f"(`MIT`, observed `{CBM}`)",
             "(`MIT`, observed `0.0.1`)",
-            {"version in the decision: DeusData/codebase-memory-mcp"},
+            _stale("DeusData/codebase-memory-mcp"),
         ),
         (
             "L6",
             f"engine source, observed `{XERJ}`)",
             "engine source, observed `0.0.1`)",
-            {"version in the decision: xerj-org/xerj"},
+            _stale("xerj-org/xerj"),
         ),
         ("L6", "; proprietary model crates in the prebuilt binary", "", {"license: xerj-org/xerj"}),
         ("L6", "| Elastic-2.0 | — |", "| MIT | — |", {"license: mksglu/context-mode"}),
+        (
+            "L3_L4",
+            f"(`dbos>={DBOS}`, `MIT`)",
+            f"(`dbos>={DBOS}`, `BUSL-1.1`)",
+            {"license: dbos-inc/dbos-transact-py"},
+        ),
+        (
+            "L3_L4",
+            f"| MIT | `{SLIM}` |",
+            f"| Apache-2.0 | `{SLIM}` |",
+            {"license: pydantic/pydantic-ai"},
+        ),
+        (
+            "L3_L4",
+            "**`pydantic-ai-slim` (`MIT`)",
+            "**`pydantic-ai-slim` (`MITT`)",
+            {"license: pydantic/pydantic-ai"},
+        ),
+        (
+            "L3_L4",
+            "langchain-ai/langchain) | MIT |",
+            "langchain-ai/langchain) | BUSL-1.1 |",
+            {"license: langchain"},
+        ),
+        (
+            "L5",
+            "| MIT, moving to Apache-2.0 |",
+            "| MIT, moving to BUSL-1.1 |",
+            {"license: modelcontextprotocol/typescript-sdk"},
+        ),
+        (
+            "L6",
+            f"because `{XERJ.partition('-')[2] or XERJ}` does",
+            "because `rc.1` does",
+            {"other version in the decision: rc.1"},
+        ),
+        (
+            "L5",
+            f"admin port of `{GATEWAY}` has",
+            "admin port of `1.7` has",
+            {"other version in the decision: 1.7"},
+        ),
+        (
+            "L6",
+            "(`MIT`, observed",
+            "(BUSL-1.1, observed",
+            {"license: DeusData/codebase-memory-mcp"},
+        ),
+        (
+            "L5",
+            "| MIT, moving to Apache-2.0 | — |",
+            "| MIT, moving to BSL-1.1 | — |",
+            {"license: modelcontextprotocol/typescript-sdk"},
+        ),
+        (
+            "L6",
+            f"check out `v{XERJ}`",
+            "check out `v0.0.1`",
+            {"other version in the decision: 0.0.1"},
+        ),
+        (
+            "L6",
+            "docs/RERANK.md?plain=1#L92) | Apache-2.0 |",
+            "docs/RERANK.md?plain=1#L92) | MIT |",
+            {"license: XERJ rerank switch"},
+        ),
+        (
+            "L3_L4",
+            "(`restatedev/restate`, `BUSL-1.1`)",
+            "(`restatedev/restate`, `MIT`)",
+            {"license: restatedev/restate"},
+        ),
+        (
+            "L5",
+            f"`v{GATEWAY}` (`Apache-2.0`)",
+            f"`v{GATEWAY}` (`MIT`)",
+            {"license: agentgateway/agentgateway"},
+        ),
+        (
+            "L5",
+            ", `modelcontextprotocol/typescript-sdk` v2",
+            "",
+            {"not in the adoption: modelcontextprotocol/typescript-sdk"},
+        ),
+        (
+            "L5",
+            "- **Tracked Candidates (Not",
+            "- Use `a2aproject/A2A`.\n- **Tracked Candidates (Not",
+            {"in the adoption: a2aproject/A2A"},
+        ),
+        (
+            "L3_L4",
+            f"/releases/tag/v{SLIM})",
+            f"/releases/tag/v{SLIM.replace('.', '-', 1)})",
+            {"release link: pydantic/pydantic-ai"},
+        ),
+        (
+            "L3_L4",
+            f"/releases/tag/{DBOS})",
+            f"/releases/tag/v{DBOS})",
+            {"release link: dbos-inc/dbos-transact-py"},
+        ),
+        (
+            "L6",
+            f"/releases/tag/v{XERJ})",
+            f"/releases/tag/v{XERJ.replace('.', '-', 1)})",
+            {"release link: xerj-org/xerj"},
+        ),
+        (
+            "L6",
+            f"docs/RERANK.md?plain=1#L92) | Apache-2.0 | `{XERJ}` |",
+            f"docs/RERANK.md?plain=1#L92) | Apache-2.0 | `{CBM}` |",
+            {"version: XERJ rerank switch"},
+        ),
         ("L6", "| Web standard | — |", "| Web standard | `0.0.1` |", {"version: Fetch standard"}),
     ],
 )
@@ -560,6 +791,7 @@ def test_a_changed_adr_is_refused(name: str, old: str, new: str, errors: set[str
             {"cooldown"},
         ),
         ("(on PyPI `2026-12-18T16:52:48Z`) is new.", {"cooldown"}),
+        ("clears the 7-day cooldown at `2026-12-25T16:52:48Z`.", {"cooldown"}),
     ],
 )
 def test_a_wrong_cooldown_is_refused(claim: str, errors: set[str]) -> None:
@@ -579,9 +811,10 @@ def test_a_wrong_cooldown_is_refused(claim: str, errors: set[str]) -> None:
                     "version",
                     "release link",
                     "version in the decision",
-                    f"link to the source of {MCP}",
+                    f"link to v{MCP}",
                 )
-            },
+            }
+            | {f"other version in the decision: {MCP}"},
         ),
         (
             "L5",
