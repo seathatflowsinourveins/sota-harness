@@ -1,11 +1,13 @@
 """Contracts between the evidence in ADR-0001 and ADR-0002 and the pins it documents.
 
-They work offline. Whatever follows from UPSTREAM_MANIFEST.toml, mise.toml, mise.lock, or
-pyproject.toml is built here and compared as a whole: the cells of a table with their links, and
-in the Decision Outcome the pins, roles, settings, and CLI releases.
+They work offline. They build these things from UPSTREAM_MANIFEST.toml, mise.toml, mise.lock, and
+pyproject.toml, and compare them as a whole: the cells of a table with their links, each version
+that directly follows the name of a pinned tool, of Python, or of a CLI, each tag in a link to
+their repositories, each name of a model with its role, and the settings in the Decision Outcome.
 
-The review has to judge the rest: whether a linked page supports its sentence, whether a date or
-license is right, whether a newer release or advisory exists, and what the prose says beyond that.
+The review has to judge the rest: whether a linked page exists and supports its sentence, whether
+a date or license is right, whether a newer release or advisory exists, and what the prose says
+beyond that.
 """
 
 import copy
@@ -92,6 +94,12 @@ CANDIDATES = {
     EMBEDDINGS: {"local_embedding_only": "**Adopted.** "},
 }
 LINK = re.compile(r"\[([^\[\]]*)\]\(([^()\s]*)\)")
+# The GitHub addresses that the ADRs may link. No part of one can be missing.
+GITHUB = re.compile(
+    r"https://github\.com/[\w.-]+/[\w.-]+(?:/releases/tag/[^/?#]+|/blob/[^/?#]+(?:/[^/?#]+)+"
+    r"|/tree/[^/?#]+(?:/[^/?#]+)*|/compare/[^/?#]+?\.\.\.[^/?#]+"
+    r"|/security/advisories(?:/GHSA-[\w-]+)?)?(?:#[\w-]+)?"
+)
 REFUSED = (AssertionError, KeyError, ValueError)
 
 
@@ -144,8 +152,28 @@ def _release(label: str, slug: str, tag: str) -> str:
     return f"[{label}](https://github.com/{slug}/releases/tag/{tag})"
 
 
+def _version(text: str) -> Version:
+    version = Version(text)
+    # Version also reads `v1.2` and `1.02`.
+    assert str(version) == text, f"Malformed version: {text!r}"
+    return version
+
+
+def _versions_of(name: str, text: str) -> set[str]:
+    """Return whatever stands where the version of `name` belongs, also if it is malformed.
+
+    That is directly after the name, as in `AGY 1.6.1` or `uv` (`0.14.0`). If the next word has a
+    digit, everything up to the end of the code counts as the version.
+    """
+    return set(re.findall(rf"{re.escape(name)}[`\s(*]*([^`\s()]*\d[^`]*)`", text))
+
+
+def _python_page(version: str) -> str:
+    return f"https://www.python.org/downloads/release/python-{version.replace('.', '')}/"
+
+
 def _tags(text: str, slug: str) -> set[str]:
-    """Return every tag of the repository that the text links, for a release or for a file."""
+    """Return every tag of the repository that the text links. `_check_links` refuses no tag."""
     link = rf"https://github\.com/{re.escape(slug)}/(?:blob|tree|releases/tag)/([^/()\s]+)"
     return set(re.findall(link, text))
 
@@ -163,14 +191,35 @@ def _settings(text: str) -> set[str]:
     return set(re.findall(r"`([a-z][\w.-]*\s*=[^`]*)`", text))
 
 
+def _check_code(adr: str, known: set[str]) -> None:
+    """Refuse code that is left open, is empty, or is only almost a known name."""
+    visible = HIDDEN_MARKDOWN_RE.sub(" ", adr)
+    for line in visible.splitlines():
+        assert line.count("`") % 2 == 0 and "``" not in line, f"Open or empty code: {line}"
+    for code in re.findall(r"`([^`\n]+)`", visible):
+        assert code == code.strip(), f"Something is missing: {code!r}"
+        # This is a typo, such as `cluade-opus-5-6`.
+        assert code in known or not get_close_matches(code, known, 1, 0.81), code
+
+
 def _check_links(adr: str) -> None:
     """Check each link on its own, so that a good one can't hide a broken one."""
     visible = HIDDEN_MARKDOWN_RE.sub(" ", adr)
-    for text, url in LINK.findall(visible):
+    links = LINK.findall(visible)
+    known = {slug for slug, _ in TOOLS.values()} | {slug for *_, slug, _ in CLIS}
+    slugs = known | {"/".join(url.split("/")[3:5]) for _, url in links if "//github.com/" in url}
+    for text, url in links:
         if url.startswith("ADR-"):
             assert (REPO_ROOT / "docs/adrs" / url.partition("#")[0]).is_file(), url
             continue
         assert EVIDENCE_CITATION_RE.match(url), f"Not an https:// link: [{text}]({url})"
+        host, *path = url.removeprefix("https://").split("/")
+        assert "" not in path[:-1], f"A part of the address is missing: {url}"
+        # A name that is only almost right, such as `gihub.com` or `jdx/mse`, is a typo.
+        if host.startswith("github.com") or get_close_matches(host, ["github.com"], 1, 0.85):
+            assert GITHUB.fullmatch(url), f"Not a complete GitHub address: {url}"
+            slug = "/".join(path[:2])
+            assert slug in known or not get_close_matches(slug, slugs - {slug}, 1, 0.87), url
         if re.fullmatch(r"(?:GHSA|CVE)-[\w-]+", text):
             assert re.split(r"[/=]", url.rstrip("/"))[-1] == text, f"{text} links {url}"
     numbers = {path.name[:8] for path in (REPO_ROOT / "docs/adrs").glob("ADR-*.md")}
@@ -192,8 +241,8 @@ def _evidence(adr: str, required: set[str], optional: set[str]) -> dict[str, lis
             assert name == ARTIFACTS or LINK.search(" ".join(row.values())), row
             if (spdx := row.get("License")) is not None:
                 assert canonicalize_license_expression(spdx) == spdx, row
-                pages = re.findall(r"//spdx\.org/licenses/([\w.-]+)\.html", " ".join(row.values()))
-                assert set(pages) <= set(spdx.split(" OR ")), row
+                pages = re.findall(r"//spdx\.org/licenses/([^)]+)", " ".join(row.values()))
+                assert set(pages) <= {f"{part}.html" for part in spdx.split(" OR ")}, row
             for day in (row[column] for column in ("Released", "Created") if column in row):
                 assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day, re.ASCII), row
                 assert _time(f"{day}T00:00:00Z") <= checked, row
@@ -223,7 +272,8 @@ def _check_newer(row: Row, tags: dict[str, str], checked: datetime) -> str:
     [name] = [name for name, (slug, _) in TOOLS.items() if f"github.com/{slug}/" in row["Release"]]
     slug, spdx = TOOLS[name]
     [tag] = _tags(row["Release"], slug)
-    assert Version(tag) > Version(tags[name]), row
+    assert tag.startswith("v") == tags[name].startswith("v"), row
+    assert _version(tag.removeprefix("v")) > Version(tags[name]), row
     label = f"{slug.partition('/')[2]} {tag.removeprefix('v')}"
     assert (row["Release"], row["License"]) == (_release(label, slug, tag), spdx), row
     # Once a release is cooled, waiting is no longer a reason to leave it out.
@@ -245,19 +295,23 @@ def _check_advisories(rows: list[Row], pins: dict[str, str], checked: datetime) 
             [published] = re.findall(r"^Published (\S+)\. ", row["Effect here"])
             assert _time(published) <= checked, row
         else:
-            digits = pins["python"].replace(".", "")
-            page = f"https://www.python.org/downloads/release/python-{digits}/"
+            pin, effect = pins["python"], row["Effect here"]
+            minor = pin.rpartition(".")[0]
             assert re.sub(r"^(?:CVEs|More CVEs) in ", "", row["Advisory"]) in {
-                f"Python `{pins['python']}`",
-                f"[Python `{pins['python']}`]({page})",
+                f"Python `{pin}`",
+                f"[Python `{pin}`]({_python_page(pin)})",
             }, row
             # The commit that the advisories cover, also as the start of the list of fixes.
-            commits = re.findall(r"(?:`|/compare/)v([^`\s]+?)(?:`|\.\.\.)", row["Effect here"])
-            assert set(commits) <= {pins["python"]}, row
+            assert set(re.findall(r"commit of `([^`]*)`", effect)) <= {f"v{pin}"}, row
+            fixes = f"https://github.com/python/cpython/compare/v{pin}...{minor}"
+            assert {url for _, url in LINK.findall(effect) if "/compare/" in url} <= {fixes}, row
+            assert set(re.findall(r"(?:the|no) `([^`]*)` (?:branch|release)", effect)) <= {minor}
+            for version in re.findall(r"`([\d.,][^`]*)`", effect):
+                assert version in {pin, minor} or _version(version) > Version(pin), row
         affected.add(name)
         unfixed = {"No release", f"No `{pins['python'].rpartition('.')[0]}` release"}
         fixed = row["Fixed in"]
-        assert fixed in unfixed or Version(pins[name]) < Version(fixed.strip("`")), row
+        assert fixed in unfixed or Version(pins[name]) < _version(fixed.strip("`")), row
     return affected
 
 
@@ -294,12 +348,6 @@ def _check_rejected(rows: list[Row], rejected: list[str], adr: str) -> None:
             assert version == f"`{tag.removeprefix('v')}`", row
             assert _time(published) <= _checked(adr), row
     assert names == rejected
-
-
-def _python_versions(text: str) -> set[Version]:
-    """Return every patch release that the text names: `3.13.18`, `v3.13.18`, or in a link."""
-    text = re.sub(r"/release/python-3(\d\d)(\d+)", r"`3.\1.\2`", text)
-    return {Version(v) for v in re.findall(r"(?:`v?|/compare/v)(3\.\d\d\.\d+)", text)}
 
 
 def _check_l0(adr: str, manifest: dict[str, Any]) -> None:
@@ -347,10 +395,11 @@ def _check_l0(adr: str, manifest: dict[str, Any]) -> None:
     _check_rejected(tables[REJECTED_TOOLS], layer["rejected"], adr)
 
     # Only the rows of newer releases may link another tag of a pinned tool.
-    current = adr
+    current, latest = adr, {name: Version(tag) for name, tag in tags.items()}
     for row in tables.get(NEWER, []):
         name = _check_newer(row, tags, checked)
         [tag] = _tags(row["Release"], TOOLS[name][0])
+        latest[name] = max(latest[name], Version(tag))
         for cell in (row["Release"], row["Decision"]):
             current = current.replace(cell, cell.replace(f"/{tag}", f"/{tags[name]}"))
     for name, tag in tags.items():
@@ -358,17 +407,27 @@ def _check_l0(adr: str, manifest: dict[str, Any]) -> None:
     for name, pin in layer["pins"].items():
         # The text names a pin as `uv` (`0.14.0`) once and as `uv` `0.14.0` after that.
         assert f"`{name}` (`{pin}`" in decision, f"Missing {name} {pin} in the decision"
-        named = re.findall(rf"`{name}`? \(?`?v?(\d+\.[\w.-]*\w)", decision)
-        assert set(named) == {pin}, f"Another version of {name} in the decision: {named}"
+        named = _versions_of(f"`{name}`", decision)
+        assert named == {pin}, f"Another version of {name} in the decision: {named}"
+        # Only the rest of the ADR may also name a release that is newer than the pin.
+        for version in _versions_of(f"`{name}`", adr) - {pin}:
+            assert Version(pin) < _version(version) <= latest[name], f"{name} {version}"
+    # A version that directly follows other code follows the wrong name.
+    assert set(re.findall(r"`([^`\n]+)` \(?`[\d.,]+`", adr)) <= set(layer["pins"])
     assert f"({' + '.join(f'`{name}`' for name in layer['winners'])})" in adr
 
     # The decision names the locked build and its time. The evidence may name a newer Python too.
     [build] = [row for row in tables[ADOPTED] if row["Version"] == f"`{pins['python']}`"]
     published = build["Published (UTC)"]
     assert f"The locked build `{tags['python']}` (published `{published}`)" in decision
-    assert set(re.findall(r"`(\d{7,})`", decision + build["Proof / status"])) == {tags["python"]}
+    named = re.findall(r"build,? `([^`]*)`|`(\d{7,})`", decision + build["Proof / status"])
+    assert {tag for pair in named for tag in pair if tag} == {tags["python"]}, named
     assert set(re.findall(r"Python `([^`]*)`", decision)) == {pins["python"]}
-    assert _python_versions(decision) == {Version(pins["python"])}
+    assert set(re.findall(r"`v?(3\.\d+\.[^`]*)`", decision)) == {pins["python"]}
+    page, links = _python_page(pins["python"]), LINK.findall(adr)
+    assert f"]({page})" in decision, "The decision does not link the release of the locked Python"
+    releases = re.compile(r"//(?:www\.)?python\.org/|/downloads/|/python-\d")
+    assert {url for _, url in links if releases.search(url)} == {page}
     # A time after the word "published" is that of a release. Any other one ends a cooldown.
     started = {row["Published (UTC)"] for row in tables[ADOPTED]}
     ended = {row["Cooled (UTC)"] for row in tables[ADOPTED]}
@@ -383,6 +442,8 @@ def _check_l0(adr: str, manifest: dict[str, Any]) -> None:
     assert _settings(decision) == {quoted[key] for key in needed}
     assert settings["minimum_release_age"] == f"{COOLDOWN.days}d"
     assert settings["exclude-newer"] == f"{COOLDOWN.days} days"
+    assert set(re.findall(r"\b(\d+)[ -]?d(?:ays?)?\b", adr)) == {str(COOLDOWN.days)}
+    _check_code(adr, {*TOOLS, *settings, *quoted.values()})
     platforms = ", ".join(f"`{name}`" for name in settings["lockfile_platforms"])
     assert f"per-platform checksums ({platforms}) recorded in `mise.lock`" in decision
     marks = [re.findall(r"'(\w+)'", mark) for mark in settings["environments"]]
@@ -391,8 +452,8 @@ def _check_l0(adr: str, manifest: dict[str, Any]) -> None:
 
     exceptions = {name: spdx for name, (_, spdx) in TOOLS.items() if not _is_osi(spdx)}
     assert exceptions == {name: e["spdx"] for name, e in layer["license_exceptions"].items()}
-    assert set(re.findall(r"`(CC[\w.-]+)`", adr)) <= set(exceptions.values())
-    excepted = re.findall(r"(?:licensed except|exception for|covers) `([\w-]+)`", adr)
+    assert set(re.findall(r"`(CC[^`]*)`", adr)) <= set(exceptions.values())
+    excepted = re.findall(r"(?:licensed except|exception for|covers) `([^`]*)`", adr)
     assert set(excepted) == set(exceptions)
     for name, spdx in exceptions.items():
         assert f"`{name}` (`{pins[name]}`, `{spdx}`)" in decision, name
@@ -477,9 +538,20 @@ def _check_l1(adr: str, manifest: dict[str, Any]) -> None:
     }
     _check_rejected(tables[REJECTED_ROUTES], layer["rejected"], adr)
 
-    # AGY adds the effort to the name of a model. Rejected candidates are links, not code.
-    for slug in re.findall(r"`((?:claude|gpt|gemini|embeddinggemma)-[\w.:-]+)`", adr):
-        assert re.sub(r"-(?:low|medium|high|xhigh)$", "", slug) in roles, slug
+    # Only `agy models` adds an effort to the name of a model, and the ADR has one example of that.
+    executor = models["google_executor"]
+    listed = {f"{executor}-{effort}" for effort in manifest["effort_routing"]["tasks"]}
+    example = re.compile(r"(`agy models` lists it once per effort level, such as )`([^`]*)`")
+    assert {name for _, name in example.findall(adr)} <= listed
+    plain = example.sub(rf"\1`{executor}`", adr)
+    # Every other name is exact, and a candidate that is not in use is a link, not code.
+    slugs = re.compile(r"\b(?:claude|gpt|gemini|embeddinggemma)-[^`]*")
+    for code in re.findall(r"`([^`\n]+)`", plain):
+        assert code in roles or not slugs.match(code), code
+    prose = re.sub(r"`[^`\n]*`", " ", LINK.sub(" ", plain))
+    assert not slugs.search(prose), "The name of a model is neither code nor a link"
+    [option] = re.findall(r"^- \*\*Independent .*$", adr, re.MULTILINE)
+    assert re.findall(r"`([^`]*)`", option) == winners, option
     named = re.findall(r"`((?:anthropic|openai|google|local)_\w+)`", adr)
     assert set(named) <= set(models), named
     leads = [f"`{models[role]}`" for role in CANDIDATES[PRIMARY]]
@@ -488,27 +560,27 @@ def _check_l1(adr: str, manifest: dict[str, Any]) -> None:
     address = endpoint.removeprefix("http://")
     assert f"strictly on `{endpoint}`" in decision
     assert set(re.findall(r"(?:\d+\.){3}\d+:\d+", adr)) == {address}
-    # A name that is only almost right is a typo, such as `cluade-opus-5-6`.
-    known = {*roles, *models, endpoint, address}
-    for code in re.findall(r"`([\w.:/-]+)`", adr):
-        name = re.sub(r"-(?:low|medium|high|xhigh)$", "", code)
-        assert name in known or not get_close_matches(name, known, 1, 0.8), code
-    assert _settings(adr) == {
+    observed = manifest["layers"]["L2"]["observed_mac"]
+    installed = {f"{label} {observed[name]}" for _, name, label, *_ in CLIS}
+    tags = {local.partition(":")[2], *builds}
+    quoted = {
         f'model_reasoning_effort="{models["openai_reasoning_effort"]}"',
         f'service_tier="{models["openai_service_tier"]}"',
         f"features.fast_mode={json.dumps(models['openai_fast_mode'])}",
         f"local_chat_models_permitted = {json.dumps(models['local_chat_models_permitted'])}",
     }
+    assert _settings(adr) == quoted
+    _check_code(plain, {*roles, *models, *listed, *tags, *installed, *quoted, endpoint, address})
 
     for vendor, name, label, slug, prefix in CLIS:
-        version = manifest["layers"]["L2"]["observed_mac"][name]
+        version = observed[name]
         # The bullet of each vendor names its own roles, and its own CLI with its release.
         [bullet] = re.findall(rf"^- \*\*{vendor}:\*\* (.*)$", decision, re.MULTILINE)
         held = {role for role in FRONTIER_MODEL_KEYS if role.startswith(f"{vendor.lower()}_")}
         assert set(re.findall(r"` \(`(\w+)`", bullet)) == held, bullet
         assert f" via {_release(f'{label} `{version}`', slug, prefix + version)}" in bullet, bullet
         assert bullet.count("/releases/tag/") == 1, bullet
-        assert set(re.findall(rf"{label}`? \(?`?v?(\d+\.[\w.-]*\w)", adr)) == {version}, label
+        assert _versions_of(label, adr) == {version}, label
         assert _tags(adr, slug) == {prefix + version}, f"Another version of {label} is linked"
 
     routing, rows = manifest["effort_routing"], []
@@ -678,6 +750,127 @@ def test_a_mistake_in_the_adr0002_evidence_is_refused(pattern: str, replacement:
         _check_l1(adr, MANIFEST)
 
 
+def _missed(
+    check: Callable[[str, dict[str, Any]], None], adr: str, pattern: str, mistakes: list[str]
+) -> list[str]:
+    """Make each mistake at each place in turn, and return the ones that the check accepts."""
+    missed, places = [], list(re.finditer(pattern, adr))
+    assert places, f"These mistakes can no longer be made: {pattern}"
+    for place in places:
+        for mistake in mistakes:
+            text = adr[: place.start()] + place.expand(mistake) + adr[place.end() :]
+            assert text != adr, f"Not a mistake: {mistake}"
+            try:
+                check(text, MANIFEST)
+            except REFUSED:
+                continue
+            line = adr.count("\n", 0, place.start()) + 1
+            missed.append(f"line {line}: {place[0]} as {place.expand(mistake)}")
+    return missed
+
+
+def _malformed(version: str) -> list[str]:
+    first, _, rest = version.partition(".")
+    return [
+        f".{rest}",
+        rest,
+        f"{first},{rest}",
+        f"{first}.{rest.replace('.', ',')}",
+        f"{first}..{rest}",
+        f"{first} .{rest}",
+        f"{first}-{rest}",
+        f"{first}.0{rest}",
+        f"0{version}",
+        f"v{version}",
+        f"{version}.",
+        f"{version}.1",
+        f"{version}1",
+        f"{version}rc1",
+        version.rpartition(".")[0],
+        first,
+        "0.0.0",
+    ]
+
+
+def _anywhere(version: str) -> str:
+    """Match the version wherever it stands: in code, in a cell, or in a link."""
+    return rf"(?<![\d.]){re.escape(version)}(?!\d|\.\d)"
+
+
+HELD = {str(MANIFEST["frontier_models"][role]) for role in FRONTIER_MODEL_KEYS}
+
+
+@pytest.mark.parametrize("model", sorted(HELD))
+def test_no_model_name_takes_an_effort_or_another_ending(model: str) -> None:
+    # Not in the one example of `agy models`, and not in the address of an announcement.
+    name = rf"(?<![\w-]){re.escape(model)}(?![\w-])"
+    endings = [f"-{effort}" for effort in MANIFEST["effort_routing"]["tasks"]]
+    endings += ["-max", "-mini", "-latest", "-", ".", "1"]
+    assert _missed(_check_l1, L1, name, [rf"\g<0>{ending}" for ending in endings]) == []
+
+
+def test_only_the_example_of_agy_adds_an_effort_to_a_model() -> None:
+    executor = MANIFEST["frontier_models"]["google_executor"]
+    example = rf"(lists it once per effort level, such as `){re.escape(executor)}-high`"
+    for effort in MANIFEST["effort_routing"]["tasks"]:
+        text, count = re.subn(example, rf"\g<1>{executor}-{effort}`", L1)
+        assert count == 1
+        _check_l1(text, MANIFEST)
+    names = [f"{model}-high" for model in sorted(HELD - {executor})]
+    names += [f"{executor}{end}" for end in ("-max", "-hihg", "-high-high", "high", "-", "_high")]
+    names += [f"{executor[1:]}-high", f"{executor[:-1]}-high", f" {executor}-high", "", "-high"]
+    assert _missed(_check_l1, L1, example, [rf"\g<1>{name}`" for name in names]) == []
+    # The same name without the example of `agy models` is a mistake.
+    assert _missed(_check_l1, L1, r"`agy models` lists it", ["The gateway lists it"]) == []
+
+
+@pytest.mark.parametrize("name", TOOLS)
+def test_no_version_of_a_tool_can_be_malformed(name: str) -> None:
+    [python] = LOCK["tools"]["python"]
+    version = python["version"] if name == "python" else MANIFEST["layers"]["L0"]["pins"][name]
+    assert _missed(_check_l0, L0, _anywhere(version), _malformed(version)) == []
+
+
+@pytest.mark.parametrize("name", [name for _, name, *_ in CLIS])
+def test_no_version_of_a_cli_can_be_malformed(name: str) -> None:
+    version = MANIFEST["layers"]["L2"]["observed_mac"][name]
+    assert _missed(_check_l1, L1, _anywhere(version), [*_malformed(version), ""]) == []
+
+
+def test_every_link_to_the_python_release_is_exact() -> None:
+    [python] = LOCK["tools"]["python"]
+    major, minor, patch = python["version"].split(".")
+    page = rf"(www\.python\.org/downloads/release/python-){major}{minor}{patch}/"
+    ends = [f"{major}{minor}0{patch}", f"{major}{minor}", major, "", f"{major}{minor}{patch}0"]
+    ends += [f"{major}{minor}{int(patch) + 1}", python["version"], f"{major}0{minor}{patch}"]
+    assert _missed(_check_l0, L0, page, [rf"\g<1>{end}/" for end in ends]) == []
+    others = [r"\g<1>/", "www.python.org/", "www.python.org/downloads/", "docs.python.org/3/"]
+    assert _missed(_check_l0, L0, page, others) == []
+
+
+@pytest.mark.parametrize(("check", "adr"), [(_check_l0, L0), (_check_l1, L1)])
+def test_no_link_to_a_tag_can_lose_a_part(
+    check: Callable[[str, dict[str, Any]], None], adr: str
+) -> None:
+    link = r"https://github\.com/([\w.-]+)/([\w.-]+)/(blob|releases/tag)/([^/)]+)((?:/[^/)]+)*)\)"
+    mistakes = [
+        r"https://github.com/\1/\2/\3/\5)",
+        r"https://github.com/\1/\2/\3\5)",
+        r"https://github.com/\1/\2/\3//\4\5)",
+        r"https://github.com/\1/\2/\3/\4\5/)",
+        r"https://github.com/\1/\2/\3/\g<4>0\5)",
+        r"https://github.com/\1/\2/\3/main\5)",
+        r"https://github.com/\1/\2/\4\5)",
+        r"https://github.com/\1/\2//\3/\4\5)",
+        r"https://github.com/\1//\3/\4\5)",
+        r"https://github.com//\2/\3/\4\5)",
+        r"https://github.com\1/\2/\3/\4\5)",
+        r"https://gihub.com/\1/\2/\3/\4\5)",
+        r"https:///\1/\2/\3/\4\5)",
+    ]
+    assert _missed(check, adr, link, mistakes) == []
+
+
 @pytest.mark.parametrize(
     ("check", "adr", "table", "change"),
     [
@@ -795,6 +988,19 @@ def test_every_link_is_checked_on_its_own() -> None:
     neighbour = next((REPO_ROOT / "docs/adrs").glob("ADR-0005-*.md")).name
     good = f"[a](https://example.org/a) [b]({neighbour}#consequences) and `http://127.0.0.1:1`\n"
     _check_links(good + "[GHSA-1](https://example.org/GHSA-1) [CVE-1](https://a.org/r?id=CVE-1)")
+    for path in (
+        "",
+        "#readme",
+        "/blob/v1/a/b.md#L1",
+        "/tree/v1",
+        "/tree/main/a",
+        "/releases/tag/v1",
+        "/compare/v1...v2",
+        "/security/advisories",
+        "/security/advisories/GHSA-1",
+    ):
+        _check_links(good + f"[c](https://github.com/jdx/mise{path})")
+    _check_links(good + "[c](https://docs.github.com/en) [d](https://github.com/astral-sh/ruff)")
     for bad in (
         "[b](http://example.org/b)",
         "[b](https:///b)",
@@ -806,6 +1012,23 @@ def test_every_link_is_checked_on_its_own() -> None:
         "[b] (https://example.org/b)",
         "https://example.org/b",
         "[GHSA-1](https://example.org/GHSA-12)",
+        "[b](https://example.org//b)",
+        "[b](https://github.com/jdx/mise/blob//docs/a.md)",
+        "[b](https://github.com/jdx/mise/blob/v1)",
+        "[b](https://github.com/jdx/mise/blob/v1/)",
+        "[b](https://github.com/jdx/mise/tree/)",
+        "[b](https://github.com/jdx/mise/releases/tag/)",
+        "[b](https://github.com/jdx/mise/releases/tag)",
+        "[b](https://github.com/jdx/mise/releases/tga/v1)",
+        "[b](https://github.com/jdx/mise/compare/v1..v2)",
+        "[b](https://github.com/jdx/mise/compare/...v2)",
+        "[b](https://github.com/jdx/mise/)",
+        "[b](https://github.com/jdx)",
+        "[b](https://github.com/jdx/mse)",
+        "[b](https://github.com/jxd/mise)",
+        "[b](https://github.comjdx/mise)",
+        "[b](https://github.co/jdx/mise)",
+        "[b](https://github.com/a/bcdefgh) [b](https://github.com/a/bcdefhg)",
         "`sha256:abc`",
     ):
         with pytest.raises(AssertionError):
