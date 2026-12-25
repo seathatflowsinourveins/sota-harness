@@ -70,8 +70,13 @@ AGENTS = {
             *("--data-dir", f"{XERJ_FILES}/sota-harness-data"),
             "--no-auto-port",
             *("--embed-mode", "proxy"),
+            *("--shutdown-timeout", "30"),
         ],
-        EnvironmentVariables={"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "proxy"},
+        EnvironmentVariables={
+            "XERJ_AUTO_PORT": "0",
+            "XERJ_EMBED_MODE": "proxy",
+            "XERJ_SHUTDOWN_TIMEOUT_SECS": "30",
+        },
         ExitTimeOut=45,
         StandardErrorPath=f"{XERJ_FILES}/sota-harness-data/node.err.log",
         WorkingDirectory=f"{XERJ_FILES}/sota-harness-data",
@@ -148,16 +153,32 @@ def test_template_has_exactly_the_reviewed_content(label: str) -> None:
     assert _errors(label, _read(label)) == set()
 
 
+def _decoded_strings(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (*_decoded_strings(k), *_decoded_strings(v))]
+    if isinstance(value, list):
+        return [s for item in value for s in _decoded_strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="plutil exists only on macOS")
 @pytest.mark.parametrize("label", AGENTS)
 def test_filled_in_template_passes_plutil(label: str, tmp_path: Path) -> None:
     text = _read(label).replace(HOME, str(tmp_path)).replace("REPLACE_WITH_TAILSCALE_IP", "::1")
     # The instructions name every placeholder, and nothing else is left to fill in.
     assert "REPLACE_WITH" not in text
+    parsed = plistlib.loads(text.encode(), fmt=plistlib.FMT_XML)
+    assert all("REPLACE_WITH" not in s for s in _decoded_strings(parsed))
     copy = tmp_path / f"{label}.plist"
     copy.write_text(text, encoding="utf-8")
     res = subprocess.run(["/usr/bin/plutil", "-lint", str(copy)], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_encoded_placeholder_is_found_after_parsing() -> None:
+    encoded = _read(NODE).replace("REPLACE_WITH_HOME", "REPLACE&#95;WITH_HOME", 1)
+    parsed = plistlib.loads(encoded.encode(), fmt=plistlib.FMT_XML)
+    assert any("REPLACE_WITH" in s for s in _decoded_strings(parsed))
 
 
 def test_templates_agree_with_the_documented_commands() -> None:
@@ -167,10 +188,17 @@ def test_templates_agree_with_the_documented_commands() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     node_base = " ".join(AGENTS[NODE]["ProgramArguments"][1:9]).replace(HOME, "~")
     assert f"\nxerj service install --name sota-harness {node_base}\n" in readme
-    assert AGENTS[NODE]["ProgramArguments"][9:] == ["--no-auto-port", "--embed-mode", "proxy"]
+    assert AGENTS[NODE]["ProgramArguments"][9:] == [
+        "--no-auto-port",
+        "--embed-mode",
+        "proxy",
+        "--shutdown-timeout",
+        "30",
+    ]
     assert AGENTS[NODE]["EnvironmentVariables"] == {
         "XERJ_AUTO_PORT": "0",
         "XERJ_EMBED_MODE": "proxy",
+        "XERJ_SHUTDOWN_TIMEOUT_SECS": "30",
     }
 
 
@@ -235,6 +263,7 @@ def test_every_missing_or_added_argument_is_found(label: str) -> None:
         (NODE, "9210", "9200", None),
         (NODE, "--no-auto-port", "--auto-port", None),
         (NODE, "proxy", "neural", None),
+        (NODE, "30", "60", None),
     ],
 )
 def test_a_changed_service_argument_is_found(
@@ -254,7 +283,7 @@ def test_a_changed_service_argument_is_found(
         ("/Us" + "ers/someone/Library/Logs", "home path"),
         ("/ho" + "me/someone", "home path"),
         ("~someone/Library/Logs", "home path"),
-        ("someone@example.com", "email or login"),
+        ("someone" + "@example.com", "email or login"),
         ("/tmp/agent.log", "shared temp folder"),  # noqa: S108
         ("/private/tmp/agent.log", "shared temp folder"),
         ("0.0.0.0", "address"),  # noqa: S104
@@ -297,11 +326,13 @@ def test_forbidden_text_is_found_in_arguments_and_comments(
 @pytest.mark.parametrize(
     "env",
     [
-        {"XERJ_AUTO_PORT": "1", "XERJ_EMBED_MODE": "proxy"},
-        {"XERJ_AUTO_PORT": "true", "XERJ_EMBED_MODE": "proxy"},
-        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "neural"},
-        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "auto"},
-        {"XERJ_EMBED_MODE": "proxy"},
+        {"XERJ_AUTO_PORT": "1", "XERJ_EMBED_MODE": "proxy", "XERJ_SHUTDOWN_TIMEOUT_SECS": "30"},
+        {"XERJ_AUTO_PORT": "true", "XERJ_EMBED_MODE": "proxy", "XERJ_SHUTDOWN_TIMEOUT_SECS": "30"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "neural", "XERJ_SHUTDOWN_TIMEOUT_SECS": "30"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "auto", "XERJ_SHUTDOWN_TIMEOUT_SECS": "30"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "proxy", "XERJ_SHUTDOWN_TIMEOUT_SECS": "60"},
+        {"XERJ_AUTO_PORT": "0", "XERJ_EMBED_MODE": "proxy"},
+        {"XERJ_EMBED_MODE": "proxy", "XERJ_SHUTDOWN_TIMEOUT_SECS": "30"},
         {},
     ],
 )
@@ -311,11 +342,14 @@ def test_node_environment_overrides_are_found(env: dict[str, str]) -> None:
 
 def test_node_separates_private_stderr_and_exceeds_shutdown_budget() -> None:
     assert AGENTS[NODE]["StandardErrorPath"] != AGENTS[NODE]["StandardOutPath"]
-    assert AGENTS[NODE]["ExitTimeOut"] > 30
+    shutdown = int(AGENTS[NODE]["EnvironmentVariables"]["XERJ_SHUTDOWN_TIMEOUT_SECS"])
+    args = AGENTS[NODE]["ProgramArguments"]
+    assert args[args.index("--shutdown-timeout") + 1] == str(shutdown)
+    assert AGENTS[NODE]["ExitTimeOut"] > shutdown
     assert _errors(NODE, _changed(NODE, StandardErrorPath=AGENTS[NODE]["StandardOutPath"])) == {
         "StandardErrorPath"
     }
-    for timeout in (5, 30):
+    for timeout in (5, shutdown):
         assert _errors(NODE, _changed(NODE, ExitTimeOut=timeout)) == {"ExitTimeOut"}
     plist = plistlib.loads(_read(NODE).encode())
     del plist["ExitTimeOut"]
