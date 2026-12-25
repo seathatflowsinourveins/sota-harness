@@ -367,6 +367,9 @@ def _just_check_problems(just: dict[str, Any]) -> list[str]:
 def _nav_pages(node: object) -> Iterator[str]:
     """Yield every page in a Zensical nav, but no titles and no web addresses."""
     if isinstance(node, dict):
+        # Zensical's `_convert_nav_item` returns after the first key, silently dropping any others.
+        if len(node) != 1:
+            raise ValueError(f"nav mapping must have exactly one key, got {len(node)}")
         node = list(node.values())
     if isinstance(node, list):
         for child in node:
@@ -382,7 +385,12 @@ def _evidence_rows(adr: str) -> list[list[str]]:
     header, line, *rows = section[section.index("\n|") + 1 :].split("\n\n")[0].splitlines()
     assert header == "| Upstream | License | Version | Proof / status |"
     assert line == "| :--- | :--- | :--- | :--- |"
-    return [[cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]] for row in rows]
+    parsed: list[list[str]] = []
+    for row in rows:
+        if "<!--" in row or "-->" in row or not (row.startswith("|") and row.endswith("|")):
+            raise ValueError(f"malformed evidence row: {row!r}")
+        parsed.append([cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]])
+    return parsed
 
 
 def _names(url: str) -> set[str]:
@@ -453,9 +461,13 @@ def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[s
         license_id, pages, *details = RELEASES[layer][name]
         package = locked.get(name.replace("_", "-"), {})
         files = [package.get("sdist", {}), *package.get("wheels", [])]
-        uploaded = {str(file["upload-time"])[:10] for file in files if file}
-        latest = max((str(file["upload-time"]) for file in files if file), default="")
-        words = version, version.replace(".", "_"), latest[:10]
+        uploaded_dts = [
+            datetime.datetime.fromisoformat(str(file["upload-time"])) for file in files if file
+        ]
+        uploaded = {dt.date().isoformat() for dt in uploaded_dts}
+        latest_dt = max(uploaded_dts) if uploaded_dts else None
+        latest = latest_dt.date().isoformat() if latest_dt else ""
+        words = version, version.replace(".", "_"), latest
         details = [text.format(*words) for text in details]
         if not package and name not in IMAGES:
             problems.append(f"{name} is not in uv.lock")
@@ -471,7 +483,9 @@ def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[s
             problems.append(f"license of {name}")
         if name == "postgres":
             tag, _, digest = image.partition("@")
-            details += [f"`{tag}`", f"/tags/{tag.partition(':')[2]})", digest]
+            pg_tag = tag.partition(":")[2]
+            pg_url = f"https://hub.docker.com/v2/repositories/library/postgres/tags/{pg_tag}"
+            details += [f"`{tag}`", f"]({pg_url})", f"Digest: `{digest}`"]
         # The number and not the text, because the one of the image comes from compose.yaml.
         problems += [f"proof of {name}: {i}" for i, text in enumerate(details) if text not in proof]
 
@@ -483,10 +497,44 @@ def _evidence_problems(layer: str, adr: str, manifest: dict[str, Any]) -> list[s
         if exemption:
             uploaded = {exemption["published_utc"][:10]}
         dates = re.findall(rf"(?:^Released|/\), released) {DAY}", proof)
-        times = re.findall("`<= ([0-9-]+T[0-9:]{8})", proof)
-        if not re.match(f"Released {DAY}", proof):
+        all_days = re.findall(r"(?<![0-9-])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9-])", proof)
+        bad_days = False
+        for day_text in all_days:
+            try:
+                datetime.date.fromisoformat(day_text)
+            except ValueError:
+                bad_days = True
+        raw_times = re.findall(r"`<= ([^`]+)`", proof)
+        parsed_times: list[datetime.datetime] = []
+        bad_times = False
+        for raw_ts in raw_times:
+            try:
+                parsed = datetime.datetime.fromisoformat(raw_ts)
+                if parsed.tzinfo != datetime.UTC or not raw_ts.endswith(("Z", "+00:00")):
+                    bad_times = True
+                parsed_times.append(parsed)
+            except ValueError:
+                bad_times = True
+        if not re.match(f"Released {DAY}", proof) or bad_days:
             problems.append(f"no release date of {name}")
-        elif uploaded and not (set(dates) <= uploaded and set(times) <= {latest[:19]}):
+        elif (
+            "<= " in proof
+            and (not raw_times or bad_times)
+            or bad_times
+            or (
+                latest_dt is not None
+                and parsed_times
+                # `uv.lock` truncates PyPI upload times to milliseconds; match at ms precision.
+                and any(
+                    ts.replace(microsecond=(ts.microsecond // 1000) * 1000)
+                    != latest_dt.replace(microsecond=(latest_dt.microsecond // 1000) * 1000)
+                    or ts < latest_dt
+                    for ts in parsed_times
+                )
+            )
+            or uploaded
+            and not (dates and set(dates) <= uploaded)
+        ):
             problems.append(f"release date of {name}")
         if package and package["version"] != version:
             problems.append(f"version of {name} in uv.lock")
@@ -905,3 +953,65 @@ def test_l8_a_pinned_package_must_be_in_the_lockfile(monkeypatch: pytest.MonkeyP
     lock["package"] = [package for package in lock["package"] if package["name"] != "openai"]
     monkeypatch.setattr(sys.modules[__name__], "_load_toml", lambda path: lock)
     assert "openai is not in uv.lock" in _evidence_problems("L8", adr, manifest)
+
+
+def test_l9_nav_rejects_multi_key_mapping() -> None:
+    with pytest.raises(ValueError, match="exactly one key"):
+        list(_nav_pages([{"Catalog": "adrs/CATALOG.md", "ADR-0001": "adrs/ADR-0001.md"}]))
+
+
+def test_l8_html_commented_evidence_row_is_refused() -> None:
+    adr = ADRS["L8"].read_text(encoding="utf-8")
+    commented = re.sub(
+        r"(\n)(\| \[pytest-dev/pytest-xdist\][^\n]*)",
+        r"\1<!-- \2 -->",
+        adr,
+        count=1,
+    )
+    assert commented != adr
+    with pytest.raises(ValueError, match="malformed evidence row"):
+        _evidence_rows(commented)
+
+
+@pytest.mark.parametrize(
+    ("layer", "pattern", "new", "problem"),
+    [
+        (
+            "L8",
+            r"(<= 2026-12-16T15:46:22)\.[0-9]+Z",
+            r"\1.000000Z",
+            "release date of inspect_ai",
+        ),
+        (
+            "L8",
+            r"(<= 2026-12-16T15:46:22\.[0-9]+Z)",
+            "<= bad-ts",
+            "release date of inspect_ai",
+        ),
+        (
+            "L9",
+            r"(postgres:18\.7-alpine3\.24` was pushed `)2026-12-16",
+            r"\g<1>2026-11-31",
+            "no release date of postgres",
+        ),
+        (
+            "L9",
+            r"https://hub\.docker\.com/v2/repositories/library/postgres/tags/",
+            "https://hub.docker.com/v2/repository/library/postgres/tags/",
+            "proof of postgres",
+        ),
+        (
+            "L9",
+            r"(Digest: `sha256:[0-9a-f]{64})(`)",
+            r"\g<1>0\2",
+            "proof of postgres",
+        ),
+    ],
+)
+def test_l8_l9_strict_timestamp_and_postgres_proof(
+    layer: str, pattern: str, new: str, problem: str
+) -> None:
+    adr, edits = re.subn(pattern, new, ADRS[layer].read_text(encoding="utf-8"), count=1)
+    assert edits == 1
+    problems = _evidence_problems(layer, adr, _load_toml(MANIFEST))
+    assert any(found.startswith(problem) for found in problems), problems
