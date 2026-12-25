@@ -2687,9 +2687,9 @@ HOST_BIND_CLAUSE = re.compile(
 )
 STALE_EXCEPTION_COUNT = re.compile(
     r"sole exception"
-    r"|\b(?:one|two|both|four|five)\b(?: [\w-]+){0,3} license[ _]exceptions?"
-    r"|\blicense[ _]exceptions are the (?:only )?(?!three\b)\w+"
-    r"|\b(?:one|sole|three|four|five)\b(?: [\w-]+){0,2} host-bind exceptions?",
+    r"|\b(?:0|1|2|4|5|one|two|both|four|five)\b(?: [\w-]+){0,3} license[ _]exceptions?"
+    r"|\blicense[ _]exceptions are the (?:only )?(?!(?:three|3)\b)\w+"
+    r"|\b(?:0|1|3|4|5|one|sole|three|four|five)\b(?: [\w-]+){0,2} host-bind exceptions?",
     re.IGNORECASE,
 )
 
@@ -2756,6 +2756,30 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "REVIEW.md",
             "",
             "Existing use of the two recorded license_exceptions.",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "Existing use of the 2 recorded license_exceptions.",
+            "Stale exception count",
+        ),
+        (
+            ".claude/agents/upstream-researcher.md",
+            "",
+            "apart from the 2 bounded license_exceptions named above",
+            "Stale exception count",
+        ),
+        (
+            "REVIEW.md",
+            "",
+            "The only license exceptions are the 2 named below.",
+            "Stale exception count",
+        ),
+        (
+            "AGENTS.md",
+            "",
+            "only 3 bounded host-bind exceptions",
             "Stale exception count",
         ),
         ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
