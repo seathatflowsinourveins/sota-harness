@@ -1,0 +1,453 @@
+"""Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
+
+They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A digest
+of the reviewed text refuses every other edit of these rules. No test sees the Windows host or the
+virtual machine, so none of them proves what really runs there.
+"""
+
+import copy
+import hashlib
+import re
+import tomllib
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from packaging.version import Version
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+L10_L11 = MANIFEST["layers"]["L10_L11"]
+ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+
+# Pinned here as well, so that editing the manifest and the ADR together still fails.
+GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
+DOCKER, CONTAINERD, OLLAMA = "29.10.2", "2.4.3", "0.40.23"
+OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
+OLLAMA_SHA256 = "fbf188459b018a528cfac8b6b0c084bf090999a4d68e7508d74cc714b30b5963"
+CONTAINERD_FIX = "2.4.4"
+CONTAINERD_CVES = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"]
+BROKER_PORTS = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
+GUEST_IP, HOST_IP = "192.168.77.2", "192.168.77.1"
+INSTALLER_BOOT_LINE = "`systemd.mask=ssh.socket systemd.mask=ssh.service systemd.ssh_auto=no`"
+NO_WILDCARD = "never `0.0.0.0:22` or `[::]:22`"
+KEY_ONLY_SETTINGS = [
+    "PasswordAuthentication no",
+    "KbdInteractiveAuthentication no",
+    "AuthenticationMethods publickey",
+    "PermitRootLogin no",
+    f"AllowUsers sota@{HOST_IP}",
+]
+FORWARDING_SETTINGS = [
+    "AllowTcpForwarding local",
+    "AllowStreamLocalForwarding no",
+    "AllowAgentForwarding no",
+    "X11Forwarding no",
+]
+# The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
+BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
+SSH_CLIENT_PORTS = range(49152, 65536)
+ACL_RULES = [
+    f"- **Weights `{BROKER_WEIGHTS[0]}` to `{BROKER_WEIGHTS[-1]}`, deny:** the "
+    f"`{2 * len(BROKER_PORTS)}` rules for the seven forbidden broker ports, one outbound and one "
+    "inbound for each port, both with the same weight. They name no address, so they hold for "
+    "every IPv4 and IPv6 address.",
+    f"- **Weight `{SSH_WEIGHT}`, allow:** the SSH rule, the only allow rule. It lets the replies "
+    "of the virtual machine pass the gateway rule. It is inbound and stateful "
+    f"(`-Stateful $True`), for TCP from `{HOST_IP}`, remote ports "
+    f"`{SSH_CLIENT_PORTS[0]}-{SSH_CLIENT_PORTS[-1]}`, to `{GUEST_IP}`, local port `22`.",
+    f"- **Weight `{GATEWAY_WEIGHT}`, deny:** outbound TCP to the host gateway `{HOST_IP}` on "
+    "every port.",
+]
+
+
+# The bullets that decide who can connect to what. After an edit of any of them, review all four
+# again, and only then change the digest. The failed test prints the new one.
+REVIEWED_BULLETS = (
+    "SSH exception (`SOTA-Internal`):",
+    "Mac-to-VM SSH reachability:",
+    "Broker-port blocks:",
+    "SSH from the Windows host:",
+)
+REVIEWED_SHA256 = "c039dd1a6ae389a32d3da20ff42caa30662b02a9a512c5b83ef246f2ac10c2b2"
+
+
+def _decision(adr: str) -> str:
+    return adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
+
+
+def _bullet(adr: str, title: str) -> list[str]:
+    """Return the one decision bullet with this bold title: its own line, then all nested lines."""
+    lines = _decision(adr).splitlines()
+    starts = [i for i, line in enumerate(lines) if line.lstrip().startswith(f"- **{title}**")]
+    assert len(starts) == 1, f"ADR-0010 must have exactly one bullet {title!r}, got {len(starts)}"
+    first = lines[starts[0]]
+    indent = len(first) - len(first.lstrip())
+    bullet = [first.strip()]
+    for line in lines[starts[0] + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        bullet.append(line.strip())
+    return bullet
+
+
+def _assert_has(adr: str, title: str, *sentences: str) -> str:
+    text = _bullet(adr, title)[0]
+    for sentence in sentences:
+        assert sentence in text, f"ADR-0010 {title!r} lacks: {sentence}"
+    return text
+
+
+def _ssh_settings(text: str) -> list[str]:
+    """Return every `Keyword value` in the text, so that a second value for a keyword shows up."""
+    return re.findall(r"`([A-Z][A-Za-z0-9]+ [^`]+)`", text)
+
+
+def _versions(text: str) -> set[str]:
+    """Return every three-part version number, but no part of an IP address."""
+    return set(re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.])", text))
+
+
+def _evidence_row(adr: str, repo: str) -> tuple[str, list[str]]:
+    """Return the linked release tag and the cells of the one evidence row for this repository."""
+    evidence = adr.partition("\n## Primary-Source Evidence\n")[2]
+    link = rf"^\| \[[^\]]+\]\(https://github\.com/{re.escape(repo)}/releases/tag/([^)]+)\)"
+    rows = [(m[1], line) for line in evidence.splitlines() if (m := re.match(link, line))]
+    assert len(rows) == 1, f"ADR-0010 must have exactly one evidence row for {repo}: {rows}"
+    tag, line = rows[0]
+    return tag, [cell.strip() for cell in line.strip("|").split(" | ")]
+
+
+def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
+    assert guest["guest_os"] == GUEST_OS
+    assert guest["pins"] == {
+        "docker_ce": DOCKER,
+        "containerd_io": CONTAINERD,
+        "ollama_linux": OLLAMA,
+    }
+    docker_deb = f"5:{DOCKER}-1~ubuntu.26.04~resolute"
+    containerd_deb = f"{CONTAINERD}-1~ubuntu.26.04~resolute"
+    assert guest["apt_versions"] == {"docker_ce": docker_deb, "containerd_io": containerd_deb}
+    digests = guest["ollama_linux_sha256"]
+    assert digests.keys() == {OLLAMA_ARCHIVE}
+    assert re.fullmatch(r"[0-9a-f]{64}", digests[OLLAMA_ARCHIVE]), "Not a SHA-256 hex digest"
+    assert digests[OLLAMA_ARCHIVE] == OLLAMA_SHA256
+
+    docker_text = _assert_has(
+        adr,
+        "Docker:",
+        f"The pins are Engine `{DOCKER}` and `containerd.io` `{CONTAINERD}`,",
+        f"`{docker_deb}` for `docker-ce` and `docker-ce-cli`, "
+        f"and `{containerd_deb}` for `containerd.io`.",
+    )
+    assert _versions(docker_text) == {DOCKER, CONTAINERD}
+    assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {docker_deb, containerd_deb}
+    ollama_text = _assert_has(
+        adr,
+        "Ollama:",
+        f"The pin is `{OLLAMA}`, from the release archive `{OLLAMA_ARCHIVE}`.",
+        f"It is checked by its SHA-256 `{OLLAMA_SHA256}`",
+    )
+    assert _versions(ollama_text) == {OLLAMA}
+    assert re.findall(r"[0-9a-f]{32,}", ollama_text) == [OLLAMA_SHA256]
+    for repo, tag, version in (
+        ("moby/moby", f"docker-v{DOCKER}", DOCKER),
+        ("containerd/containerd", f"v{CONTAINERD}", CONTAINERD),
+        ("ollama/ollama", f"v{OLLAMA}", OLLAMA),
+    ):
+        linked, cells = _evidence_row(adr, repo)
+        assert (linked, cells[2]) == (tag, f"`{version}`"), f"Evidence row of {repo}"
+
+
+def _check_containerd_upgrade(guest: dict[str, Any], adr: str) -> None:
+    upgrade = guest["containerd_io_upgrade"]
+    assert upgrade["minimum"] == CONTAINERD_FIX
+    # Once the pin has the fix, this note and its test are out of date and go away together.
+    assert Version(guest["pins"]["containerd_io"]) < Version(upgrade["minimum"])
+    assert upgrade["cves_fixed"] == CONTAINERD_CVES
+    published, cooldown_end, checked = (
+        datetime.fromisoformat(upgrade[key])
+        for key in ("published_utc", "cooldown_complete_utc", "apt_checked_utc")
+    )
+    assert cooldown_end == published + timedelta(days=MANIFEST["lockfile_cooldown_days"])
+    assert published < checked
+
+    text = _assert_has(
+        adr,
+        "containerd upgrade:",
+        f"The pin is still `{CONTAINERD}`,",
+        f"the cooldown of 7 days for `{CONTAINERD_FIX}` ends on {cooldown_end:%Y-%m-%d} "
+        f"at {cooldown_end:%H:%M:%S} UTC",
+        f"raises the pin to `{CONTAINERD_FIX}` or newer as soon as the index has it",
+        "The owner checks the index again right before the installation.",
+        # Docker Engine has its own copy of the library, so the package alone is not enough.
+        "two of the three therefore stay open for `docker pull` after the upgrade",
+    )
+    listed = re.search(
+        rf"three known vulnerabilities that `{CONTAINERD_FIX}` fixes: ([^.]+)\.", text
+    )
+    assert listed is not None, "The list of fixed vulnerabilities has another form"
+    assert re.findall(r"CVE-[0-9-]+", listed[1]) == upgrade["cves_fixed"]
+    status = _evidence_row(adr, "containerd/containerd")[1][3]
+    assert status.startswith(f"Checked {checked:%Y-%m-%d} at {checked:%H:%M:%S} UTC.")
+    assert f"`{CONTAINERD_FIX}`, released {upgrade['published_utc']}, was not in it." in status
+
+
+def _check_ssh_exception(adr: str) -> None:
+    _assert_has(
+        adr,
+        "SSH exception (`SOTA-Internal`):",
+        "not in force until the conditions below are met",
+        f"its SSH server on `{GUEST_IP}:22`, the address of the virtual machine on",
+        "It accepts keys only.",
+        f"The exception covers no other address, port, or service, and {NO_WILDCARD}.",
+    )
+    # The Orca port on Windows is an old finding of a preflight and not a listener of the guest.
+    endpoints = re.findall(
+        r"(?<![\d.])(192\.168\.77\.\d+|0\.0\.0\.0|\[::\]|\*):(\d+)",
+        adr.partition("\n## Primary-Source Evidence\n")[0].replace(NO_WILDCARD, ""),
+    )
+    assert set(endpoints) == {(GUEST_IP, "22"), ("0.0.0.0", "6770")}  # noqa: S104
+    settings = _ssh_settings("\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):")))
+    assert settings == [f"ListenAddress {GUEST_IP}", *KEY_ONLY_SETTINGS, *FORWARDING_SETTINGS]
+    _assert_has(
+        adr,
+        "Listener:",
+        f"clears `ListenStream=` and then sets it to `{GUEST_IP}:22`",
+        f"`ss -ltnp` must show port `22` on `{GUEST_IP}` only",
+    )
+
+    _assert_has(
+        adr,
+        "When it applies:",
+        "Not during the freeze.",
+        "waits for the freeze-lift comment on `seathatflowsinourveins/noesis#622` "
+        "and for an `L11` maintenance window that the owner approves",
+        f"The `{2 * len(BROKER_PORTS) + 1}` deny rules and the three block rules under "
+        '"Broker-port blocks" below must be in place and checked before the virtual machine '
+        "first starts.",
+        "The SSH server is not installed until a pull request adds this one to all of them.",
+    )
+    for title in ("Installer:", "Mac-to-VM SSH reachability:"):
+        _assert_has(adr, title, INSTALLER_BOOT_LINE)
+
+    _assert_has(adr, "Keys only:", "every use of the key needs a person")
+    _assert_has(
+        adr,
+        "Forwarding:",
+        "the client never uses `-R`, `-w`, agent forwarding, or X11 forwarding",
+    )
+
+
+def _check_acl_rules(adr: str) -> None:
+    """Compare the list of rules exactly, and the text around it by its main sentences."""
+    assert [line for line in _bullet(adr, "Order of the ACL rules:")[1:] if line] == ACL_RULES
+    count = 2 * len(BROKER_PORTS)
+    _assert_has(
+        adr,
+        "Why it opens no broker port:",
+        f"The rules for the broker ports come first, and all `{count}` stay.",
+        "An outbound allow rule for local port `22` is rejected.",
+        "If the host uses another range, SSH does not work, and the rule is not made wider.",
+    )
+    _assert_has(
+        adr,
+        "Broker-port blocks:",
+        f"creates `{count + 1}` deny rules: the `{count}` rules for the seven forbidden broker "
+        f"ports and the rule for the host gateway `{HOST_IP}`.",
+        "Three block rules in Windows Defender Firewall back the deny rules up on the host.",
+        "The SSH exception neither changes nor removes any of these rules",
+    )
+
+
+def _reviewed_digest(adr: str) -> str:
+    text = "\n".join(line for title in REVIEWED_BULLETS for line in _bullet(adr, title))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_guest_versions_are_pinned_and_match_the_adr() -> None:
+    _check_guest_pins(L10_L11["sota_harness_vm"], ADR)
+
+
+def test_containerd_upgrade_is_tracked() -> None:
+    _check_containerd_upgrade(L10_L11["sota_harness_vm"], ADR)
+
+
+def test_ssh_exception_is_narrow_and_key_only() -> None:
+    _check_ssh_exception(ADR)
+
+
+def test_ssh_exception_keeps_every_broker_port_rule() -> None:
+    assert L10_L11["forbidden_ports"] == BROKER_PORTS
+    assert MANIFEST["mac_broker_ports"] == 0
+    assert len(BROKER_WEIGHTS) == len(BROKER_PORTS)
+    assert min(BROKER_WEIGHTS) > SSH_WEIGHT > GATEWAY_WEIGHT
+    # Weights do not matter for a connection that the SSH rule has let in, so its ports count too.
+    assert not set(BROKER_PORTS) & set(SSH_CLIENT_PORTS)
+    _check_acl_rules(ADR)
+
+
+def test_reviewed_ssh_and_broker_port_text_is_unchanged() -> None:
+    assert _reviewed_digest(ADR) == REVIEWED_SHA256, "Review the four bullets again first"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            'Their weights are under "Order of the ACL rules" above.',
+            "Their weights are 100 to 106.",
+        ),
+        ("are therefore:", "are therefore, after an allow rule with weight `400`:"),
+        ("No static NAT mapping, port proxy, or Tailscale route may", "A port proxy may"),
+        ("Its private key is never stored", "Its private key is stored"),
+        ("the owner sets `install-server: false`", "the owner sets `install-server: true`"),
+        ("never with a broker port. The console", "also with a broker port. The console"),
+    ],
+)
+def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    assert _reviewed_digest(ADR.replace(old, new)) != REVIEWED_SHA256
+
+
+@pytest.mark.parametrize(
+    ("table", "key", "value"),
+    [
+        ("pins", "docker_ce", "29.10.1"),
+        ("pins", "containerd_io", "2.4.4"),
+        ("pins", "ollama_linux", "latest"),
+        ("apt_versions", "docker_ce", "5:29.10.2-1~ubuntu.24.04~noble"),
+        ("apt_versions", "containerd_io", "2.4.3-2~ubuntu.26.04~resolute"),
+        ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256.upper()),
+        ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[:-1]),
+        ("ollama_linux_sha256", OLLAMA_ARCHIVE, OLLAMA_SHA256[::-1]),
+        ("ollama_linux_sha256", "ollama-linux-arm64.tar.zst", OLLAMA_SHA256),
+    ],
+)
+def test_a_changed_guest_pin_is_refused(table: str, key: str, value: str) -> None:
+    guest = copy.deepcopy(L10_L11["sota_harness_vm"])
+    guest[table][key] = value
+    with pytest.raises(AssertionError):
+        _check_guest_pins(guest, ADR)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("minimum", "2.4.3"),
+        ("minimum", "2.4.5"),
+        ("published_utc", "2026-12-21T21:31:15Z"),
+        ("cooldown_complete_utc", "2026-12-28T21:31:15Z"),
+        ("apt_checked_utc", "2026-12-24T01:37:59Z"),
+        ("cves_fixed", CONTAINERD_CVES[:2]),
+    ],
+)
+def test_a_changed_containerd_upgrade_note_is_refused(key: str, value: object) -> None:
+    guest = copy.deepcopy(L10_L11["sota_harness_vm"])
+    guest["containerd_io_upgrade"][key] = value
+    with pytest.raises(AssertionError):
+        _check_containerd_upgrade(guest, ADR)
+
+
+OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10.1) | - | - | - |\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("The pins are Engine `29.10.2`", "The pins are Engine `29.10.1`"),
+        ("for `docker-ce` and `docker-ce-cli`", "for `docker-ce`"),
+        ("The pins are Engine", "The candidate is Engine `29.10.1`. The pins are Engine"),
+        ("The package `2.4.3-1~ubuntu.26.04~", "The package `2.4.2-1~ubuntu.26.04~"),
+        ("The pin is still `2.4.3`", "The pin is still `2.4.2`"),
+        ("30b5963` and not installed", f"30b5963` or `{'a' * 64}` and not installed"),
+        ("| [moby/moby](", f"{OLD_ROW}| [moby/moby]("),
+        ("| MIT | `0.40.23` |", "| MIT | `0.40.22` |"),
+        ("`CVE-2026-156994` (medium), and ", ""),
+        ("and `CVE-2026-53490` (low)", "and `CVE-2026-53940` (low)"),
+        ("vulnerabilities that `2.4.4` fixes", "vulnerabilities that `2.4.3` fixes"),
+        ("two of the three therefore stay open", "none of the three stays open"),
+        ("released 2026-12-22T21:31:15Z, was not", "released 2026-12-21T21:31:15Z, was not"),
+    ],
+)
+def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    adr = ADR.replace(old, new)
+    with pytest.raises(AssertionError):
+        _check_guest_pins(L10_L11["sota_harness_vm"], adr)
+        _check_containerd_upgrade(L10_L11["sota_harness_vm"], adr)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("its SSH server on `192.168.77.2:22`", "its SSH server on `0.0.0.0:22`"),
+        ("sets it to `192.168.77.2:22`", "sets it to `[::]:22`"),
+        ("`ListenAddress 192.168.77.2`", "`ListenAddress 0.0.0.0`"),
+        ("`ListenAddress 192.168.77.2`", "`ListenAddress 192.168.77.2`, `ListenAddress ::`"),
+        ("on `192.168.77.2` only", "on `192.168.77.2` and `0.0.0.0`"),
+        ("It accepts keys only.", "It accepts keys only. It also has 192.168.77.2:2222."),
+        ("It accepts keys only.", "It accepts keys and passwords."),
+        ("covers no other address, port, or service", "also covers other services"),
+        ("never `0.0.0.0:22` or `[::]:22`", "never `[::]:22`"),
+        ("`PasswordAuthentication no`", "`PasswordAuthentication yes`"),
+        (
+            "`PasswordAuthentication no`",
+            "`PasswordAuthentication no`, `PasswordAuthentication yes`",
+        ),
+        (
+            "Otherwise, the owner stops",
+            "\n    - `PasswordAuthentication yes` is set. The owner stops",
+        ),
+        ("the SSH server on `192.168.77.2:22`. Until", "the SSH server on `0.0.0.0:22`. Until"),
+        ("`AuthenticationMethods publickey`, ", ""),
+        ("`PermitRootLogin no`", "`PermitRootLogin yes`"),
+        ("every use of the key needs a person", "the key may be in an SSH agent"),
+        ("not in force until the conditions below are met", "in force now"),
+        ("Not during the freeze. ", ""),
+        ("and for an `L11` maintenance window that the owner approves", ""),
+        ("deny rules and the three block rules under", "deny rules under"),
+        ("The SSH server is not installed until", "The SSH server is installed before"),
+        ("systemd.mask=ssh.socket systemd.mask=ssh.service", "systemd.mask=ssh.service"),
+        (" systemd.ssh_auto=no`", "`"),
+        ("the client never uses `-R`, ", "the client never uses "),
+        ("`AllowTcpForwarding local`", "`AllowTcpForwarding yes`"),
+    ],
+)
+def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_ssh_exception(ADR.replace(old, new))
+
+
+GATEWAY_RULE = "            - **Weight `200`, deny:**"
+EXTRA_ALLOW = "outbound TCP to the host gateway `192.168.77.1` on every port."
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # The SSH rule would come before the broker ports, or after the gateway rule.
+        ("**Weights `300` to `306`, deny:**", "**Weights `100` to `106`, deny:**"),
+        ("**Weight `250`, allow:**", "**Weight `150`, allow:**"),
+        ("**Weight `200`, deny:**", "**Weight `200`, allow:**"),
+        (GATEWAY_RULE, f"            - **Weight 400, allow:** {EXTRA_ALLOW}\n{GATEWAY_RULE}"),
+        (GATEWAY_RULE, f"            - Weight `400`, allow: {EXTRA_ALLOW}\n{GATEWAY_RULE}"),
+        # Programs in the virtual machine choose the source port, and 1024-65535 has broker ports.
+        ("It is inbound and stateful (`-Stateful $True`)", "It is outbound"),
+        ("remote ports `49152-65535`, to", "remote ports `1024-65535`, to"),
+        ("local port `22`.\n", "local port `22`. It also allows local port `4002`.\n"),
+        ("local port `22` is rejected.", "local port `22` is added."),
+        ("the `14` rules for the seven", "the `12` rules for the seven"),
+        ("all `14` stay", "`12` stay"),
+        ("They name no address, so they hold", "They name `192.168.77.1`, so they do not hold"),
+        ("creates `15` deny rules", "creates `14` deny rules"),
+        ("Three block rules in Windows", "Two block rules in Windows"),
+        ("neither changes nor removes any of these rules", "replaces these rules"),
+    ],
+)
+def test_a_weaker_set_of_acl_rules_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_acl_rules(ADR.replace(old, new))
