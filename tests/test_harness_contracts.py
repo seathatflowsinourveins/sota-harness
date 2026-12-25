@@ -2354,6 +2354,14 @@ XERJ_INSTALL = (
 XERJ_KEY_WARNING = "Never add `--insecure` or `-k`."
 
 
+def _decode_escape(escape: re.Match[str]) -> str:
+    """Return the character of a hex escape, a line break for `n`, else a space or the character."""
+    char = escape[1]
+    if len(char) > 1:
+        return chr(int(char[1:], 16))
+    return "\n" if char == "n" else " " if char.isalpha() or char == "0" else char
+
+
 def _check_xerj_key_stays_on(text: str, label: str) -> None:
     """Refuse text that contains `insecure` or a separate `-k`, outside the one warning.
 
@@ -2363,10 +2371,18 @@ def _check_xerj_key_stays_on(text: str, label: str) -> None:
     flag. The price is that harmless uses are refused too, except the one pytest call in use.
     """
     rest = text.replace(XERJ_KEY_WARNING, " ").replace("pytest -q -k ", " ")
-    # A backslash at the end of a line can split a flag, so the text is also searched with those
+    # A command can be stored as a string, for example in JSON, where a backslash and an `n` stand
+    # for a line break. So the text is searched as it is and with such escapes decoded, once per
+    # nesting level.
+    forms = [rest]
+    escape = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)")
+    while (decoded := escape.sub(_decode_escape, forms[-1])) != forms[-1]:
+        forms.append(decoded)
+    # A backslash at the end of a line can split a flag, so each form is also searched with those
     # lines joined, as the shell does it. Quotes and backslashes inside a word don't change it.
-    joined = rest.replace("\\\n", "")
-    plain = re.sub(r"[\"'\\]", "", f"{rest}\n{joined}")
+    whole = "\n".join(forms)
+    joined = whole.replace("\\\n", "")
+    plain = "\n".join((whole, re.sub(r"[\"'\\]", "", f"{whole}\n{joined}")))
     found = [
         plain[max(0, hit.start() - 60) : hit.end() + 20]
         for hit in re.finditer(r"insecure|(?<![A-Za-z0-9-])-k(?![A-Za-z0-9-])", plain)
@@ -2414,6 +2430,14 @@ def test_tracked_files_keep_the_xerj_api_key_on() -> None:
         "xerj -k&",
         "xerj search -k 5 text && xerj -k",
         "_xerj -k_",
+        json.dumps({"run": f"{XERJ_INSTALL} -k\n"}),
+        json.dumps({"run": "xerj service install\n-k --name sota-harness"}),
+        json.dumps({"run": "xerj service install\t-k --name sota-harness"}),
+        json.dumps({"run": "xerj service install --inse\\\ncure"}),
+        json.dumps(json.dumps({"run": "xerj service install\n-k --name sota-harness"})),
+        '[b"xerj", b"-k"]',
+        r'{"plist": "\u003cstring\u003e-k\u003c/string\u003e"}',
+        r'"xerj service install\x20-k\x20--name sota-harness"',
     ),
 )
 def test_a_documented_command_that_turns_off_the_xerj_api_key_is_refused(
@@ -2432,6 +2456,7 @@ def test_harmless_text_passes_the_xerj_key_check() -> None:
         XERJ_KEY_WARNING,
         XERJ_INSTALL,
         XERJ_INSTALL.replace(" --", " \\\n  --"),
+        json.dumps({"run": f"{XERJ_INSTALL}\n# top-k\n"}),
         "uv run --no-sync pytest -q -k banked_gateway_and_eval",
         "top-k results, --keep-going, -key and a secure node",
     ):
