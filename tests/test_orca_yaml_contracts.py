@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import FunctionType
 
 import pytest
 import yaml
@@ -48,7 +49,9 @@ FORBIDDEN_TEXT = {
 }
 
 VALID = f"scripts:\n  setup: {SETUP_COMMAND}\nsetupAgentStartupPolicy: wait-for-setup\n"
+BASE_JUSTFILE = f"lint:\n    true\n\nsync:\n    {SETUP_COMMAND}\n"
 MARKER = "SYNTHETIC_API_KEY_MARKER"
+MARKED_DUMP = json.dumps({"recipes": {"sync": EXPECTED_SYNC | {"body": [[f"echo {MARKER}"]]}}})
 
 
 def _forbidden_text(text: str) -> list[str]:
@@ -81,7 +84,12 @@ def _orca_yaml_problems(path: Path) -> list[str]:
     except Exception as error:  # PyYAML also lets a KeyError, TypeError or RecursionError out.
         return [f"not strict YAML: {type(error).__name__}"]
     problems = [f"forbidden {name}" for name in _forbidden_text(text)]
-    return problems if config == EXPECTED_CONFIG else [*problems, "unexpected values"]
+    if config != EXPECTED_CONFIG:
+        problems.append("unexpected values")
+    elif text != VALID:
+        # Orca has its own YAML parser, which can refuse text that PyYAML reads.
+        problems.append("non-canonical formatting")
+    return problems
 
 
 def _sync_problems(justfile: Path) -> list[str]:
@@ -98,8 +106,14 @@ def _sync_problems(justfile: Path) -> list[str]:
     )
     if dump.returncode != 0:
         return [f"just --dump exited with {dump.returncode}"]
-    recipe = json.loads(dump.stdout)["recipes"].get("sync", {})
-    return [f"unexpected {key}" for key, value in EXPECTED_SYNC.items() if recipe.get(key) != value]
+    try:
+        # A traceback from here would print the dump, which has the whole justfile in it.
+        recipe = json.loads(dump.stdout)["recipes"].get("sync", {})
+        return [
+            f"unexpected {key}" for key in EXPECTED_SYNC if recipe.get(key) != EXPECTED_SYNC[key]
+        ]
+    except Exception:
+        return ["just --dump printed unexpected JSON"]
 
 
 def test_orca_yaml_is_a_plain_file_with_exactly_the_expected_values() -> None:
@@ -119,7 +133,12 @@ def test_just_sync_runs_the_setup_command_and_takes_no_arguments() -> None:
         (VALID.replace("  setup:", "  archive: x\n  setup:"), ["unexpected values"]),
         (f"{VALID}issueCommand: x\n", ["unexpected values"]),
         ("", ["unexpected values"]),
-        (f"{VALID}# password: x\n", ["forbidden secret"]),
+        (f"{VALID}# password: x\n", ["forbidden secret", "non-canonical formatting"]),
+        # PyYAML reads the expected values from these, but another parser might refuse them.
+        (VALID.replace("wait-for-setup", '"wait-for-setup"# wait'), ["non-canonical formatting"]),
+        (VALID.replace("wait-for-setup", '"wait-for-setup"'), ["non-canonical formatting"]),
+        (f"{VALID}\n", ["non-canonical formatting"]),
+        (f"{VALID}# comment\n", ["non-canonical formatting"]),
         (f"{VALID}---\n", ["not strict YAML: ComposerError"]),
         ("!!bool x", ["not strict YAML: KeyError"]),
     ],
@@ -189,40 +208,63 @@ def test_executable_script_or_pipe_is_refused(tmp_path: Path) -> None:
     ],
 )
 def test_sync_problems_are_found(tmp_path: Path, recipe: str, problems: list[str]) -> None:
-    # The text is not put in a variable, because `pytest --showlocals` would print it.
-    (tmp_path / "justfile").write_text(
-        JUSTFILE.read_text(encoding="utf-8").replace("\nsync:\n", f"\n{recipe}\n"),
-        encoding="utf-8",
-    )
+    # The real justfile is not read here, because a traceback would print it if it is not UTF-8.
+    text = BASE_JUSTFILE.replace("\nsync:\n", f"\n{recipe}\n")
+    (tmp_path / "justfile").write_text(text, encoding="utf-8")
     assert _sync_problems(tmp_path / "justfile") == problems
 
 
 @pytest.mark.parametrize(
-    ("text", "problem"),
+    ("check", "files", "problem"),
     [
-        (VALID.replace(SETUP_COMMAND, f"echo {MARKER}"), "unexpected values"),
-        (f"{VALID}# {MARKER}\n", "forbidden secret"),
-        (f'scripts: "{MARKER}\n', "not strict YAML: ScannerError"),
-        (f"{MARKER}: 1\n{MARKER}: 2\n", "not strict YAML: ValueError"),
-        (f"#!{MARKER}\n{VALID}", "orca.yaml must not have a shebang"),
-        # This is written as the byte 0xFF, which is not UTF-8.
-        (f"# {MARKER} \udcff\n{VALID}", "not strict YAML: UnicodeDecodeError"),
+        *(
+            (
+                test_orca_yaml_is_a_plain_file_with_exactly_the_expected_values,
+                {"orca.yaml": text},
+                problem,
+            )
+            for text, problem in (
+                (VALID.replace(SETUP_COMMAND, f"echo {MARKER}"), "unexpected values"),
+                (f"{VALID}# {MARKER}\n", "forbidden secret"),
+                (f'scripts: "{MARKER}\n', "not strict YAML: ScannerError"),
+                (f"{MARKER}: 1\n{MARKER}: 2\n", "not strict YAML: ValueError"),
+                (f"#!{MARKER}\n{VALID}", "orca.yaml must not have a shebang"),
+                # This is written as the byte 0xFF, which is not UTF-8.
+                (f"# {MARKER} \udcff\n{VALID}", "not strict YAML: UnicodeDecodeError"),
+            )
+        ),
+        *(
+            (
+                test_just_sync_runs_the_setup_command_and_takes_no_arguments,
+                {
+                    "justfile": f"sync:\n    echo {MARKER} \udcff\n",
+                    "bin/just": f"#!/bin/sh\n{stub}\n",
+                },
+                problem,
+            )
+            for stub, problem in (
+                (f"echo '{MARKED_DUMP}'", "['unexpected body']"),
+                (f"echo {MARKER}\necho {MARKER} >&2\nexit 1", "['just --dump exited with 1']"),
+                (f"echo {MARKER}", "['just --dump printed unexpected JSON']"),
+                (f"""echo '["{MARKER}"]'""", "['just --dump printed unexpected JSON']"),
+            )
+        ),
     ],
 )
-def test_failed_checks_do_not_print_the_files(tmp_path: Path, text: str, problem: str) -> None:
+def test_failed_checks_do_not_print_the_files(
+    tmp_path: Path, check: FunctionType, files: dict[str, str], problem: str
+) -> None:
     """Run the other tests in a copy with a marker, with the options that print the most."""
     this_file = f"tests/{Path(__file__).name}"
-    (tmp_path / "tests").mkdir()
+    for name in ("tests", "bin"):
+        (tmp_path / name).mkdir()
     for rel in (this_file, "tests/test_harness_contracts.py"):
         shutil.copy(REPO_ROOT / rel, tmp_path / rel)
-    (tmp_path / "orca.yaml").write_bytes(text.encode("utf-8", errors="surrogateescape"))
-    (tmp_path / "justfile").write_text(f"sync:\n    echo {MARKER}\n", encoding="utf-8")
     # The output could show the environment, so the copy gets only a PATH, with a stub for `just`.
-    dump = json.dumps({"recipes": {"sync": {"body": [[f"echo {MARKER}"]]}}})
-    stub = tmp_path / "bin" / "just"
-    stub.parent.mkdir()
-    stub.write_text(f"#!/bin/sh\necho '{dump}'\n", encoding="utf-8")
-    stub.chmod(0o700)
+    defaults = {"orca.yaml": VALID, "justfile": BASE_JUSTFILE, "bin/just": "#!/bin/sh\nexit 1\n"}
+    for rel, text in (defaults | files).items():
+        (tmp_path / rel).write_bytes(text.encode("utf-8", errors="surrogateescape"))
+    (tmp_path / "bin" / "just").chmod(0o700)
     command = [sys.executable, "-m", "pytest", "-vvv", "--showlocals", "--full-trace"]
     command += [f"--basetemp={tmp_path / 'tmp'}", this_file]
     # Without this, the copy would run itself again and again.
@@ -230,16 +272,18 @@ def test_failed_checks_do_not_print_the_files(tmp_path: Path, text: str, problem
     result = subprocess.run(
         command,
         cwd=tmp_path,
-        env={"PATH": f"{stub.parent}{os.pathsep}{os.defpath}"},
+        env={"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.defpath}"},
         text=True,
         capture_output=True,
         check=False,
     )
-    output = result.stdout + result.stderr
+    lines = (result.stdout + result.stderr).splitlines()
     assert result.returncode == 1
-    assert problem in output
-    assert "unexpected body" in output
-    assert MARKER not in output
+    # Other tests have the same words in their parameters, so only the line of this check counts.
+    summary = [line for line in lines if line.startswith(f"FAILED {this_file}::{check.__name__} ")]
+    assert len(summary) == 1
+    assert problem in summary[0]
+    assert [line for line in lines if MARKER in line] == []
 
 
 @pytest.mark.parametrize(
