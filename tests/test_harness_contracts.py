@@ -21,7 +21,7 @@ import textwrap
 import tomllib
 from collections.abc import Callable
 from html.parser import HTMLParser
-from ipaddress import IPv4Address, IPv6Address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -1692,9 +1692,16 @@ IPV6_LOOPBACK_DOCS = (
     ".claude/agents/adversarial-verifier.md",
     ".claude/agents/upstream-researcher.md",
 )
-IPV6_LOOPBACK_RULE = re.compile(r"127\.0\.0\.1(?: / | or | \(or )::1(?=[;,)])")
-# Any IPv6 address with its prefix length, such as `::`, `::/0`, or `fd7a:115c:a1e0::1`.
-IPV6_ADDRESS = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f.]*(?:/\d+)?")
+IPV6_LOOPBACK_RULE = re.compile(r"(?<![\w.])127\.0\.0\.1(?: / | or | \(or )::1(?=[;,)])")
+# What could be an IPv6 address with its prefix length, such as `::/0`. A time of day looks alike.
+IPV6_CANDIDATE = re.compile(r"(?<![\w:])((?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f.]*)(/\d+)?")
+# A whole word with an IPv4 address in it, so that `127.0.0.10` never counts as `127.0.0.1`.
+IPV4_ADDRESS = re.compile(r"[\w.-]*\d\.\d+\.\d+\.\d[\w-]*(?:\.[\w-]+)*(?:/\d+)?")
+# These docs also say which host address a published container port may name.
+CONTAINER_PORT_DOCS = ("AGENTS.md", "REVIEW.md")
+CONTAINER_PORT_RULE = "every published port names 127.0.0.1 or ::1 as its host address, and"
+# The one place outside the host-bind exceptions that names another IPv4 address, to forbid it.
+WILDCARD_BAN = "Zero wildcard (0.0.0.0) binds (for a container, see Binds below)"
 # Private addresses of the guest network, and all of 100.64.0.0/10 (RFC 6598), which Tailscale uses.
 PRIVATE_ENDPOINT = re.compile(
     r"(?<![\d.])(?:192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}"
@@ -1708,6 +1715,24 @@ STALE_EXCEPTION_COUNT = re.compile(
     r"|\b(?:one|sole|three|four|five)\b(?: \w[\w-]*){0,2} host-bind exceptions?",
     re.IGNORECASE,
 )
+
+
+def _ipv6_addresses(text: str) -> set[str]:
+    """Return every real IPv6 address with its prefix length, but no time such as `21:00:00`."""
+    found: set[str] = set()
+    for candidate, prefix in IPV6_CANDIDATE.findall(text):
+        address = candidate
+        while address:
+            with contextlib.suppress(ValueError):
+                ip_address(address)
+                # Kept as written, so an invalid prefix length does not hide the address.
+                found.add(address + prefix)
+                break
+            # Punctuation after an address belongs to the sentence.
+            if address[-1] not in ".:":
+                break
+            address = address[:-1]
+    return found
 
 
 def _check_exception_doc(rel: str, text: str) -> None:
@@ -1728,21 +1753,29 @@ def _check_exception_doc(rel: str, text: str) -> None:
     )
     named = [line for line in lines if binds.search(line)]
     assert len(named) == 1, f"Host-bind exceptions in {rel}: {len(named)} complete lists"
-    assert "127.0.0.1" in named[0].partition(HOST_BIND_EXCEPTIONS)[0], (
+    rule = named[0].partition(HOST_BIND_EXCEPTIONS)[0]
+    assert "127.0.0.1" in IPV4_ADDRESS.findall(rule), (
         f"The host-bind exceptions in {rel} are not beside the loopback rule"
     )
     if rel in IPV6_LOOPBACK_DOCS:
-        assert IPV6_LOOPBACK_RULE.search(named[0].partition(HOST_BIND_EXCEPTIONS)[0]), (
-            f"The loopback rule in {rel} does not name ::1"
-        )
+        assert IPV6_LOOPBACK_RULE.search(rule), f"The loopback rule in {rel} does not name ::1"
     # `::` listens on every address, so it is no form of `::1`. A link target counts as well.
-    ipv6 = set(IPV6_ADDRESS.findall(text))
+    ipv6 = _ipv6_addresses(text)
     assert ipv6 <= {"::1"}, f"IPv6 address other than ::1 in {rel}: {sorted(ipv6)}"
     # No other address or port of either exception, such as a second port of the guest.
     endpoints = set(PRIVATE_ENDPOINT.findall(text))
     assert endpoints == {"100.64.0.0/10:6768", "192.168.77.2:22"}, (
         f"Endpoints outside the two host-bind exceptions in {rel}: {sorted(endpoints)}"
     )
+    # Only the reviewed sentences may name another IPv4 address. A link target counts as well.
+    if rel in CONTAINER_PORT_DOCS:
+        assert plain.count(CONTAINER_PORT_RULE) == 1, f"Published container ports in {rel}"
+    rest = plain.replace(HOST_BIND_EXCEPTIONS, "")
+    if rel == "REVIEW.md":
+        rest = rest.replace("**", "").replace(WILDCARD_BAN, "", 1)
+    targets = re.findall(r"\]\(([^)]+)\)", text)
+    ipv4 = set(IPV4_ADDRESS.findall("\n".join((rest, *targets))))
+    assert ipv4 <= {"127.0.0.1"}, f"IPv4 address other than 127.0.0.1 in {rel}: {sorted(ipv4)}"
     stale = STALE_EXCEPTION_COUNT.findall(plain)
     assert stale == [], f"Outdated number of exceptions in {rel}: {stale}"
 
@@ -2826,6 +2859,76 @@ def test_an_ipv6_wildcard_in_place_of_the_loopback_address_is_refused(rel: str, 
         changed = f"{text[:start]}{new}{text[start + len('::1') :]}"
         with pytest.raises(AssertionError, match="::1"):
             _check_exception_doc(rel, changed)
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize(
+    "new",
+    [
+        "127.0.0.10",
+        "0.0.0.0",  # noqa: S104
+        "127.0.0.1/8",
+        "127.0.0.1.5",
+        "1127.0.0.1",
+        "10.0.0.5",
+    ],
+)
+def test_another_ipv4_address_in_place_of_the_loopback_address_is_refused(
+    rel: str, new: str
+) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    places = [match.start() for match in re.finditer(r"127\.0\.0\.1", text)]
+    assert places
+    # One changed place is enough, as in the IPv6 test above.
+    for start in places:
+        changed = f"{text[:start]}{new}{text[start + len('127.0.0.1') :]}"
+        with pytest.raises(AssertionError, match="IPv4|loopback rule|Published container ports"):
+            _check_exception_doc(rel, changed)
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new", "error"),
+    [
+        ("README.md", "Strict `127.0.0.1` loopback", "Strict `127.0.0.10` loopback", "loopback"),
+        ("AGENTS.md", "port names `127.0.0.1` or", "port names `0.0.0.0` or", "Published"),
+        ("REVIEW.md", "port names `127.0.0.1` or", "port names `0.0.0.0` or", "Published"),
+        # The wildcard address may stand only where REVIEW.md forbids it.
+        ("REVIEW.md", "Zero wildcard (`0.0.0.0`)", "One wildcard (`0.0.0.0`)", "IPv4 address"),
+    ],
+)
+def test_a_wider_bind_policy_at_one_site_is_refused(
+    rel: str, old: str, new: str, error: str
+) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    with pytest.raises(AssertionError, match=error):
+        _check_exception_doc(rel, text.replace(old, new))
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+@pytest.mark.parametrize("extra", ["100.64.0.0/10:6768", "192.168.77.2:22", "0.0.0.0:80"])
+def test_an_address_of_an_exception_outside_its_clause_is_refused(rel: str, extra: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    for line in (f"Orca may use `{extra}`.", f"[another service](http://{extra})"):
+        with pytest.raises(AssertionError, match=r"IPv4 address other than 127\.0\.0\.1"):
+            _check_exception_doc(rel, f"{text}\n{line}\n")
+
+
+@pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)
+def test_a_time_of_day_is_not_an_ipv6_address(rel: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    line = "The hold ended at 21:00:00 UTC, not at 09:30:15. The log says 21:00:00: done."
+    _check_exception_doc(rel, f"{text}\n{line}\n")
+    assert _ipv6_addresses(line) == set()
+
+
+def test_real_ipv6_addresses_are_found_beside_punctuation() -> None:
+    for address in ("::", "::/0", "::1/0", "::/999", "fe80::1", "2001:db8::1", "::ffff:0.0.0.0"):
+        for line in (f"on {address}.", f"on {address}: yes", f"at 21:00:00 on [{address}]"):
+            assert _ipv6_addresses(line) == {address}, line
+        with pytest.raises(AssertionError, match="IPv6 address other than"):
+            text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+            _check_exception_doc("AGENTS.md", f"{text}\nAt 21:00:00 UTC it used {address}.\n")
 
 
 @pytest.mark.parametrize("rel", CANONICAL_EXCEPTION_DOCS)

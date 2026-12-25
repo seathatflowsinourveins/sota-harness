@@ -89,10 +89,41 @@ ORCA_INSTALL = (
     "--command /opt/orca-server/bin/orca-ide --port 6768 --bind 127.0.0.1 --refuse-public"
 )
 
+# `orca` runs on the Mac and `orca-ide` in the virtual machine. Without `--bind`, both listen on
+# every address, so each command needs its own one.
+SERVE_BINDS = {"orca": "<tailscale-ip>", "orca-ide": "127.0.0.1"}
+SERVE_COMMAND = re.compile(
+    r"(?<![\w-])(orca(?:-ide)?)(?:[ \t]+-\S+)*\s+serve(?![\w-])([^`\n;&|#]*)"
+)
+# These sentences only name the command. A bare command anywhere else counts as one to run.
+SERVE_MENTIONS = (
+    ORCA_BULLET,
+    "Without `--bind`, `orca serve` `1.4.319` listens on `0.0.0.0` from startup.",
+    "`stablyai/orca` (`MIT`), with `orca-ide serve`. It is",
+    f"loopback-only `orca-ide serve` (`{ORCA_ENDPOINT}`)",
+    "and `orca-ide serve service install`. By its source, the installer accepts",
+)
+# Every sentence of ADR-0010 about the list of paired devices. That list leaves out a phone pairing
+# link that nobody has used yet, so no sentence may take an empty list as proof.
+PAIRED_LIST = re.compile(
+    r"orca pair devices|No paired devices|empty (?:\w+ )?(?:list|output)", re.I
+)
+PAIRED_LIST_SENTENCES = [
+    "`orca pair devices --environment local` lists paired clients and unused access links "
+    "(`Last seen Never`), and `orca pair revoke <id> --environment local` withdraws one entry.",
+    "But by its source, `orca pair devices` includes a phone only when `lastSeenAt > 0`.",
+    "So even the output `No paired devices or access links.` never proves that no unused phone "
+    "pairing link is open.",
+    "An empty list from `orca pair devices --environment local` is not enough here either.",
+    "In `listPairingDevices()`, `orca pair devices` keeps a phone only when `lastSeenAt > 0`, so "
+    "it leaves out an unused phone pairing link, which works until it expires or is "
+    "withdrawn.",
+]
+
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
 # of it, or of the manifest table with its comments, needs a review of the whole text. Only then
 # change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "8119d77a9345273b14407065d91a2413e96c79a084d635c8276dad24fd373c61"
+REVIEWED_SHA256 = "9a61219d8a0d82988bcbdeb3a574c6df61d399293f59ce203de337dc972924c9"
 
 
 def _decision(adr: str) -> str:
@@ -470,16 +501,22 @@ def _check_loopback_orca_server(adr: str) -> None:
     _assert_has(
         adr,
         "Before the pairing:",
-        "The owner either revokes both on the Mac, every paired client and every unused access "
-        "link or phone pairing link, or accepts this way in a change of this ADR.",
-        "`orca pair devices --environment local` lists both, an unused link with `Last seen "
-        "Never`, and `orca pair revoke <id> --environment local` withdraws one entry.",
+        f"Blocked with Orca `{ORCA_VERSION}`, because the owner cannot prove there that the Mac "
+        "has no unused phone pairing link.",
+        "The pairing needs all of these revoked on the Mac: every paired client and every unused "
+        "access link or phone pairing link.",
+        "A phone pairing link that was issued but never used has `lastSeenAt: 0`, so it stays "
+        "valid until it expires or is withdrawn, without being listed.",
         "**Settings → Remote Orca Servers → Share this computer → Active links → Revoke** does "
-        "the same, but that list leaves out phones",
-        "`orca pair --rotate` is not enough",
-        "In the end, `orca pair devices --environment local` must print `No paired devices or "
-        "access links.`, apart from entries that a change of this ADR accepts.",
-        "Until then, the pairing does not take place.",
+        "the same as the command, but that list leaves out phones too",
+        "Rotating proves nothing either: `orca pair --rotate` replaces only unused access links, "
+        "`orca pair --mobile --rotate` replaces only unused phone pairing links, and each makes a "
+        "new link at once.",
+        "The block ends in only one of two ways. Either a later Orca release can list and revoke "
+        "every unused link, phone pairing links included, and the owner confirms with it that none "
+        "is left on the Mac and no client is paired, apart from entries that a change of this ADR "
+        "accepts. Or the owner explicitly accepts this way in a change of this ADR. Until then, "
+        "the pairing does not take place.",
     )
     _assert_has(
         adr,
@@ -488,14 +525,17 @@ def _check_loopback_orca_server(adr: str) -> None:
         "`sota-harness-vm` is saved on the Mac.",
         "no person and no agent creates a new pairing offer on the Mac, neither with `orca pair` "
         "nor with **Create link** nor for a phone, unless a change of this ADR accepts it first",
-        "The owner repeats the check with `orca pair devices --environment local` before every "
-        "new start of the forward.",
+        "The owner repeats the check that ended the block before every new start of the forward.",
         "the owner closes the forward at once, removes the saved server, and revokes the entry",
     )
+    sentences = [part for line in adr.splitlines() for part in re.split(r"(?<=\.) ", line)]
+    listed = [sentence for sentence in sentences if PAIRED_LIST.search(sentence)]
+    assert listed == PAIRED_LIST_SENTENCES, "Another claim about the list of paired devices"
     # The bullet stands beside the SSH exception and not inside it, so it can't widen that one.
     assert ORCA_BULLET not in "\n".join(_bullet(adr, "SSH exception (`SOTA-Internal`):"))
 
     # The rest holds for the whole ADR, so no other place can name a second address or option.
+    _check_serve_binds(adr)
     assert set(re.findall(r"--bind[ =]`?([^\s`]+)", adr)) == {"127.0.0.1"}
     assert set(re.findall(r"--(?:pairing-)?address[ =]`?([^\s`]+)", adr)) == {"127.0.0.1"}
     assert set(re.findall(r"([^\s`(\"]+):6768(?!\d)", adr)) == {"127.0.0.1"}
@@ -536,8 +576,25 @@ def _check_loopback_orca_server(adr: str) -> None:
         assert kept in rows[0], f"The owner directive lacks: {kept}"
 
 
+def _check_serve_binds(adr: str) -> None:
+    """Fail unless every single command that starts an Orca server has its own `--bind`."""
+    # In a code block, a backslash continues the command on the next line.
+    text = re.sub(r"\\\n\s*", " ", adr)
+    for mention in SERVE_MENTIONS:
+        text = text.replace(mention, "")
+    commands = [(m[0], m[1], m[2].split()) for m in SERVE_COMMAND.finditer(text)]
+    assert commands, "No command that starts an Orca server"
+    for command, program, args in commands:
+        if args[:2] in (["service", "status"], ["service", "uninstall"]):
+            continue
+        # The values of `--bind <address>` and of `--bind=<address>`.
+        binds = re.findall(r"(?<!\S)--bind(?:[ \t]+|=)(\S+)", command)
+        assert binds == [SERVE_BINDS[program]], f"Wrong or missing --bind: {command}"
+
+
 def _check_orca_server_in_adr_0003(adr: str) -> None:
     """Check the second copy of the install command, which the owner could run just as well."""
+    _check_serve_binds(adr)
     for sentence in (
         "`SOTA-Harness-VM` on `192.168.77.2:22`, which [ADR-0010]",
         "defines and which is not in force during the freeze.",
@@ -856,6 +913,9 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
         ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1`"),
         ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1 --allow-public`"),
         ("--port 6768 --bind", "--port 6769 --bind"),
+        # The command in the evidence row counts by itself.
+        ("serve --bind 127.0.0.1 --pairing-address", "serve --pairing-address"),
+        ("`--refuse-public` is a second layer.", "Or run `orca-ide serve`."),
         # Another place that names a second address or a second way to start the server.
         ("`--refuse-public` is a second layer.", "`orca-ide serve --bind ::` works too."),
         ("`--refuse-public` is a second layer.", "It also has `192.168.77.2:6768`."),
@@ -908,17 +968,40 @@ def test_a_wider_ssh_exception_is_refused(old: str, new: str) -> None:
         # Whoever is paired with the Mac, or still can pair with it, gets to the virtual machine.
         ("every paired client and every unused access link or phone pairing link", "every client"),
         ("and every unused access link or phone pairing link", "and every unused access link"),
-        ("lists both, an unused link with `Last seen Never`", "lists the clients"),
-        ("but that list leaves out phones", "and that list is complete"),
-        ("`orca pair --rotate` is not enough", "`orca pair --rotate` is enough"),
+        ("Blocked with Orca `1.4.319`, because the owner cannot prove", "The owner can prove"),
+        ("lists paired clients and unused access links (`Last seen", "lists all links (`Last seen"),
+        ("includes a phone only when `lastSeenAt > 0`", "includes every phone"),
+        ("so it stays valid until it expires", "so it is not valid"),
+        ("never proves that no unused phone pairing link", "proves that no unused phone link"),
+        ("but that list leaves out phones too", "and that list is complete"),
+        ("Rotating proves nothing either:", "Rotating is enough:"),
+        ("`orca pair --mobile --rotate` replaces only", "`orca pair --mobile --rotate` ends all"),
+        ("and each makes a new link at once", "and neither makes a new link"),
+        ("list and revoke every unused link, phone pairing links included, and", "list links, and"),
+        ("the owner confirms with it that none is left", "the owner assumes that none is left"),
+        ("Or the owner explicitly accepts this way in a change of this ADR.", "Or it is urgent."),
+        ("is not enough here either", "is enough here"),
+        ("so it leaves out an unused phone pairing link, which works until", "and lists all"),
+        # The same wrong claim in a new sentence, inside and outside the bullet.
+        *(
+            (place, f"{place} {claim}")
+            for place in (
+                "Until then, the pairing does not take place.",
+                "never holds a pairing link.",
+            )
+            for claim in (
+                "An empty `orca pair devices` list proves that no phone link is open.",
+                "`No paired devices or access links.` means that zero phone links are left.",
+                "An empty device list proves zero unused phone links.",
+            )
+        ),
         ("keeps working until it is rotated or revoked", "stops working"),
-        ("must print `No paired devices or access links.`", "must print its list"),
         ("The condition stays in force without a break while", "The condition ends when"),
         ("the forward is open or the server `sota-harness-vm` is saved", "the owner is present"),
         ("no person and no agent creates a new pairing offer", "anyone may create an offer"),
         ("neither with `orca pair` nor with **Create link** nor for a phone", "with `orca pair`"),
         ("unless a change of this ADR accepts it first", "unless the owner is asked"),
-        ("before every new start of the forward. If", "once. If"),
+        ("ended the block before every new start of the forward.", "ended the block once."),
         ("closes the forward at once, removes the saved server, and", "later"),
         ("Until then, the pairing does not take place.", "The pairing does not wait for this."),
         (" --repo <selector> --name <name>`", "`"),
@@ -939,6 +1022,15 @@ def test_a_wider_orca_server_is_refused(old: str, new: str) -> None:
     [
         ("--bind 127.0.0.1 --refuse-public`", "--bind 0.0.0.0 --refuse-public`"),
         ("--bind 127.0.0.1 --refuse-public`", "--bind 127.0.0.1`"),
+        # Each command counts by itself, so another one with `--bind` does not make up for it.
+        ("serve --bind 127.0.0.1 --pairing-address", "serve --pairing-address"),
+        ("--port 6768 --bind 127.0.0.1 --refuse-public`", "--port 6768 --refuse-public`"),
+        ("--port 6768 --bind <tailscale-ip> --no-pairing", "--port 6768 --no-pairing"),
+        ("--bind <tailscale-ip> --no-pairing", "--bind 127.0.0.1 --no-pairing"),
+        (
+            "serve --bind 127.0.0.1 --pairing-address",
+            "serve --bind <tailscale-ip> --pairing-address",
+        ),
         ("listens on `127.0.0.1:6768`", "listens on `192.168.77.2:6768`"),
         ("and which is not in force during the freeze", ""),
         (
@@ -956,6 +1048,42 @@ def test_a_wider_orca_server_in_adr_0003_is_refused(old: str, new: str) -> None:
     assert old in ADR_0003
     with pytest.raises(AssertionError):
         _check_orca_server_in_adr_0003(ADR_0003.replace(old, new))
+
+
+@pytest.mark.parametrize("adr", [ADR, ADR_0003])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "`orca serve`",
+        "`orca-ide serve --port 6768`",
+        "`orca-ide --json serve --port 6768`",
+        "`orca-ide serve service install --port 6768`",
+        "`orca-ide serve --bind=0.0.0.0`",
+        "`orca-ide serve --bind 127.0.0.10`",
+        "`orca-ide serve --bind 127.0.0.1 --bind 0.0.0.0`",
+        "`orca serve --bind 127.0.0.1`",
+        "\n```bash\norca-ide serve \\\n  --port 6768\n```",
+        "\n```bash\norca-ide serve --bind 127.0.0.1 && orca-ide serve --port 6769\n```",
+    ],
+)
+def test_a_serve_command_without_its_own_bind_is_refused(adr: str, command: str) -> None:
+    with pytest.raises(AssertionError, match="Wrong or missing --bind"):
+        _check_serve_binds(f"{adr}\nThe owner runs {command}\n")
+
+
+@pytest.mark.parametrize("adr", [ADR, ADR_0003])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "`orca-ide serve service status`",
+        "`orca-ide serve service uninstall`",
+        "`orca-ide serve --bind=127.0.0.1`",
+        "`orca serve --bind <tailscale-ip> --refuse-public`",
+        "\n```bash\n/opt/orca-server/bin/orca-ide serve \\\n  --bind 127.0.0.1\n```",
+    ],
+)
+def test_a_serve_command_that_needs_no_other_bind_is_accepted(adr: str, command: str) -> None:
+    _check_serve_binds(f"{adr}\nThe owner runs {command}\n")
 
 
 GATEWAY_RULE = "            - **Weight `200`, deny:**"
