@@ -4914,14 +4914,19 @@ def test_freeze_lift_command_jq_filter() -> None:
     assert " ".join(query.split()) == (
         "query($endCursor: String) { "
         'repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) { '
-        "comments(first: 100, after: $endCursor) { "
-        "nodes { author { login } body createdAt includesCreatedEdit "
+        "timelineItems(first: 100, after: $endCursor, "
+        "itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) { "
+        "nodes { __typename "
+        "... on IssueComment { author { login } body createdAt includesCreatedEdit "
         "isMinimized lastEditedAt url } "
+        "... on PullRequestReview { author { login } body createdAt includesCreatedEdit "
+        "isMinimized lastEditedAt state url } } "
         "pageInfo { endCursor hasNextPage } } } } }"
     )
 
     line = CANONICAL_FREEZE_LIFT_FIRST_LINE
-    lift = {
+    lift: dict[str, object] = {
+        "__typename": "IssueComment",
         "author": {"login": "seathatflowsinourveins"},
         "body": line,
         "createdAt": f"{CANONICAL_FREEZE_LIFT_NOT_BEFORE}T00:00:00Z",
@@ -4931,7 +4936,8 @@ def test_freeze_lift_command_jq_filter() -> None:
     }
     missing = object()  # Leaves the field out of the comment.
     # Accepted comments stand between rejected ones, so no filter by position finds the same ones.
-    cases: list[tuple[bool, dict[str, object]]] = [
+    cases: list[tuple[bool, dict[str, object] | None]] = [
+        (False, None),
         (False, {"author": {"login": "octocat"}}),
         (False, {"createdAt": "2026-12-23T23:59:59Z"}),
         (True, {}),
@@ -4951,9 +4957,41 @@ def test_freeze_lift_command_jq_filter() -> None:
         (False, {"body": f"> {line}"}),
         (False, {"body": f"{line}0"}),
         (False, {"body": line.lower()}),
+        (True, {"__typename": "PullRequestReview", "state": "COMMENTED"}),
+        (True, {"__typename": "PullRequestReview", "state": "COMMENTED", "body": f"{line}\n"}),
+        (False, {"__typename": "PullRequestReview", "state": "PENDING"}),
+        (False, {"__typename": "PullRequestReview", "state": "DISMISSED"}),
+        (False, {"__typename": "PullRequestReview", "state": "APPROVED"}),
+        (False, {"__typename": "PullRequestReview", "state": "CHANGES_REQUESTED"}),
+        (False, {"__typename": "PullRequestReview"}),
+        (
+            False,
+            {
+                "__typename": "PullRequestReview",
+                "state": "COMMENTED",
+                "lastEditedAt": "2026-12-25T16:25:00Z",
+            },
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "state": "COMMENTED", "lastEditedAt": missing},
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "state": "COMMENTED", "includesCreatedEdit": True},
+        ),
+        (
+            False,
+            {"__typename": "PullRequestReview", "state": "COMMENTED", "isMinimized": True},
+        ),
+        (False, {"__typename": "CrossReferencedEvent"}),
+        (False, {"createdAt": None}),
+        (False, {"body": None}),
     ]
-    nodes = [
-        {key: value for key, value in {**lift, **change}.items() if value is not missing}
+    nodes: list[dict[str, object] | None] = [
+        None
+        if change is None
+        else {key: value for key, value in {**lift, **change}.items() if value is not missing}
         | {"url": f"comment-{i}"}
         for i, (_, change) in enumerate(cases)
     ]
@@ -4962,7 +5000,9 @@ def test_freeze_lift_command_jq_filter() -> None:
     res = subprocess.run(
         [jq, "-r", jq_filter],
         cwd=REPO_ROOT,
-        input=json.dumps({"data": {"repository": {"pullRequest": {"comments": {"nodes": nodes}}}}}),
+        input=json.dumps(
+            {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": nodes}}}}}
+        ),
         text=True,
         capture_output=True,
         check=False,
@@ -4971,7 +5011,7 @@ def test_freeze_lift_command_jq_filter() -> None:
     assert res.stdout.splitlines() == [
         f"{node['createdAt']} {node['url']}"
         for node, (accepted, _) in zip(nodes, cases, strict=True)
-        if accepted
+        if accepted and node is not None
     ]
 
 
