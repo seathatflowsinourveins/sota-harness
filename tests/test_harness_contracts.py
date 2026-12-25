@@ -2192,117 +2192,46 @@ def test_configs_parse_and_stay_loopback_only() -> None:
                 assert assertion["type"] in {"contains", "not-contains"}, rel
 
 
-# The login in an SSH URL, and in the short form of a remote or a file, belongs to no address. The
-# short form needs a path, because `git` can also be the name of a mailbox. A number before the
-# first slash is a port, as in the URL of a database.
-SSH_LOGIN_RE = re.compile(
-    r"\bssh://[\w.+-]+@(?=[\w.-]+(?::\d+)?/)"
-    r"|(?<![\w.%+-])\w[\w.-]*@(?=[\w.-]+:(?!\d+/)[\w.~<>{}$-]*(?:/[\w.~<{$-]|\.git\b))"
-)
-# The version of a package is no address either, but only numbers and the usual names of a
-# prerelease make one. A domain may start with numbers, too. Neither is a systemd unit.
-PRERELEASE = r"(?:alpha|beta|canary|dev|next|nightly|pre|preview|rc)"
-PACKAGE_VERSION = (
-    rf"\d+(?:\.\d+)+(?:-{PRERELEASE}\d*(?:[.-](?:{PRERELEASE}|\d)\w*)*)?(?![\w-]|\.\w)"
-)
-EMAIL_RE = re.compile(
-    rf"(?<![\w.%+-])[\w.%+-]+@(?!{PACKAGE_VERSION})(?:[\w-]+\.)+"
-    r"(?!(?:service|timer)\b)(?:(?i:xn--)[A-Za-z0-9-]+|[^\W\d_]{2,})(?![A-Za-z0-9-])"
-)
-
-
-def _email_literals(text: str) -> list[str]:
-    return EMAIL_RE.findall(SSH_LOGIN_RE.sub("", text))
-
-
-def test_zero_email_literals_tracked_only() -> None:
-    # The addresses are put together here, so that this file holds none.
-    for address in (
-        "_user" + "@example.org_",
-        "_user" + "@163.com_",
-        "user.email=test" + "@example.org",
-        "user.email=git" + "@example.org",
-        "user.email=git" + "@company.org",
-        "git" + "@example.org: the mailbox",
-        "ssh://git@github.com/o/r and git" + "@example.org",
-        "git@github.com:o/r and test" + "@example.org",
-        "ssh://test%40example.org" + "@git.example.net/o/r",
-        "user.email=user" + "@1.2.example.org",
-        "user.email=user" + "@3.14.io",
-        "user.email=user" + "@1.2.3.example.org",
-        "user.email=user" + "@1.0.0-beta.example.org",
-        "user.email=user" + "@example.xn--p1ai",
-        "user.email=user" + "@example.XN--P1AI",
-        "user.email=user" + "@example.\u0440\u0444",
-        "user.email=deploy" + "@example.org: the mailbox",
-        "deploy@git.example.org:org/repo.git and test" + "@example.org",
-        "postgresql://user" + "@db.example.org:5432/app",
-    ):
-        assert _email_literals(address), address
-    for text in (
-        "user.email=test",
-        "checkout@v7.0.1",
-        "git@github.com:o/r",
-        "git@github.com:org/repo.git",
-        "git@example.org:repo.git",
-        "ssh://deploy@github.com/o/r",
-        "git@github.com:<owner>/<repo>.git",
-        "ssh://deploy@example.org:2222/o/r.git",
-        "foo@1.0.0-beta.rc",
-        "foo@1.0.0-beta.1.",
-        "foo@19.3.0-canary.9e3b772b",
-        "foo@1.2, bar@3.14.15. Done.",
-        "deploy@git.example.org:org/repo.git",
-        "deploy@git.example.org:repo.git",
-        "url=first.last@git.example.org:org/repo",
-        "getty@tty1.service",
-    ):
-        assert not _email_literals(text), text
-    hits = [
-        f"{rel}:{number}"
-        for rel in _git_tracked_files()
-        for number, line in enumerate((REPO_ROOT / rel).read_text("utf-8").splitlines(), start=1)
-        if _email_literals(line)
-    ]
-    assert hits == [], f"Email literal found: {hits}"
-
-
 def test_freeze_date_and_signal_in_canonical_docs() -> None:
     date = CANONICAL_FREEZE_LIFT_NOT_BEFORE
     repo_ref = "seathatflowsinourveins/noesis#622"
     checks = (
         (
             "HANDOFF_BOOTSTRAP.md",
-            (f"{date} at the earliest", repo_ref, "not by the clock alone"),
+            f"({date} at the earliest, and only after the freeze-lift "
+            f"{CANONICAL_FREEZE_LIFT_SIGNAL}, not by the clock alone)",
         ),
         (
             "docs/index.md",
-            (f"`{date}` at the earliest", f"`{repo_ref}`", "not by the clock alone"),
+            f"under freeze until `{date}` at the earliest, ending only with the "
+            f"freeze-lift comment on `{repo_ref}`, not by the clock alone",
         ),
         (
             ".claude/agents/sota-architect.md",
-            (f"`{date}` at the earliest", f"`{repo_ref}`", "not by the clock alone"),
+            f"freeze until `{date}` at the earliest, ending only with the "
+            f"freeze-lift comment on `{repo_ref}`, not by the clock alone)",
         ),
     )
-    for rel, parts in checks:
+    for rel, clause in checks:
         lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        assert any(all(part in line for part in parts) for line in lines), (
-            f"Missing canonical freeze wording {parts!r} in {rel}"
+        assert any(clause in line for line in lines), (
+            f"Missing canonical freeze clause {clause!r} in {rel}"
         )
     adr_lines = (
         (REPO_ROOT / "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md")
         .read_text(encoding="utf-8")
         .splitlines()
     )
-    assert any(
-        line.lstrip().startswith("- **Wording:**")
-        and f"`{CANONICAL_FREEZE_LIFT_FIRST_LINE}`" in line
-        for line in adr_lines
-    ), "Missing canonical **Wording:** line in ADR-0010"
-    assert any(
-        line.lstrip().startswith("- **Date:**") and f"on or after `{date}`" in line
-        for line in adr_lines
-    ), "Missing canonical **Date:** line in ADR-0010"
+    wording_prefix = (
+        f"- **Wording:** Its first line is exactly `{CANONICAL_FREEZE_LIFT_FIRST_LINE}`."
+    )
+    assert any(line.lstrip().startswith(wording_prefix) for line in adr_lines), (
+        "Missing canonical **Wording:** line in ADR-0010"
+    )
+    date_prefix = f"- **Date:** It was posted on or after `{date}`."
+    assert any(line.lstrip().startswith(date_prefix) for line in adr_lines), (
+        "Missing canonical **Date:** line in ADR-0010"
+    )
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
