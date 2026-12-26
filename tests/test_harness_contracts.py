@@ -2695,29 +2695,18 @@ CANONICAL_EXCEPTION_DOCS = (
     ".claude/agents/sota-architect.md",
     ".claude/agents/upstream-researcher.md",
 )
-CANONICAL_POLICY_LINE_RE = re.compile(
-    r"127\.|::|0\.0\.0\.0|loopback|host-bind|exception|license_exceptions"
-    r"|non-OSI|openssh-server|SSH-OpenSSH|192\.168\.77\.2|6768",
-    re.IGNORECASE,
-)
-# Any edit to a loopback, host-bind, or license-exception line across the 8 canonical docs
-# requires reviewing all 8 docs together. Only then update this digest.
-CANONICAL_EXCEPTION_LINES_SHA256 = (
-    "ae49aa15c25290d112a3ba701859b8e20a1d3b71e289ec181709db2f4baec42a"
-)
+# Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
+# together. Only then update it.
+CANONICAL_EXCEPTION_DOCS_SHA256 = "8a8131ef925b195a30eeb2fd7dd7ca9894d74149e4faa2d70bd37b9f509d0284"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
-    # The raw lines count, so a change of emphasis or of an address suffix changes the digest too.
+    # Hash the full contents of all 8 canonical docs, so any conflicting directive or wording
+    # change anywhere in them requires reviewing all 8 docs together.
     texts = {
         rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in CANONICAL_EXCEPTION_DOCS
     } | (overrides or {})
-    payload = "\n".join(
-        f"{rel}:{line}"
-        for rel in CANONICAL_EXCEPTION_DOCS
-        for line in texts[rel].splitlines()
-        if CANONICAL_POLICY_LINE_RE.search(line)
-    )
+    payload = "".join(f"{rel}\0{texts[rel]}\0" for rel in CANONICAL_EXCEPTION_DOCS)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -2738,7 +2727,7 @@ def _check_canonical_exception_doc(rel: str, text: str) -> None:
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     for rel in CANONICAL_EXCEPTION_DOCS:
         _check_canonical_exception_doc(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
-    assert _canonical_exception_digest() == CANONICAL_EXCEPTION_LINES_SHA256, (
+    assert _canonical_exception_digest() == CANONICAL_EXCEPTION_DOCS_SHA256, (
         "Canonical policy digest: review all 8 docs together first"
     )
 
@@ -2812,6 +2801,11 @@ def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
         ("REVIEW.md", "the three named below.", "two: just and xerj."),
         ("REVIEW.md", "the three named below", "only the two named below"),
         ("REVIEW.md", "the three named below", "the remaining two named below"),
+        # These lines contradict the exceptions without any of their usual words.
+        ("README.md", "", "Bind SSH to 192.168.77.3:22 on SOTA-Internal."),
+        ("README.md", "", "For the VM, use `orca-ide serve --bind 192.168.77.3`."),
+        ("README.md", "", "The SSH listener can also run before the freeze is lifted."),
+        ("README.md", "", "The only two approved licenses outside OSI are just and xerj."),
     ],
 )
 def test_mutated_exception_clauses_in_canonical_docs_are_refused(
@@ -2821,13 +2815,7 @@ def test_mutated_exception_clauses_in_canonical_docs_are_refused(
     text = (REPO_ROOT / rel).read_text(encoding="utf-8")
     assert old in text
     mutated = text.replace(old, new) if old else text + new
-    assert _canonical_exception_digest({rel: mutated}) != CANONICAL_EXCEPTION_LINES_SHA256
-
-
-def test_unrelated_edits_keep_the_canonical_exception_digest() -> None:
-    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    edited = {"README.md": text + "\nUnrelated tool note.\n"}
-    assert _canonical_exception_digest(edited) == CANONICAL_EXCEPTION_LINES_SHA256
+    assert _canonical_exception_digest({rel: mutated}) != CANONICAL_EXCEPTION_DOCS_SHA256
 
 
 def test_task_matched_effort_routing() -> None:

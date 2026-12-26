@@ -92,7 +92,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "51b7e967cc2d60aa144d2c145f437a4751d236a6046e778e23c339c8746e4cce"
+REVIEWED_SHA256 = "6ef5dc33b1b1dba231930126455429c445c5782c66807a195080fe8705d24ab0"
 
 
 def _decision(adr: str) -> str:
@@ -417,7 +417,8 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "target_ecosystem_front_door_bots = 0",
         ):
             assert phrase in adr, f"{name} lacks: {phrase}"
-        assert "--allow-public" not in adr, name
+        # Only the launch argument check of ADR-0010 names this flag, and it refuses it.
+        assert adr.count("--allow-public") == (name == "ADR-0010"), name
         assert f"`{ORCA} " not in adr, f"{name} has a guest command without its environment"
         assert f"{MAC_ENV} {ORCA}" not in adr, f"{name} has a guest command with the Mac prefix"
         assert "XDG_CONFIG_HOME orca " not in adr, f"{name} has a Mac command with the guest prefix"
@@ -460,6 +461,21 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "`ok: true`, `result.runtime.reachable: false`, `result.runtime.runtimeId: null`, and "
             '`_meta.runtimeId: "none"`',
             "It exits with `1` in that case only without `--json`.",
+            "the owner makes four checks, and accepts the runtime only when all four pass",
+            "By `orca serve --help`, `--supervise` waits while another Orca process already serves "
+            "the profile. So a matching `result.app.pid` alone does not prove that the installed "
+            "service owns the listener, or that the listener runs with `--no-pairing` and "
+            "`--refuse-public`.",
+            "`/proc/<pid>/cgroup` of this listener PID, and `systemctl --user status` for the "
+            "unit, must show that the PID belongs to the control group of the installed systemd "
+            "user unit: `orca-serve.service` for the default profile, or "
+            "`orca-serve-<suffix>.service` for a non-default profile.",
+            r"the argv of the listener process (`tr '\0' '\n' < /proc/<pid>/cmdline`, or "
+            "`ps -o args= -p <pid>`) must carry `--bind 127.0.0.1`, `--port 6768`, `--no-pairing`, "
+            "and `--refuse-public`, and none of `--allow-public`, `--pairing-address`, "
+            "`--mobile-pairing`, or `--grant-desktop-control`.",
+            "If the third or the fourth check fails, the owner stops the service and the offending "
+            "process, and does not accept the runtime.",
         ),
         "Local guest accounts and work:": (
             "in a shell that is reached over key-only `ssh -F none`",
@@ -504,6 +520,7 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
     for source in (
         "src/cli/runtime/status/status.ts",
         "src/cli/server/serve-service.ts",
+        "src/shared/remote-runtime/serve-supervisor/orcad-serve-argv.ts",
         "src/cli/server/serve-reset-identity.ts",
         "src/cli/output/command-result-output.ts",
         "src/cli/runtime/profile/metadata.ts",
