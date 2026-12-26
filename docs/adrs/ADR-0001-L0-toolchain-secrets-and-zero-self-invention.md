@@ -31,7 +31,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **`uv` (`0.14.0`)** with `exclude-newer = "7 days"` and dual-OS `uv.lock` (`darwin/arm64`, `linux/x86_64`). `python-preference = "system"` makes a new `.venv` prefer a Python that `uv` [does not manage itself](https://github.com/astral-sh/uv/blob/0.14.0/docs/concepts/python-versions.md), such as the one `mise` puts on `PATH`.
   - On macOS, `uv` `0.14.0` [trusts the system certificate store](https://github.com/astral-sh/uv/releases/tag/0.14.0) by default instead of its bundled Mozilla roots. On Linux it still uses the bundled roots. Nothing here overrides that. If a Mac reports a certificate error, `UV_TLS_CA_STORE=bundled` restores the old behavior.
   - `uv` `0.14.0` stops with an error if `exclude-newer` in `pyproject.toml` is invalid. Before, it only warned and ignored the `uv` settings in that file, so a typo could drop the 7-day cutoff.
-- **`fnox` (`1.53.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. `age` `1.4.0` makes `age-keygen` create post-quantum `age1pq1...` keys by default, and `fnox` `1.53.0` [supports them](https://github.com/jdx/fnox/blob/v1.53.0/docs/providers/age.md) (`age` crate `0.13`). A round trip of `fnox set` and `fnox get` with such a key passed in a temporary directory on `2026-12-25` UTC.
+- **`fnox` (`1.54.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. `age` `1.4.0` makes `age-keygen` create post-quantum `age1pq1...` keys by default, and `fnox` `1.54.0` [supports them](https://github.com/jdx/fnox/blob/v1.54.0/docs/providers/age.md) (`age` crate `0.13`). A round trip of `fnox set` and `fnox get` with such a key passed in a temporary directory on `2026-12-26` UTC.
 - **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
 - **`yq` (`4.55.1`)** converting YAML and TOML to JSON for the OPA and `jq` checks in CI.
 - **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. It [grants no patent rights](https://github.com/casey/just/blob/1.59.0/LICENSE) (section 4a). The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
@@ -46,7 +46,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
@@ -54,7 +54,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.10) | MIT | `2026.12.10` | 2026-12-16T12:24:19Z | 2026-12-23T12:24:19Z | Pinned in both CI jobs and the Pages build. Has open advisories, see below. |
 | [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.14.0) | MIT OR Apache-2.0 | `0.14.0` | 2026-12-17T22:59:47Z | 2026-12-24T22:59:47Z | Latest release. License from its [`Cargo.toml`](https://github.com/astral-sh/uv/blob/0.14.0/Cargo.toml). The `setup-uv` checksums match `mise.lock`. |
-| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.53.0) | MIT | `1.53.0` | 2026-12-15T07:31:45Z | 2026-12-22T07:31:45Z | Its release notes list security fixes, such as private files for `as_file` secrets. |
+| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | No published advisory (`0` GitHub advisories, `0` OSV entries); adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | 2026-12-01T14:22:08Z | 2026-12-08T14:22:08Z | Latest release. `age-keygen` defaults to post-quantum keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | 2026-12-07T08:24:33Z | 2026-12-14T08:24:33Z | No published advisory. |
 | [casey/just](https://github.com/casey/just/releases/tag/1.59.0) | CC0-1.0 | `1.59.0` | 2026-10-15T06:41:04Z | 2026-10-22T06:41:04Z | [Not OSI-approved](https://spdx.org/licenses/CC0-1.0.html). Accepted under the license exception above. |
@@ -68,7 +68,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | Tool | `linux-x64` | `macos-arm64` | Provenance |
 | :--- | :--- | :--- | :--- |
 | `uv` | `sha256:5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9` | `sha256:9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1` | `github-attestations` |
-| `fnox` | `sha256:d5fdcf4c3a99918ae9dbf4fbfae4d3e047826b562fc8aeb06b35169f8bd8efd6` | `sha256:84a6f3017d022f9d02b25da63da60e84d77fc0dae4cd737677f055798fe4b01a` | checksum only |
+| `fnox` | `sha256:ce30a18f373b16e6a5eff53641fe223863589b13a5b572c6e12872cc8d33f9ce` | `sha256:6c15346867e441bf0e8cac2083e897b08c075f46ce9fb8162bad308e53b1521d` | checksum only |
 | `age` | `sha256:63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` | `sha256:4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` | `github-attestations` |
 | `prek` | `sha256:4b227c3b6c6d0cba663971b1e0ad5a9c10eae0cc40bf5690778201e08be5c9b5` | `sha256:eb5fbb30a3e66f0c574dc2aa2459151809a47c5263f9979f20a9a991036441e8` | `github-attestations` |
 | `just` | `sha256:409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e` | `sha256:6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d` | checksum only |
@@ -89,7 +89,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | Release | License | Published (UTC) | Cooled (UTC) | Decision |
 | :--- | :--- | :--- | :--- | :--- |
 | [mise 2026.12.17](https://github.com/jdx/mise/releases/tag/v2026.12.17) | MIT | 2026-12-24T22:37:48Z | 2026-12-31T22:37:48Z | Wait. It is the next `mise` pin, because it fixes the advisories above. An earlier bump needs a `mise_security_patch_exemption` in `[layers.L0]` of `UPSTREAM_MANIFEST.toml`. |
-| [fnox 1.54.0](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | Wait. Its notes name no security fix. |
+| [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Wait. No published advisory; blocks macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
 | [prek 0.6.2](https://github.com/j178/prek/releases/tag/v0.6.2) | MIT | 2026-12-21T05:40:05Z | 2026-12-28T05:40:05Z | Wait. Its notes name no security fix. |
 | [just 1.60.0](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | Wait. Its notes name no security fix, and it replaces the `.env` parser. |
 
