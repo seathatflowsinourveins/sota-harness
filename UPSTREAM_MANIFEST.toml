@@ -127,7 +127,7 @@ license_exceptions = { openssh_server = { spdx = "SSH-OpenSSH", scope = "persona
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
 forbidden_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
-rejected = ["yfinance", "backtrader", "vectorbt", "ta-lib", "ccxt", "cdp-9223-scraping"]
+rejected = ["yfinance", "backtrader", "vectorbt", "ta-lib", "ccxt", "cdp-9223-scraping", "superset", "apache-superset", "metabase", "evidence"]
 
 # The guest system of SOTA-Harness-VM (ADR-0010). Nothing in this repository installs these versions.
 [layers.L10_L11.sota_harness_vm]
@@ -140,6 +140,13 @@ ollama_linux_sha256 = { "ollama-linux-amd64.tar.zst" = "48dae470e2cf4a5d42d36dcf
 # Creating the virtual machine waits neither for that version nor for cooldown_complete_utc (ADR-0010).
 # The package alone does not fix `docker pull`, because Docker Engine has its own copy of the library (ADR-0010).
 containerd_io_upgrade = { minimum = "2.4.4", published_utc = "2026-12-22T21:31:15Z", cooldown_complete_utc = "2026-12-29T21:31:15Z", apt_checked_utc = "2026-12-26T02:05:00Z", security_patch_exemption = true, cves_fixed = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"] }
+
+# Cooled sovereign analytical visualization candidates (ADR-0010). Candidate metadata only; nothing in this repository installs or deploys them yet.
+[layers.L10_L11.sovereign_viz_candidates]
+duckdb = { version = "2.0.1", spdx = "MIT", published_utc = "2026-11-20T13:34:16Z", status = "cooled_candidate_not_deployed" }
+pg_duckdb = { version = "1.2.3", spdx = "MIT", published_utc = "2026-12-14T00:31:13Z", embeds_duckdb = "2.0.1", status = "cooled_candidate_deferred_glibc_and_role_boundary", glibc_vs_alpine_note = "PG18 binary targets glibc (manylinux_2_28), incompatible with current Alpine postgres:18.7-alpine3.24", role_boundary_note = "grafana_ro has neither duckdb.postgres_role execution privileges nor LocalFileSystem permissions (pg_read_server_files + pg_write_server_files)" }
+perspective = { version = "5.13.1", spdx = "Apache-2.0", published_utc = "2026-12-16T13:55:39Z", package = "perspective-python[jupyter]", widget_dependency = "anywidget", status = "cooled_candidate_not_deployed" }
+jupyterlab = { version = "4.7.0", spdx = "BSD-3-Clause", published_utc = "2026-12-14T16:06:02Z", view_only_mode = "opt_in_non_writable_no_kernel", status = "cooled_candidate_not_deployed" }
 
 [banned_packages]
 names = [
@@ -161,4 +168,8 @@ names = [
     "streamlit",
     "dash",
     "ccxt",
+    "superset",
+    "apache-superset",
+    "metabase",
+    "evidence",
 ]

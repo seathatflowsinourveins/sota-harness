@@ -43,3 +43,11 @@ invalid:
   - import streamlit
   - import dash
   - import ccxt
+  - import superset
+  - from superset.app import create_app
+  - import apache_superset
+  - from apache_superset import app
+  - import metabase
+  - from metabase.client import Client
+  - import evidence
+  - from evidence import report

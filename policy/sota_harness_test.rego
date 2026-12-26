@@ -115,9 +115,24 @@ test_every_banned_package_denied if {
 	every name in [
 		"litellm", "langchain", "langchain-core", "langgraph", "crewai", "autogen", "autogen-agentchat", "autogen-core",
 		"autogen-ext", "pyautogen", "semantic-kernel", "yfinance", "backtrader", "vectorbt", "ta-lib", "streamlit",
-		"dash", "ccxt",
+		"dash", "ccxt", "superset", "apache-superset", "metabase", "evidence",
 	] {
 		denied_only_for({"dependencies": ["pytest", name]}, {sprintf("banned package in dependencies: %s", [name])})
+	}
+}
+
+test_banned_analytical_viz_apps_denied if {
+	every dep in [
+		"superset",
+		"SUPERSET>=6.1.0",
+		"apache-superset",
+		"Apache_Superset[postgres]>=6.1.0",
+		"metabase",
+		"Metabase==0.66.3",
+		"evidence",
+		"Evidence~=40.1.8",
+	] {
+		denied_only_for({"dependencies": ["pytest", dep]}, {sprintf("banned package in dependencies: %s", [dep])})
 	}
 }
 

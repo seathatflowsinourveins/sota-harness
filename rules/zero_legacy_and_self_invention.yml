@@ -7,7 +7,7 @@ utils:
     kind: dotted_name
     any:
       # Any part of the name, as in `mlflow.langchain`. Spaces or a line break before a dot don't matter.
-      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt|superset|apache_superset|metabase|evidence)$' }
       # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
       - regex: '[^\x00-\x7F]'
 rule:

@@ -1,9 +1,10 @@
 """Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
 
 They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. They
-also check that the headless Orca server is only a decision, with its runbook deferred. A digest of
-the whole ADR-0010, the whole ADR-0003, and the two manifest tables refuses every other edit of the
-reviewed text.
+also check the cooled sovereign visualization candidate metadata, hardened guest verification
+invariants, and that the headless Orca server is only a decision, with its runbook deferred. A
+digest of the whole ADR-0010, the whole ADR-0003, and the three L10_L11 manifest tables refuses
+every other edit of the reviewed text.
 No test sees the Windows host or the virtual machine, so none of them proves what runs there.
 """
 
@@ -44,6 +45,44 @@ OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
 OLLAMA_SHA256 = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
 CONTAINERD_FIX = "2.4.4"
 CONTAINERD_CVES = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"]
+EXPECTED_SOVEREIGN_VIZ_CANDIDATES = {
+    "duckdb": {
+        "version": "2.0.1",
+        "spdx": "MIT",
+        "published_utc": "2026-11-20T13:34:16Z",
+        "status": "cooled_candidate_not_deployed",
+    },
+    "pg_duckdb": {
+        "version": "1.2.3",
+        "spdx": "MIT",
+        "published_utc": "2026-12-14T00:31:13Z",
+        "embeds_duckdb": "2.0.1",
+        "status": "cooled_candidate_deferred_glibc_and_role_boundary",
+        "glibc_vs_alpine_note": (
+            "PG18 binary targets glibc (manylinux_2_28), incompatible with current Alpine "
+            "postgres:18.7-alpine3.24"
+        ),
+        "role_boundary_note": (
+            "grafana_ro has neither duckdb.postgres_role execution privileges nor "
+            "LocalFileSystem permissions (pg_read_server_files + pg_write_server_files)"
+        ),
+    },
+    "perspective": {
+        "version": "5.13.1",
+        "spdx": "Apache-2.0",
+        "published_utc": "2026-12-16T13:55:39Z",
+        "package": "perspective-python[jupyter]",
+        "widget_dependency": "anywidget",
+        "status": "cooled_candidate_not_deployed",
+    },
+    "jupyterlab": {
+        "version": "4.7.0",
+        "spdx": "BSD-3-Clause",
+        "published_utc": "2026-12-14T16:06:02Z",
+        "view_only_mode": "opt_in_non_writable_no_kernel",
+        "status": "cooled_candidate_not_deployed",
+    },
+}
 BROKER_PORTS = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
 GUEST_IP, HOST_IP = "192.168.77.2", "192.168.77.1"
 INSTALLER_BOOT_LINE = "`systemd.mask=ssh.socket systemd.mask=ssh.service systemd.ssh_auto=no`"
@@ -99,10 +138,10 @@ ACL_RULES = [
 ]
 
 # ADR-0010 keeps the agents away from live trading, and its rules refer to each other and to the
-# bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
-# comments, needs a review of the whole text. Only then change this digest. The failed test prints
-# the new one.
-REVIEWED_SHA256 = "deade727fadb367f89f3254dd3452951a487ff4883c82a4bec88bbbb5d09fb46"
+# bind exception in ADR-0003. So any edit of the two ADRs, or of the three L10_L11 manifest tables
+# with their comments, needs a review of the whole text. Only then change this digest. The failed
+# test prints the new one.
+REVIEWED_SHA256 = "2233574e8eb7e3ff33409a9484fd09caef16eb7674a7cff8c2359c59d4bad0e1"
 
 
 def _decision(adr: str) -> str:
@@ -402,13 +441,122 @@ def _check_acl_rules(adr: str) -> None:
 
 
 def _reviewed_digest(adr_0010: str, adr_0003: str, manifest: str) -> str:
-    # Both tables, with the comment between them and every blank line up to the next header.
+    # All three L10_L11 tables, with the comments between them and every blank line up to
+    # [banned_packages]. Anchoring the end rejects any unreviewed subtable added before it.
     body = r"(?:(?!\[).*\n)*"
     guest = r"# The guest system of SOTA-Harness-VM.*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
-    found = re.findall(rf"^\[layers\.L10_L11\]\n{body}{guest}{body}", manifest, re.MULTILINE)
-    assert len(found) == 1, "The manifest tables or the comment between them have another form"
+    viz = (
+        r"# Cooled sovereign analytical visualization candidates.*\n"
+        r"\[layers\.L10_L11\.sovereign_viz_candidates\]\n"
+    )
+    found = re.findall(
+        rf"^\[layers\.L10_L11\]\n{body}{guest}{body}{viz}{body}(?=\[banned_packages\]\n)",
+        manifest,
+        re.MULTILINE,
+    )
+    assert len(found) == 1, "The L10_L11 manifest tables or comments between them have another form"
     # The separator keeps text that moves from one file to the next from giving the same digest.
     return hashlib.sha256("\0".join((adr_0010, adr_0003, found[0])).encode()).hexdigest()
+
+
+def _check_sovereign_viz_candidates(viz: dict[str, Any], adr: str) -> None:
+    assert viz == EXPECTED_SOVEREIGN_VIZ_CANDIDATES
+    assert viz["pg_duckdb"]["embeds_duckdb"] == viz["duckdb"]["version"]
+    updated = date.fromisoformat(MANIFEST["evidence_updated_at"])
+    cooldown = timedelta(days=MANIFEST["lockfile_cooldown_days"])
+    for name, entry in viz.items():
+        published_raw = entry["published_utc"]
+        assert re.fullmatch(r"[0-9-]{10}T[0-9:]{8}Z", published_raw), f"{name} not UTC"
+        assert datetime.fromisoformat(published_raw).date() + cooldown <= updated, (
+            f"{name} has not cooled"
+        )
+    _assert_has(
+        adr,
+        "Cooled Sovereign Visualization Candidates & Lockstep Bans (2026-12-26):",
+        "`[layers.L10_L11.sovereign_viz_candidates]`",
+        "`duckdb` `2.0.1`",
+        "`2026-11-20T13:34:16Z`",
+        "`pg_duckdb` `1.2.3`",
+        "`2026-12-14T00:31:13Z`",
+        "embeds DuckDB `2.0.1`",
+        "targets glibc (`manylinux_2_28`), so it is incompatible with the current Alpine/musl "
+        "`postgres:18.7-alpine3.24`",
+        "`grafana_ro` (`configs/observability/postgres/init.sql`) has neither "
+        "`duckdb.postgres_role` execution privileges",
+        "nor `LocalFileSystem` permissions",
+        "`perspective-python` `5.13.1`",
+        "`2026-12-16T13:55:39Z`",
+        "Bare `perspective-python` declares zero required runtime dependencies",
+        "`[jupyter]` extra (`perspective-python[jupyter]`)",
+        "imports `anywidget`",
+        "renders `csv`, `json`, and `arrow` files only",
+        "`jupyterlab` `4.7.0`",
+        "`2026-12-14T16:06:02Z`",
+        "View-only mode for read-only (non-writable) notebooks is opt-in and starts no kernel",
+        '"superset"',
+        '"apache-superset"',
+        '"metabase"',
+        '"evidence"',
+        "without substituting `mysql-connector-python`",
+    )
+
+
+def _check_hardened_guest_verification(adr: str) -> None:
+    _assert_has(
+        adr,
+        "Docker:",
+        'Setting `"ip": "127.0.0.1"` in `daemon.json` applies only to the default bridge network; '
+        "short port publications (such as `3000:3000`) on user-defined bridge networks do not "
+        "inherit daemon `ip`, so every published container port must set an explicit `host_ip` "
+        "of `127.0.0.1` (or `::1`)",
+    )
+    _assert_has(
+        adr,
+        "containerd upgrade:",
+        "Interim `containerd.io` `2.4.3` bundles `runc` `v1.5.3`, so no conflicting `runc` `1.6.1` "
+        "floor is pinned while `2.4.3` remains active",
+        "`runc` `>= 1.5.4` fixes `CVE-2026-135844` (`GHSA-ffh6-8jcg-cjmw`",
+        "verify the actual bundled `runc` version (`>= 1.5.4`)",
+    )
+    _assert_has(
+        adr,
+        "Hardened Guest Verification Contract (2026-12-26):",
+        "never omits independent out-of-band owner confirmation or an approved `L11` maintenance "
+        "window",
+        "never relies on mere rule counts",
+        "`14` broker-port denies at weights `300`–`306`",
+        "outbound host-gateway deny to `192.168.77.1` at weight `200`",
+        "conditional inbound stateful SSH allow at weight `250`",
+        "`3` named Windows Defender Firewall block rules enabled with `Action=Block`",
+        "exact anchored endpoint check (`192.168.77.2:22` exact, rejecting prefix collisions such "
+        "as longer port suffixes like `:2222`)",
+        "`passwordauthentication no` (explicitly rejecting `passwordauthentication yes`)",
+        "fail closed if any `localforward`, `remoteforward`, or `dynamicforward` line is present",
+        "short port mappings (such as `3000:3000`) on user-defined bridge networks do not inherit "
+        "Docker daemon `ip`",
+        "`#clear Unattended-Upgrade::Allowed-Origins;`",
+        "`apt-config dump Unattended-Upgrade::Allowed-Origins`",
+        "never letting bare `wc -l` succeed on `0`",
+        "never using `grep -qv`, which succeeds on mixed output",
+        '`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`',
+        "`otel-collector` defines no Docker `healthcheck` in `configs/observability/compose.yaml`",
+        "Trivy exits `0` by default even when findings exist and returns any configured nonzero "
+        "`--exit-code` on findings (`--exit-code 1` is this repository's convention for failing "
+        "gates)",
+    )
+    evidence = adr.partition("\n## Primary-Source Evidence\n")[2]
+    for fact in (
+        "https://canonical.com/legal/intellectual-property-policy",
+        "Ubuntu Server is a multi-license aggregate across its component packages, "
+        "not uniformly `GPL-2.0-only`.",
+        "https://github.com/evidence-dev/evidence/releases/tag/%40evidence-dev/evidence%4040.1.8",
+        "`@evidence-dev/evidence@40.1.8`, `MIT`, `2026-02-06T16:08:58Z`, not `universal-sql@3.0.1`",
+        "Release `published_at` is `2026-12-19T09:09:59Z`; the archive "
+        "`ollama-linux-amd64.tar.zst` has `updated_at` `2026-12-19T20:51:16Z`",
+        "returns any configured nonzero `--exit-code` on findings (`--exit-code 1` is this "
+        "repository's convention for failing gates)",
+    ):
+        assert fact in evidence, f"ADR-0010 evidence lacks: {fact}"
 
 
 def test_guest_versions_are_pinned_and_match_the_adr() -> None:
@@ -417,6 +565,14 @@ def test_guest_versions_are_pinned_and_match_the_adr() -> None:
 
 def test_containerd_upgrade_is_tracked() -> None:
     _check_containerd_upgrade(L10_L11["sota_harness_vm"], ADR)
+
+
+def test_sovereign_viz_candidates_are_recorded_and_match_the_adr() -> None:
+    _check_sovereign_viz_candidates(L10_L11["sovereign_viz_candidates"], ADR)
+
+
+def test_hardened_guest_verification_contract_is_preserved() -> None:
+    _check_hardened_guest_verification(ADR)
 
 
 def test_ssh_exception_is_narrow_and_key_only() -> None:
@@ -578,11 +734,70 @@ def test_an_edit_of_adr_0003_is_refused(old: str, new: str) -> None:
         ("had no containerd.io at or above `minimum`", "had containerd.io at `minimum`"),
         ("\n[banned_packages]", "\n# The index has the fixed version now.\n\n[banned_packages]"),
         ("SSH-OpenSSH", "BSD-2-Clause"),
+        ("Candidate metadata only;", "Deployed by default;"),
+        ('duckdb = { version = "2.0.1"', 'duckdb = { version = "2.0.2"'),
+        ('pg_duckdb = { version = "1.2.3"', 'pg_duckdb = { version = "1.2.4"'),
+        ('perspective = { version = "5.13.1"', 'perspective = { version = "5.13.2"'),
+        ('jupyterlab = { version = "4.7.0"', 'jupyterlab = { version = "4.7.1"'),
     ],
 )
 def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) -> None:
     assert MANIFEST_TEXT.count(old) == 1
     assert _reviewed_digest(ADR, ADR_0003, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
+
+
+def test_an_unreviewed_manifest_subtable_before_banned_packages_is_refused() -> None:
+    injected = MANIFEST_TEXT.replace(
+        "\n[banned_packages]",
+        '\n[layers.L10_L11.unreviewed]\npin = "1.0.0"\n\n[banned_packages]',
+    )
+    with pytest.raises(AssertionError, match="L10_L11 manifest tables"):
+        _reviewed_digest(ADR, ADR_0003, injected)
+
+
+@pytest.mark.parametrize(
+    ("candidate", "key", "value"),
+    [
+        ("duckdb", "version", "2.0.2"),
+        ("duckdb", "spdx", "Apache-2.0"),
+        ("duckdb", "published_utc", "2026-12-25T00:00:00Z"),
+        ("pg_duckdb", "version", "1.2.4"),
+        ("pg_duckdb", "embeds_duckdb", "1.5.6"),
+        ("pg_duckdb", "glibc_vs_alpine_note", "compatible with Alpine"),
+        ("pg_duckdb", "role_boundary_note", "grafana_ro has full access"),
+        ("perspective", "version", "5.13.2"),
+        ("perspective", "package", "perspective-python"),
+        ("perspective", "widget_dependency", "none"),
+        ("jupyterlab", "version", "4.7.1"),
+        ("jupyterlab", "view_only_mode", "enabled_by_default"),
+    ],
+)
+def test_a_changed_sovereign_viz_candidate_is_refused(candidate: str, key: str, value: str) -> None:
+    viz = copy.deepcopy(L10_L11["sovereign_viz_candidates"])
+    viz[candidate][key] = value
+    with pytest.raises(AssertionError):
+        _check_sovereign_viz_candidates(viz, ADR)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("never relies on mere rule counts", "relies on rule counts"),
+        ("longer port suffixes like `:2222`", "longer port suffixes"),
+        ("explicitly rejecting `passwordauthentication yes`", "matching key names"),
+        ("do not inherit Docker daemon `ip`", "inherit Docker daemon `ip`"),
+        ("`#clear Unattended-Upgrade::Allowed-Origins;`", "reopen Allowed-Origins"),
+        ("never using `grep -qv`", "using `grep -qv`"),
+        ('`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`', "four running containers"),
+        ("returns any configured nonzero `--exit-code`", "always exits `1`"),
+        ("`runc` `>= 1.5.4` fixes `CVE-2026-135844`", "`runc` `1.6.1` floor"),
+        ("not uniformly `GPL-2.0-only`.", "uniformly `GPL-2.0-only`."),
+    ],
+)
+def test_a_weakened_hardened_guest_verification_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_hardened_guest_verification(ADR.replace(old, new))
 
 
 @pytest.mark.parametrize(

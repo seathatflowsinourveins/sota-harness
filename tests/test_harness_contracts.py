@@ -4294,9 +4294,43 @@ def test_banned_packages_not_importable_in_venv() -> None:
     names = manifest["banned_packages"]["names"]
     assert names, "[banned_packages].names must be non-empty"
     modules = {name.replace("-", new) for name in names for new in ("_", "")}
-    assert {"ta_lib", "talib", "semantic_kernel", "langchain_core"} <= modules
+    assert {
+        "ta_lib",
+        "talib",
+        "semantic_kernel",
+        "langchain_core",
+        "superset",
+        "apache_superset",
+        "metabase",
+        "evidence",
+    } <= modules
     importable = sorted(m for m in modules if importlib.util.find_spec(m) is not None)
     assert importable == [], f"Banned packages importable in the environment: {importable}"
+
+
+def test_banned_packages_lockstep_across_manifest_opa_and_ast_grep() -> None:
+    names = set(_banned_names())
+    assert {"superset", "apache-superset", "metabase", "evidence"} <= names
+    assert "mysql-connector-python" not in names
+    verdict = _opa_verdict()
+    assert set(verdict["banned_packages"]) == names
+
+    rules = list(
+        yaml.safe_load_all(
+            (REPO_ROOT / "rules" / "zero_legacy_and_self_invention.yml").read_text(encoding="utf-8")
+        )
+    )
+    import_rule = next(r for r in rules if r["id"] == "ban-legacy-imports")
+    regex = import_rule["utils"]["banned-module"]["any"][0]["has"]["regex"]
+    match = re.fullmatch(r"\^\(\?:([a-z0-9_|]+)\)\$", regex)
+    assert match is not None, f"Unexpected ban-legacy-imports regex shape: {regex!r}"
+    ast_grep_modules = set(match.group(1).split("|"))
+    expected_modules = {name.replace("-", "_") for name in names} | {"talib"}
+    assert ast_grep_modules == expected_modules, (
+        "Lockstep drift between UPSTREAM_MANIFEST.toml [banned_packages] and "
+        "rules/zero_legacy_and_self_invention.yml: "
+        f"diff={sorted(ast_grep_modules ^ expected_modules)}"
+    )
 
 
 def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None:
@@ -4615,6 +4649,8 @@ def _requirement_lines() -> st.SearchStrategy[str]:
 @given(deps=st.lists(st.deferred(_requirement_lines), min_size=1, max_size=8))
 @example(deps=["LangChain_.Core[openai]>=1", "TA_Lib"])
 @example(deps=["langchain-community", "talib", "dash-x"])
+@example(deps=["superset", "apache-superset", "metabase", "evidence"])
+@example(deps=["Apache_Superset[postgres]>=6.1.0", "Evidence==40.1.8"])
 def test_opa_bans_exactly_the_manifest_packages_however_spelled(deps: list[str]) -> None:
     names = set(_banned_names())
     # PyPA's own parser and normalizer decide what each requirement line refers to.
