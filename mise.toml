@@ -1,4 +1,4 @@
-# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-24T22:59:47Z, when uv 0.14.0 completed its 7d cooldown).
+# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-26T00:22:42Z, when fnox 1.54.0 completed its 7d cooldown).
 [settings]
 locked = true
 lockfile_platforms = ["linux-x64", "macos-arm64"]
@@ -17,7 +17,7 @@ opa = "1.23.3"
 gitleaks = "8.30.1"
 zizmor = "1.33.1"
 actionlint = "1.7.12"
-osv-scanner = "2.7.1"
+osv-scanner = "2.8.0"
 trivy = "0.77.0"
 syft = "1.58.0"
 yq = "4.55.1"
