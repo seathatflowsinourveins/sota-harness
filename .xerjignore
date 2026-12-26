@@ -1,27 +1,28 @@
 # Lockfiles made up more than half of the semantic chunks, and nobody searches them.
 uv.lock
 mise.lock
-*.lock
+*.[lL][oO][cC][kK]
 
-# Structured tabular/analytical datasets routed directly to DuckDB (ADR-0006).
-*.parquet
-*.arrow
-*.csv
-*.tsv
-*.jsonl
-*.ndjson
-*.duckdb
-*.sqlite
-*.sqlite3
-data/
-datasets/
-exports/
+# Structured tabular/analytical datasets excluded from SSOT XERJ indexing (ADR-0006).
+*.[pP][aA][rR][qQ][uU][eE][tT]
+*.[aA][rR][rR][oO][wW]
+*.[cC][sS][vV]
+*.[tT][sS][vV]
+*.[jJ][sS][oO][nN][lL]
+*.[nN][dD][jJ][sS][oO][nN]
+*.[dD][uU][cC][kK][dD][bB]
+*.[sS][qQ][lL][iI][tT][eE]
+*.[sS][qQ][lL][iI][tT][eE]3
+[dD][aA][tT][aA]/
+[dD][aA][tT][aA][sS][eE][tT][sS]/
+[eE][xX][pP][oO][rR][tT][sS]/
 
 # Rich binary/markup documents and raw captures excluded from SSOT XERJ indexing (ADR-0006).
-*.pdf
-*.docx
-*.xlsx
-*.html
-*.svg
-*.body
-*.raw
+*.[pP][dD][fF]
+*.[dD][oO][cC][xX]
+*.[xX][lL][sS][xX]
+*.[hH][tT][mM]
+*.[hH][tT][mM][lL]
+*.[sS][vV][gG]
+*.[bB][oO][dD][yY]
+*.[rR][aA][wW]

@@ -284,6 +284,13 @@ jobs:
           HOSTS="$(jq -c --argjson m "$MCP_ENDPOINTS" --argjson x "$XERJ_ENDPOINTS" '. + [$m[].h, $x[].h] | unique' <<<"$HOSTS")"
           PORTS="$(jq -c --argjson m "$MCP_ENDPOINTS" --argjson x "$XERJ_ENDPOINTS" '. + [$m[].p, $x[].p] | unique' <<<"$PORTS")"
           MANIFEST_JSON="$(yq -o=json UPSTREAM_MANIFEST.toml)"
+          yq -e '.layers.L6.forbidden_research_ports | all_c(tag == "!!int")' UPSTREAM_MANIFEST.toml >/dev/null
+          OPA_RESEARCH_PORTS="$(opa eval --format raw -d policy/sota_harness.rego 'data.sota.harness.forbidden_research_ports')"
+          jq -en --argjson m "$MANIFEST_JSON" --argjson p "$OPA_RESEARCH_PORTS" '
+            (($m.layers.L6.forbidden_research_ports | sort) == ($p | sort))
+            and (($m.layers.L6.forbidden_research_ports | length) == 3)
+            and ((($m.layers.L6.forbidden_research_ports) - ($m.layers.L10_L11.forbidden_ports)) == $m.layers.L6.forbidden_research_ports)
+          ' >/dev/null
           # Compared in order, so two approved models that swap their roles (ADR-0002) fail here.
           MANIFEST_MODELS="$(jq -ec '[.frontier_models.anthropic_primary, .frontier_models.anthropic_companion, .frontier_models.openai_primary, .frontier_models.google_primary, .frontier_models.google_long_horizon, .frontier_models.google_fast, .frontier_models.google_executor, .frontier_models.local_embedding_only] | if . == ["claude-opus-5-6","claude-sonnet-5-6","gpt-6.3-astra","gemini-4-neon","gemini-4-carbon","gemini-4-hydrogen","gemini-helium","embeddinggemma-2:740m"] then . else error("manifest model roles differ from ADR-0002") end' <<<"$MANIFEST_JSON")"
           REQUIRED_DENIES='["Read(.env)","Read(.env.*)","Read(.env*)","Read(**/.env)","Read(**/.env.*)","Read(**/.env*)","Read(//**/.env)","Read(//**/.env.*)","Read(//**/.env*)","Read(**/age.txt)","Read(//**/age.txt)","Read(**/live-age.txt)","Read(//**/live-age.txt)","Read(~/.ssh/id_*)","Edit(.env)","Edit(.env.*)","Edit(.env*)","Edit(**/.env)","Edit(**/.env.*)","Edit(**/.env*)","Edit(//**/.env)","Edit(//**/.env.*)","Edit(//**/.env*)","Edit(**/age.txt)","Edit(//**/age.txt)","Edit(**/live-age.txt)","Edit(//**/live-age.txt)","Edit(~/.ssh/id_*)"]'

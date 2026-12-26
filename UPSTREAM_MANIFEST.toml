@@ -82,6 +82,7 @@ name = "Code Graph, Memory & Skills"
 adr = "ADR-0006"
 winners = ["DeusData/codebase-memory-mcp", "xerj-org/xerj"]
 observed_versions = { codebase_memory_mcp = "0.13.0", xerj = "1.0.0-rc.107" }
+forbidden_research_ports = [9240, 9241, 9242]
 candidates_not_adopted = ["gastownhall/beads", "hindsightai/hindsight", "lancedb/lancedb"]
 license_exceptions = { xerj = { source_spdx = "Apache-2.0", release_binary_note = "proprietary_model_crates_since_rc101_accepted_personal_workspace_exception_source_build_fallback" } }
 non_osi_excluded = ["mksglu/context-mode"]

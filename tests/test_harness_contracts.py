@@ -2671,83 +2671,117 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
 
 
 def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
-    patterns = {
-        line.strip()
-        for line in (REPO_ROOT / ".xerjignore").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    }
+    raw_lines = (REPO_ROOT / ".xerjignore").read_text(encoding="utf-8").splitlines()
+    for line_no, line in enumerate(raw_lines, start=1):
+        assert line == line.strip(), (
+            f".xerjignore:{line_no} has leading/trailing whitespace: {line!r}"
+        )
+    patterns = {line for line in raw_lines if line and not line.startswith("#")}
     required_patterns = {
         "uv.lock",
         "mise.lock",
-        "*.lock",
-        "*.parquet",
-        "*.arrow",
-        "*.csv",
-        "*.tsv",
-        "*.jsonl",
-        "*.ndjson",
-        "*.duckdb",
-        "*.sqlite",
-        "*.sqlite3",
-        "data/",
-        "datasets/",
-        "exports/",
-        "*.pdf",
-        "*.docx",
-        "*.xlsx",
-        "*.html",
-        "*.svg",
-        "*.body",
-        "*.raw",
+        "*.[lL][oO][cC][kK]",
+        "*.[pP][aA][rR][qQ][uU][eE][tT]",
+        "*.[aA][rR][rR][oO][wW]",
+        "*.[cC][sS][vV]",
+        "*.[tT][sS][vV]",
+        "*.[jJ][sS][oO][nN][lL]",
+        "*.[nN][dD][jJ][sS][oO][nN]",
+        "*.[dD][uU][cC][kK][dD][bB]",
+        "*.[sS][qQ][lL][iI][tT][eE]",
+        "*.[sS][qQ][lL][iI][tT][eE]3",
+        "[dD][aA][tT][aA]/",
+        "[dD][aA][tT][aA][sS][eE][tT][sS]/",
+        "[eE][xX][pP][oO][rR][tT][sS]/",
+        "*.[pP][dD][fF]",
+        "*.[dD][oO][cC][xX]",
+        "*.[xX][lL][sS][xX]",
+        "*.[hH][tT][mM]",
+        "*.[hH][tT][mM][lL]",
+        "*.[sS][vV][gG]",
+        "*.[bB][oO][dD][yY]",
+        "*.[rR][aA][wW]",
     }
     assert required_patterns <= patterns, (
         f"Missing .xerjignore rules: {required_patterns - patterns}"
     )
 
-    # XERJ honors .gitignore syntax for .xerjignore; evaluate the rules in an isolated repo.
-    repo = tmp_path / "xerjignore-check"
     git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
     }
-    subprocess.run(["git", "init", "--quiet", str(repo)], env=git_env, check=True)
-    shutil.copyfile(REPO_ROOT / ".xerjignore", repo / ".gitignore")
 
-    excluded_paths = (
-        "uv.lock",
-        "mise.lock",
-        "Cargo.lock",
-        "exports/registry.json",
-        "docs/manual.pdf",
-        "docs/report.docx",
-        "docs/sheet.xlsx",
-        "docs/page.html",
-        "docs/diagram.svg",
-        "captures/http.body",
-        "captures/socket.raw",
-        "data/registry.json",
-        "datasets/sample.parquet",
-        "table.csv",
-        "table.tsv",
-        "events.jsonl",
-        "events.ndjson",
-        "frame.arrow",
-        "analytics.duckdb",
-        "store.sqlite",
-        "store.sqlite3",
-    )
-    for rel in excluded_paths:
+    def is_ignored(repo: Path, rel: str) -> bool:
+        # XERJ builds a case-sensitive Gitignore matcher (ignore_rules.rs#L646-L658), and
+        # non-verbose `git check-ignore --no-index` returns 0 only when actually ignored and 1
+        # when eligible (including `!pattern` negations).
         res = subprocess.run(
-            ["git", "check-ignore", "--verbose", "--no-index", rel],
+            ["git", "-c", "core.ignorecase=false", "check-ignore", "--no-index", rel],
             cwd=repo,
             env=git_env,
             text=True,
             capture_output=True,
             check=False,
         )
-        assert res.returncode == 0 and re.match(r"\.gitignore:[0-9]+:[^!]", res.stdout), (
-            f".xerjignore must exclude {rel!r}, got rc={res.returncode} stdout={res.stdout!r}"
-        )
+        assert res.returncode in (0, 1), f"git check-ignore failed on {rel!r}: {res.stderr!r}"
+        return res.returncode == 0
+
+    repo = tmp_path / "xerjignore-check"
+    subprocess.run(["git", "init", "--quiet", str(repo)], env=git_env, check=True)
+    shutil.copyfile(REPO_ROOT / ".xerjignore", repo / ".gitignore")
+
+    # Independent fixtures (no fixture relies on two overlapping rules) plus case variants.
+    excluded_paths = (
+        "uv.lock",
+        "mise.lock",
+        "Cargo.lock",
+        "Cargo.LOCK",
+        "exports/registry.json",
+        "Exports/registry.json",
+        "data/registry.json",
+        "DATA/registry.json",
+        "datasets/registry.json",
+        "Datasets/registry.json",
+        "sample.parquet",
+        "sample.PARQUET",
+        "sample.Parquet",
+        "docs/manual.pdf",
+        "docs/manual.PDF",
+        "docs/manual.Pdf",
+        "docs/report.docx",
+        "docs/report.DOCX",
+        "docs/report.Docx",
+        "docs/sheet.xlsx",
+        "docs/sheet.XLSX",
+        "docs/page.htm",
+        "docs/page.HTM",
+        "docs/page.html",
+        "docs/page.HTML",
+        "docs/diagram.svg",
+        "docs/diagram.SVG",
+        "captures/http.body",
+        "captures/http.BODY",
+        "captures/socket.raw",
+        "captures/socket.RAW",
+        "table.csv",
+        "table.CSV",
+        "table.tsv",
+        "table.TSV",
+        "events.jsonl",
+        "events.JSONL",
+        "events.ndjson",
+        "events.NDJSON",
+        "frame.arrow",
+        "frame.ARROW",
+        "analytics.duckdb",
+        "analytics.DUCKDB",
+        "store.sqlite",
+        "store.SQLITE",
+        "store.sqlite3",
+        "store.SQLITE3",
+    )
+    for rel in excluded_paths:
+        assert is_ignored(repo, rel), f".xerjignore must exclude {rel!r} (case-sensitive)"
 
     eligible_paths = (
         "AGENTS.md",
@@ -2761,17 +2795,16 @@ def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
         "UPSTREAM_MANIFEST.toml",
     )
     for rel in eligible_paths:
-        res = subprocess.run(
-            ["git", "check-ignore", "--verbose", "--no-index", rel],
-            cwd=repo,
-            env=git_env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert res.returncode == 1, (
-            f".xerjignore must not exclude SSOT file {rel!r}, matched: {res.stdout!r}"
-        )
+        assert not is_ignored(repo, rel), f".xerjignore must not exclude SSOT file {rel!r}"
+
+    # Controls: leading whitespace breaks matching, and `!` negation marks a file eligible.
+    ctrl = tmp_path / "xerjignore-controls"
+    subprocess.run(["git", "init", "--quiet", str(ctrl)], env=git_env, check=True)
+    (ctrl / ".gitignore").write_text("  [eE][xX][pP][oO][rR][tT][sS]/\n", encoding="utf-8")
+    assert not is_ignored(ctrl, "exports/registry.json")
+    (ctrl / ".gitignore").write_text("*\n!README.md\n", encoding="utf-8")
+    assert not is_ignored(ctrl, "README.md")
+    assert is_ignored(ctrl, "other.md")
 
 
 # The exact clauses as plain text, without backticks and with `[label](url)` as `label`.
@@ -2806,7 +2839,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "6bac848fbd54d95edc693d74d00fc61e5484b52783b2c2406d18a16e120c7d29"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "cd0c18c8574255e58a7e683e0bf9ab6b5ca46c8c1cede85bcabb2b17eeca7f97"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -4652,6 +4685,8 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
         "just": {"spdx": "CC0-1.0", "scope": "personal_workspace_public_domain_dedication"}
     }
     assert layers["L5"]["oauth_on_gateway_permitted"] is False
+    assert layers["L6"]["forbidden_research_ports"] == [9240, 9241, 9242]
+    assert all(_exact_type_equal(p, int(p)) for p in layers["L6"]["forbidden_research_ports"])
     assert layers["L6"]["license_exceptions"] == {
         "xerj": {
             "source_spdx": "Apache-2.0",
@@ -4739,6 +4774,11 @@ def _forbidden_ports() -> list[int]:
     return manifest["layers"]["L10_L11"]["forbidden_ports"]
 
 
+def _forbidden_research_ports() -> list[int]:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    return manifest["layers"]["L6"]["forbidden_research_ports"]
+
+
 LOOPBACK_V4, LOOPBACK_V6 = IPv4Address("127.0.0.1"), IPv6Address("::1")
 WILDCARD_V4, WILDCARD_V6 = IPv4Address(0), IPv6Address(0)
 
@@ -4751,7 +4791,7 @@ WILDCARD_V4, WILDCARD_V6 = IPv4Address(0), IPv6Address(0)
             | st.ip_addresses(network="127.0.0.0/8")
             | st.ip_addresses(),
             st.deferred(lambda: st.sampled_from(_forbidden_ports()))
-            | st.sampled_from(sorted(FORBIDDEN_RESEARCH_PORTS))
+            | st.deferred(lambda: st.sampled_from(_forbidden_research_ports()))
             | st.integers(1, 65535),
         ),
         min_size=1,
@@ -4767,6 +4807,7 @@ def test_opa_allows_only_loopback_binds_on_permitted_ports(
     binds: list[tuple[IPv4Address | IPv6Address, int]],
 ) -> None:
     forbidden = set(_forbidden_ports())
+    forbidden_research = set(_forbidden_research_ports())
     # Addresses go through the same parser as the tracked gateway configs.
     pairs = [_split_host_port(f"[{ip}]:{p}" if ip.version == 6 else f"{ip}:{p}") for ip, p in binds]
     assert pairs == [(str(ip), port) for ip, port in binds]
@@ -4774,57 +4815,89 @@ def test_opa_allows_only_loopback_binds_on_permitted_ports(
     verdict = _opa_verdict(bind_hosts=hosts, bound_ports=ports)
     assert set(verdict["allowed_hosts"]) == ALLOWED_HOSTS
     assert set(verdict["forbidden_ports"]) == forbidden == FORBIDDEN_PORTS
-    assert set(verdict["forbidden_research_ports"]) == FORBIDDEN_RESEARCH_PORTS
+    assert (
+        set(verdict["forbidden_research_ports"]) == forbidden_research == FORBIDDEN_RESEARCH_PORTS
+    )
     assert FORBIDDEN_PORTS.isdisjoint(FORBIDDEN_RESEARCH_PORTS)
     assert set(verdict["deny"]) == {
         *(f"non-loopback bind host forbidden: {host}" for host in set(hosts) - ALLOWED_HOSTS),
         *(f"forbidden broker/CDP port bound: {port}" for port in forbidden.intersection(ports)),
         *(
             f"forbidden research-corpus XERJ port bound: {port}"
-            for port in FORBIDDEN_RESEARCH_PORTS.intersection(ports)
+            for port in forbidden_research.intersection(ports)
         ),
     }
     assert verdict["allow"] is all(
         ip in (LOOPBACK_V4, LOOPBACK_V6)
         and port not in forbidden
-        and port not in FORBIDDEN_RESEARCH_PORTS
+        and port not in forbidden_research
         for ip, port in binds
     )
 
 
 def test_opa_denies_research_xerj_ports_and_allows_ssot_9210() -> None:
+    manifest_research = _forbidden_research_ports()
+    assert set(manifest_research) == FORBIDDEN_RESEARCH_PORTS
     ssot = _opa_verdict(bound_ports=[9210])
     assert ssot["allow"] is True
     assert ssot["deny"] == []
+    assert set(ssot["forbidden_research_ports"]) == set(manifest_research)
     for port in sorted(FORBIDDEN_RESEARCH_PORTS):
         verdict = _opa_verdict(bound_ports=[port])
         assert verdict["allow"] is False
         assert verdict["deny"] == [f"forbidden research-corpus XERJ port bound: {port}"]
 
-    # Verify ci.yml feeds .mcp.json and configs/memory/xerj.sota-harness.toml endpoints into OPA.
+    # Verify ci.yml extracts and unions BOTH .mcp.json and configs/memory/xerj.sota-harness.toml
+    # endpoints into HOSTS and PORTS before calling OPA.
     mcp_cfg = _loads_json_strict((REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"), ".mcp.json")
     assert isinstance(mcp_cfg, dict)
     mcp_before = "MCP_ENDPOINTS=\"$(jq -ec '"
     assert _run_ci_jq(mcp_before, mcp_cfg)[:2] == (True, [{"h": "127.0.0.1", "p": 9210}])
     mutated_mcp = json.loads(json.dumps(mcp_cfg))
-    mutated_mcp["mcpServers"]["xerj"]["env"]["XERJ_URL"] = "http://127.0.0.1:9240"
+    mutated_mcp["mcpServers"]["xerj"]["env"]["XERJ_URL"] = "HTTP://127.0.0.1:9240"
+    mutated_mcp["mcpServers"]["xerj"]["args"].append("http://127.0.0.1:9241")
     ok, extracted, _ = _run_ci_jq(mcp_before, mutated_mcp)
-    assert ok and extracted == [{"h": "127.0.0.1", "p": 9240}]
+    assert ok and extracted == [{"h": "127.0.0.1", "p": 9240}, {"h": "127.0.0.1", "p": 9241}]
     assert isinstance(extracted, list)
     mutated_verdict = _opa_verdict(
         bind_hosts=[item["h"] for item in extracted],
         bound_ports=[item["p"] for item in extracted],
     )
     assert mutated_verdict["allow"] is False
-    assert mutated_verdict["deny"] == ["forbidden research-corpus XERJ port bound: 9240"]
+    assert set(mutated_verdict["deny"]) == {
+        "forbidden research-corpus XERJ port bound: 9240",
+        "forbidden research-corpus XERJ port bound: 9241",
+    }
 
     xerj_cfg = tomllib.loads(
         (REPO_ROOT / "configs/memory/xerj.sota-harness.toml").read_text(encoding="utf-8")
     )
     xerj_before = "XERJ_ENDPOINTS=\"$(yq -o=json configs/memory/xerj.sota-harness.toml | jq -ec '"
     assert _run_ci_jq(xerj_before, xerj_cfg)[:2] == (True, [{"h": "127.0.0.1", "p": 11434}])
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count('--argjson m "$MCP_ENDPOINTS" --argjson x "$XERJ_ENDPOINTS"') == 2
+
+    # Execute the actual HOSTS and PORTS union jq programs from ci.yml with distinct sentinel
+    # endpoints on MCP (`m`) vs XERJ config (`x`) so dropping either producer fails here.
+    hosts_before = 'HOSTS="$(jq -c --argjson m "$MCP_ENDPOINTS" --argjson x "$XERJ_ENDPOINTS" \''
+    ports_before = 'PORTS="$(jq -c --argjson m "$MCP_ENDPOINTS" --argjson x "$XERJ_ENDPOINTS" \''
+    sentinel_m = [{"h": "::1", "p": 9240}]
+    sentinel_x = [{"h": "127.0.0.2", "p": 11434}]
+    ok_h, merged_hosts, _ = _run_ci_jq(hosts_before, ["127.0.0.1"], m=sentinel_m, x=sentinel_x)
+    ok_p, merged_ports, _ = _run_ci_jq(ports_before, [20128], m=sentinel_m, x=sentinel_x)
+    assert ok_h and merged_hosts == ["127.0.0.1", "127.0.0.2", "::1"]
+    assert ok_p and merged_ports == [9240, 11434, 20128]
+    assert isinstance(merged_hosts, list) and isinstance(merged_ports, list)
+    union_verdict = _opa_verdict(bind_hosts=merged_hosts, bound_ports=merged_ports)
+    assert union_verdict["allow"] is False
+    assert set(union_verdict["deny"]) == {
+        "non-loopback bind host forbidden: 127.0.0.2",
+        "forbidden research-corpus XERJ port bound: 9240",
+    }
+
+    # Verify ci.yml enforces manifest <-> OPA lockstep for forbidden_research_ports.
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    lockstep_before = 'jq -en --argjson m "$MANIFEST_JSON" --argjson p "$OPA_RESEARCH_PORTS" \''
+    assert _run_ci_jq(lockstep_before, None, m=manifest, p=sorted(FORBIDDEN_RESEARCH_PORTS))[0]
+    assert not _run_ci_jq(lockstep_before, None, m=manifest, p=[9240, 9241])[0]
 
 
 def _run_ci_jq(before: str, value: object, **variables: object) -> tuple[bool, object, str]:
