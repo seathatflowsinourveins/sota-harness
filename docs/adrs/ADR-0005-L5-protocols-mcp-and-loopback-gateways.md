@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-24
+date: 2026-12-26
 layer: L5
 ---
 
@@ -19,7 +19,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 ## Decision Outcome
 
 - Standardize tool transport on official **Model Context Protocol** SDKs (`modelcontextprotocol/python-sdk` `mcp>=2.4.0`, `modelcontextprotocol/typescript-sdk` v2). `mcp` `2.4.0` speaks the protocol revision `2026-07-28`, and `2025-11-25` and older ones through the earlier `initialize` handshake.
-- Wire project-scoped local MCP strictly via `.mcp.json` over `stdio` for `codebase-memory-mcp` and `xerj` (`--no-autostart --disable-feedback`, `XERJ_URL=http://127.0.0.1:9210`), bounded at `<= 3` eager servers with zero broker/CDP endpoints.
+- Wire project-scoped local MCP strictly via `.mcp.json` over `stdio` for `codebase-memory-mcp` and `xerj` (`--no-autostart --disable-feedback`, `XERJ_URL=http://127.0.0.1:9210`), preserving the exact two-server allowlist (`<= 3` eager servers, no unreviewed `--profile` flags, zero broker/CDP endpoints, and never wiring external research-corpus ports `9240`–`9242`).
 - Keep Lane-1 consumer OAuth strictly inside first-party native CLIs (`0%` OAuth on shared gateways).
 - Route Lane-2 banked API keys strictly over loopback `127.0.0.1:20128` via **`agentgateway/agentgateway`** `v1.8.1` (`Apache-2.0`), pinned by release SHA-256 digests in `UPSTREAM_MANIFEST.toml` `[layers.L5]`:
   - `darwin-arm64`: `90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945`
@@ -74,7 +74,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 
 ## Consequences
 
-- `ast-grep` rejects wildcard `0.0.0.0` literals across three YAML scalar kinds (`plain_scalar`, `double_quote_scalar`, `single_quote_scalar`; configured scan excludes `.github/**` and `rules/**`), OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`), and both files in `configs/gateway/` explicitly bind IPv4 `127.0.0.1` with `enableIpv6: false`. Contract tests and CI compare both files with their full expected structure, so a literal key, a wildcard model, a weaker client-auth, header, or path rule, a changed rate limit, trace target, trace filter, or list of removed attributes, an extra listener, or a committed `config.session` fails. A number that isn't a plain base-10 integer, such as `60.0`, `2.00000e+5`, or `200_000`, fails too: the contract tests check this with `_GatewaySafeLoader` and `_exact_type_equal`, and CI checks the raw scalars with `yq -N`.
+- `ast-grep` rejects wildcard `0.0.0.0` literals across three YAML scalar kinds (`plain_scalar`, `double_quote_scalar`, `single_quote_scalar`; configured scan excludes `.github/**` and `rules/**`), OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`) and explicitly forbids external research-corpus XERJ ports (`9240`, `9241`, `9242`) in `bound_ports` (distinct from `L11` broker/CDP `forbidden_ports`) while permitting SSOT `:9210` across both contract tests and `ci.yml` OPA input producers, and both files in `configs/gateway/` explicitly bind IPv4 `127.0.0.1` with `enableIpv6: false`. Contract tests and CI compare both files with their full expected structure, so a literal key, a wildcard model, a weaker client-auth, header, or path rule, a changed rate limit, trace target, trace filter, or list of removed attributes, an extra listener, or a committed `config.session` fails. A number that isn't a plain base-10 integer, such as `60.0`, `2.00000e+5`, or `200_000`, fails too: the contract tests check this with `_GatewaySafeLoader` and `_exact_type_equal`, and CI checks the raw scalars with `yq -N`.
 
 ## Primary-Source Evidence
 

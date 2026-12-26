@@ -8,7 +8,7 @@ valid_input := {
 	"non_test_script_files": [],
 	"dependencies": ["pytest", "pytest-xdist", "pydantic", "ruff", "ty", "zensical"],
 	"bind_hosts": ["127.0.0.1"],
-	"bound_ports": [11434, 15020, 15021, 20128],
+	"bound_ports": [9210, 11434, 15020, 15021, 20128],
 	"adr_count": 10,
 	"active_models": [
 		"claude-opus-5-6",
@@ -208,8 +208,30 @@ test_broker_port_spelled_as_a_float_denied if {
 	denied_only_for({"bound_ports": [4001.0]}, {"forbidden broker/CDP port bound: 4001"})
 }
 
+# The ports are written out, so a port that is lost from the policy fails here.
+test_every_research_port_denied if {
+	every port in [9240, 9241, 9242] {
+		msg := sprintf("forbidden research-corpus XERJ port bound: %v", [port])
+		denied_only_for({"bound_ports": [port]}, {msg})
+		denied_only_for({"bound_ports": [9210, port, 20128]}, {msg})
+	}
+}
+
+test_research_port_spelled_as_a_float_denied if {
+	denied_only_for({"bound_ports": [9240.0]}, {"forbidden research-corpus XERJ port bound: 9240"})
+}
+
+test_ssot_xerj_port_allowed if {
+	allowed_with({"bound_ports": [9210]})
+	allowed_with({"bound_ports": [9210, 9211, 9212, 11434, 20128]})
+}
+
+test_forbidden_port_sets_are_disjoint if {
+	count(harness.forbidden_ports & harness.forbidden_research_ports) == 0
+}
+
 test_ports_at_the_edges_allowed if {
-	allowed_with({"bound_ports": [1, 4000, 4003, 7495, 7498, 8795, 8797, 8799, 9222, 9224, 65535]})
+	allowed_with({"bound_ports": [1, 4000, 4003, 7495, 7498, 8795, 8797, 8799, 9210, 9222, 9224, 9239, 9243, 65535]})
 }
 
 test_port_out_of_range_denied if {

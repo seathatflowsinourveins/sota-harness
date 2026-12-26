@@ -1,3 +1,27 @@
 # Lockfiles made up more than half of the semantic chunks, and nobody searches them.
 uv.lock
 mise.lock
+*.lock
+
+# Structured tabular/analytical datasets routed directly to DuckDB (ADR-0006).
+*.parquet
+*.arrow
+*.csv
+*.tsv
+*.jsonl
+*.ndjson
+*.duckdb
+*.sqlite
+*.sqlite3
+data/
+datasets/
+exports/
+
+# Rich binary/markup documents and raw captures excluded from SSOT XERJ indexing (ADR-0006).
+*.pdf
+*.docx
+*.xlsx
+*.html
+*.svg
+*.body
+*.raw

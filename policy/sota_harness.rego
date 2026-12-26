@@ -36,6 +36,8 @@ allowed_active_models := {
 
 forbidden_ports := {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 
+forbidden_research_ports := {9240, 9241, 9242}
+
 allowed_hosts := {"127.0.0.1", "::1"}
 
 default allow := false
@@ -165,7 +167,7 @@ deny contains msg if {
 deny contains msg if {
 	some host in input.bind_hosts
 	is_string(host)
-	not (host in allowed_hosts)
+	not host in allowed_hosts
 	msg := sprintf("non-loopback bind host forbidden: %s", [host])
 }
 
@@ -190,6 +192,13 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	some port in input.bound_ports
+	is_number(port)
+	port in forbidden_research_ports
+	msg := sprintf("forbidden research-corpus XERJ port bound: %v", [port])
+}
+
+deny contains msg if {
 	is_number(input.adr_count)
 	input.adr_count != 10
 	msg := sprintf("bounded ADR count must equal 10, got %v", [input.adr_count])
@@ -204,6 +213,6 @@ deny contains msg if {
 deny contains msg if {
 	some model in input.active_models
 	is_string(model)
-	not (model in allowed_active_models)
+	not model in allowed_active_models
 	msg := sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 }
