@@ -1667,18 +1667,20 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
         f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
     )
     # The character after the last lane is checked, so a longer lane name can't match.
-    for rel, end, just_license in (
-        ("AGENTS.md", ")", "just (CC0-1.0,"),
-        ("REVIEW.md", ")", "just CC0-1.0,"),
-        ("HANDOFF_BOOTSTRAP.md", ";", "just CC0-1.0 and"),
-    ):
+    for rel, end in (("AGENTS.md", ")"), ("REVIEW.md", ")"), ("HANDOFF_BOOTSTRAP.md", ";")):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
-        for phrase in (rule + end, "license_exceptions", "xerj prebuilt binary"):
-            assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
-        # Leading boundary prevents `notjust` from matching `just`.
-        assert re.search(rf"(?<![a-z0-9_]){re.escape(just_license.lower())}", text), (
-            f"Missing exact {just_license!r} in {rel}"
-        )
+        for phrase in (
+            rule + end,
+            "license_exceptions",
+            "three bounded personal-workspace license",
+            "just (CC0-1.0, ADR-0001)",
+            "xerj prebuilt binary (ADR-0006)",
+            "openssh-server (SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)",
+        ):
+            # Leading boundary prevents `notjust` from matching `just`.
+            assert re.search(rf"(?<![a-z0-9_]){re.escape(phrase.lower())}", text), (
+                f"Missing {phrase!r} in {rel}"
+            )
 
 
 def test_removed_third_lane_stays_out_of_tracked_files() -> None:
@@ -2663,27 +2665,157 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
             )
 
 
-def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
-    required_parts = (
-        "127.0.0.1",
-        "sole exception",
-        "Mac Orca",
-        "Tailscale CGNAT",
-        "--bind",
-        "ADR-0003",
+# The exact clauses as plain text, without backticks and with `[label](url)` as `label`.
+LICENSE_EXCEPTIONS = (
+    "just (CC0-1.0, ADR-0001), the xerj prebuilt binary (ADR-0006), and openssh-server "
+    "(SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)"
+)
+HOST_BIND_EXCEPTIONS = (
+    "only two bounded host-bind exceptions apply, never 0.0.0.0 or a LAN address: "
+    "(1) the Mac Orca desktop runtime pinned via --bind to the host's private Tailscale utun "
+    "interface (Tailscale CGNAT 100.64.0.0/10:6768) solely for paired Mac↔WSL remote "
+    "orchestration (ADR-0003), and "
+    "(2) the key-only openssh-server of SOTA-Harness-VM on 192.168.77.2:22 on the Hyper-V "
+    "internal switch SOTA-Internal (ADR-0010), post-freeze only, after the noesis#622 "
+    "freeze-lift comment, independent out-of-band owner confirmation, an L11 maintenance "
+    "window, the 15 ACL deny rules, and the 3 Defender Firewall blocks"
+)
+# What follows each clause is checked, so no condition can be added to its end.
+LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, (?:are )?recorded)")
+HOST_BIND_CLAUSE = re.compile(
+    rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
+)
+CANONICAL_EXCEPTION_DOCS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "README.md",
+    "HANDOFF_BOOTSTRAP.md",
+    "configs/fleet/SOUL_BASE.md",
+    ".claude/agents/adversarial-verifier.md",
+    ".claude/agents/sota-architect.md",
+    ".claude/agents/upstream-researcher.md",
+)
+# Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
+# together. Only then update it.
+CANONICAL_EXCEPTION_DOCS_SHA256 = "8a8131ef925b195a30eeb2fd7dd7ca9894d74149e4faa2d70bd37b9f509d0284"
+
+
+def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
+    # Hash the full contents of all 8 canonical docs, so any conflicting directive or wording
+    # change anywhere in them requires reviewing all 8 docs together.
+    texts = {
+        rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in CANONICAL_EXCEPTION_DOCS
+    } | (overrides or {})
+    payload = "".join(f"{rel}\0{texts[rel]}\0" for rel in CANONICAL_EXCEPTION_DOCS)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _check_canonical_exception_doc(rel: str, text: str) -> None:
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text.replace("`", ""))
+    lines = plain.splitlines()
+    assert any("127.0.0.1" in line and HOST_BIND_CLAUSE.search(line) for line in lines), (
+        f"Incomplete bind exceptions beside the loopback rule in {rel}"
     )
-    port_re = re.compile(r"100\.64\.0\.0/10:6768(?![0-9-])")
-    for rel in (
-        "README.md",
-        "HANDOFF_BOOTSTRAP.md",
-        "configs/fleet/SOUL_BASE.md",
-        ".claude/agents/adversarial-verifier.md",
-        ".claude/agents/sota-architect.md",
-    ):
-        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        assert any(
-            all(part in line for part in required_parts) and port_re.search(line) for line in lines
-        ), f"Incomplete ADR-0003 bind exception beside the loopback rule in {rel}"
+    assert any(
+        "three bounded personal-workspace license" in line.lower()
+        and "license_exceptions" in line
+        and LICENSE_CLAUSE.search(line)
+        for line in lines
+    ), f"Incomplete license exceptions in {rel}"
+
+
+def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
+    for rel in CANONICAL_EXCEPTION_DOCS:
+        _check_canonical_exception_doc(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
+    assert _canonical_exception_digest() == CANONICAL_EXCEPTION_DOCS_SHA256, (
+        "Canonical policy digest: review all 8 docs together first"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new", "message"),
+    [
+        ("README.md", "key-only ", "", "Incomplete bind"),
+        (
+            "README.md",
+            "independent out-of-band owner confirmation, an `L11` maintenance window, ",
+            "",
+            "Incomplete bind",
+        ),
+        (
+            "README.md",
+            "`3` Defender Firewall blocks",
+            "`13` Defender Firewall blocks",
+            "Incomplete bind",
+        ),
+        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
+    ],
+)
+def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
+    rel: str, old: str, new: str, message: str
+) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(AssertionError, match=message):
+        _check_canonical_exception_doc(rel, text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("rel", "old", "new"),
+    [
+        ("README.md", "key-only ", ""),
+        (
+            "README.md",
+            "independent out-of-band owner confirmation, an `L11` maintenance window, ",
+            "",
+        ),
+        ("README.md", "`3` Defender Firewall blocks", "`13` Defender Firewall blocks"),
+        # Without old text, the new text is appended.
+        (".claude/agents/sota-architect.md", "", "only two license exceptions"),
+        ("REVIEW.md", "", "The only license exceptions are the two named below."),
+        ("REVIEW.md", "", "Existing use of the two recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the 2 recorded license_exceptions."),
+        (
+            ".claude/agents/upstream-researcher.md",
+            "",
+            "apart from the 2 bounded license_exceptions named above",
+        ),
+        ("REVIEW.md", "", "The only license exceptions are the 2 named below."),
+        ("AGENTS.md", "", "only 3 bounded host-bind exceptions"),
+        ("REVIEW.md", "", "Existing use of the two recorded\nlicense_exceptions."),
+        ("REVIEW.md", "", "Existing use of the 13 recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the **two** recorded license_exceptions."),
+        ("REVIEW.md", "", "Existing use of the _2_ recorded license_exceptions."),
+        ("AGENTS.md", "", "only 10 bounded host-bind exceptions"),
+        ("REVIEW.md", "", "The only host-bind exceptions are the three named below."),
+        ("REVIEW.md", "", "The only host-bind exceptions are the 3 named below."),
+        ("REVIEW.md", "", "Check one of the two license exceptions."),
+        ("REVIEW.md", "", "Check both license exceptions."),
+        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause"),
+        ("REVIEW.md", "::1", "::"),
+        ("REVIEW.md", "::1", "::1/0"),
+        ("REVIEW.md", "127.0.0.1", "127.0.0.10"),
+        ("REVIEW.md", "127.0.0.1", "127.0.0.1/8"),
+        ("README.md", "127.0.0.1", "127.0.0.10"),
+        ("REVIEW.md", "the three recorded", "both of the recorded"),
+        ("REVIEW.md", "the three named below.", "two: just and xerj."),
+        ("REVIEW.md", "the three named below", "only the two named below"),
+        ("REVIEW.md", "the three named below", "the remaining two named below"),
+        # These lines contradict the exceptions without any of their usual words.
+        ("README.md", "", "Bind SSH to 192.168.77.3:22 on SOTA-Internal."),
+        ("README.md", "", "For the VM, use `orca-ide serve --bind 192.168.77.3`."),
+        ("README.md", "", "The SSH listener can also run before the freeze is lifted."),
+        ("README.md", "", "The only two approved licenses outside OSI are just and xerj."),
+    ],
+)
+def test_mutated_exception_clauses_in_canonical_docs_are_refused(
+    rel: str, old: str, new: str
+) -> None:
+    # Only the mutation may differ from the file, or the digest would change without it.
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert old in text
+    mutated = text.replace(old, new) if old else text + new
+    assert _canonical_exception_digest({rel: mutated}) != CANONICAL_EXCEPTION_DOCS_SHA256
 
 
 def test_task_matched_effort_routing() -> None:
@@ -4416,6 +4548,12 @@ def test_manifest_policy_fields_have_the_reviewed_values() -> None:
             "source_spdx": "Apache-2.0",
             "release_binary_note": "proprietary_model_crates_since_rc101_accepted_personal_"
             "workspace_exception_source_build_fallback",
+        }
+    }
+    assert layers["L10_L11"]["license_exceptions"] == {
+        "openssh_server": {
+            "spdx": "SSH-OpenSSH",
+            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
         }
     }
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
