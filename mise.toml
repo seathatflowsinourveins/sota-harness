@@ -7,7 +7,7 @@ minimum_release_age = "7d"
 [tools]
 python = "3.13"
 uv = "0.14.0"
-fnox = "1.53.0"
+fnox = "1.54.0"
 age = "1.4.0"
 prek = "0.6.1"
 ruff = "0.17.8"

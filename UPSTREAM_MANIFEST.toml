@@ -34,7 +34,7 @@ codex_profiles = { fast = "low", standard = "medium", deep = "high", adversarial
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
-pins = { mise = "2026.12.10", uv = "0.14.0", fnox = "1.53.0", age = "1.4.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
+pins = { mise = "2026.12.10", uv = "0.14.0", fnox = "1.54.0", age = "1.4.0", prek = "0.6.1", just = "1.59.0", yq = "4.55.1" }
 license_exceptions = { just = { spdx = "CC0-1.0", scope = "personal_workspace_public_domain_dedication" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
