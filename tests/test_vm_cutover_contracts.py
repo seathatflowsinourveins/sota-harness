@@ -28,7 +28,7 @@ ADR_0003 = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encod
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
 GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
-DOCKER, DOCKER_COMPOSE, CONTAINERD, OLLAMA = "29.10.2", "5.8.1", "2.4.3", "0.40.24"
+DOCKER, DOCKER_COMPOSE, CONTAINERD, OLLAMA = "29.10.2", "5.8.1", "2.4.3", "0.40.25"
 # The package docker-ce-cli comes from docker/cli and not from moby/moby. The times are the ones of
 # its signed tag and of the commit that the tag points to.
 DOCKER_CLI_TAGGED = "2026-12-10T19:00:14Z"
@@ -41,7 +41,7 @@ DOCKER_COMPOSE_DEB_SHA256 = "c15670304afafe04c69459d8f1be629fbc398607d53fe8db493
 BUILDX_UNPATCHED_CVE = "CVE-2026-93325"
 BUILDX_UNPATCHED_GHSA = "GHSA-gwr2-q96m-6682"
 OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
-OLLAMA_SHA256 = "0c19ca9dd31b1c942442ddbe2eb901a9961ee55d127e3d0828f34cb4beef2245"
+OLLAMA_SHA256 = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
 CONTAINERD_FIX = "2.4.4"
 CONTAINERD_CVES = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"]
 BROKER_PORTS = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
@@ -102,7 +102,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "45371620f22bb056902ebecf31a0808bf2ceb4d9e33ac2326fe51a444fe82d41"
+REVIEWED_SHA256 = "e495455bf540b238d723bc404f8bb869a0dc5063f6e6e63723f4cffa8b679a05"
 
 
 def _decision(adr: str) -> str:
@@ -663,11 +663,11 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("The pin is still `2.4.3`", "The pin is still `2.4.2`"),
         ("`v2.4.2` in Engine `29.10.2`", "`v2.4.2` in Engine `29.10.1`"),
         ("with the library at `2.4.4` or newer", "with the library at `2.4.3` or newer"),
-        ("download/v0.40.24/sha256sum.txt", "download/v0.40.22/sha256sum.txt"),
+        ("download/v0.40.25/sha256sum.txt", "download/v0.40.22/sha256sum.txt"),
         ("and Ollama below are pins.", "and Ollama below are candidates."),
-        ("eef2245` and not installed", f"eef2245` or `{'a' * 64}` and not installed"),
+        ("1d4ef99` and not installed", f"1d4ef99` or `{'a' * 64}` and not installed"),
         ("| [moby/moby](", f"{OLD_ROW}| [moby/moby]("),
-        ("| MIT | `0.40.24` |", "| MIT | `0.40.22` |"),
+        ("| MIT | `0.40.25` |", "| MIT | `0.40.22` |"),
         # The client has its own repository, so the evidence of moby/moby does not cover it.
         (
             "| [docker/cli](https://github.com/docker/cli/",
