@@ -92,7 +92,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "3ae9511c5163bcf39785961c5b9dbd95a2d9caa2fea658156fa4edf709924739"
+REVIEWED_SHA256 = "b6a2f9a9c308b45dd80cb576505861cacd4bb4eed9921aa401f5ca4fbb00621a"
 
 
 def _decision(adr: str) -> str:
@@ -432,17 +432,15 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
     assert "and the way to pair it" not in ADR_0003
     # Without a subcommand, `account` only prints help and exits 0.
     assert f"`{GUEST_ENV} {ORCA} account`" not in ADR
+    # Every sign-in names its agent, and Orca 1.4.319 cannot add an Antigravity account this way.
+    assert f"`{GUEST_ENV} {ORCA} account add`" not in ADR
+    assert f"{ORCA} account add --agent antigravity" not in ADR
     # `status --json` prints the whole response, so these fields sit under `result`.
     bare_paths = r"(?<!result\.)\b(?:runtime\.(?:reachable|runtimeId)|app\.pid)\b"
     assert re.findall(bare_paths, ADR) == []
     # `ps` can clip the arguments, and a stopped unit alone can leave a listener behind.
     assert "ps -o args=" not in ADR
     assert "Otherwise, the owner stops the service at once." not in ADR
-    clear_listeners = (
-        "identifies and terminates every offending listener process on port `6768`, re-runs "
-        "`ss -ltnp` to confirm that zero listeners remain on port `6768` before proceeding, and "
-        "does not accept the runtime."
-    )
     for title, sentences in {
         "Server archive:": (
             "`orca-server-linux-x64.tar.gz`",
@@ -460,9 +458,10 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         ),
         "Loopback only:": (
             "It adds zero non-loopback listeners, zero Hyper-V ACL allow rules, and zero Tailscale",
-            "`ss -ltnp` must show port `6768` on `127.0.0.1` only. If this check fails, for "
-            "example because a non-loopback listener is on port `6768`, the owner stops the "
-            f"service, {clear_listeners}",
+            "`ss -ltnp` must show port `6768` on `127.0.0.1` only, and zero Orca listeners outside "
+            "`127.0.0.1` on any other port. If this check fails, for example because a "
+            "non-loopback listener is on port `6768` or because nothing listens there, the owner "
+            "follows the failure procedure at the end of this item.",
             # Without `--environment local`, an inherited ORCA_ENVIRONMENT picks the server.
             f"`{GUEST_ENV} {ORCA} status --environment local --json` must report "
             "`result.runtime.reachable: true` and a nonempty `result.runtime.runtimeId` UUID, and "
@@ -486,25 +485,65 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "terminal-width clipping), must carry `--bind 127.0.0.1`, `--port 6768`, "
             "`--no-pairing`, and `--refuse-public`, and none of `--allow-public`, "
             "`--pairing-address`, `--mobile-pairing`, or `--grant-desktop-control`.",
-            "**Failure procedure for all four checks:** Stopping the service alone does not clear "
-            "an existing listener. The generated systemd unit uses `KillMode=process`, so a stop "
-            "kills only the main process of the unit and can leave its other processes running. It "
-            "also never reaches an Orca process outside the unit, such as the one that "
-            "`--supervise` waits for.",
-            "So whenever any of the four checks fails, the owner stops the service, "
-            f"{clear_listeners}",
+            "**Failure procedure for all four checks:** Stopping the service alone is not enough",
+            # A stopped unit that stays enabled comes back with the next boot.
+            "`installServeService()` runs `systemctl --user enable` for the unit, and `loginctl "
+            "enable-linger sota` starts the enabled units of that user at boot. So a rejected unit "
+            "that is only stopped stays enabled and restarts automatically after a reboot.",
+            "stopping the service alone does not clear an existing listener. The generated systemd "
+            "unit uses `KillMode=process`, so a stop kills only the main process of the unit and "
+            "can leave its other processes running. It also never reaches an Orca process outside "
+            "the unit, such as the one that `--supervise` waits for.",
+            # The process that `--supervise` waits for can listen on any port.
+            "that other Orca process can occupy the intended profile on a different port. Then "
+            "`--supervise` waits and the first check fails, but a look at port `6768` alone would "
+            "miss that process, even if it listens beyond loopback on its own port.",
+            "So whenever any of the four checks fails, the owner does not accept the runtime and "
+            "takes these steps in this order. (1) Run `systemctl --user disable --now <unit>`, "
+            "where `<unit>` is `orca-serve.service` or `orca-serve-<suffix>.service`, and confirm "
+            "with `systemctl --user is-enabled <unit>` and `systemctl --user is-active <unit>` "
+            "that the unit is disabled and inactive.",
+            "(2) Identify every process that occupies the intended Orca profile, by "
+            "`result.app.pid` from the `status` command of the second check, the process ID in the "
+            "metadata and the lock of the profile, `journalctl --user -u <unit>`, and `ps` with "
+            "`ss -ltnp`. Also identify every listener on port `6768`.",
+            "the owner reads only the process ID and never prints the whole file.",
+            "(3) Inspect all listening sockets of every such process across all ports with `ss "
+            "-ltnp`. Terminate every offending listener and every unauthorized or wrong-port "
+            "profile occupant.",
             "After a failed check, every process that still listens on port `6768` is an offending "
-            "one, on `127.0.0.1` too.",
+            "one, on `127.0.0.1` too, every Orca process that listens outside `127.0.0.1` on any "
+            "port is one as well, and every process that still occupies the intended profile is "
+            "unauthorized.",
+            "(4) Before proceeding, re-run both `ss -ltnp`, which must confirm that zero listeners "
+            "remain on port `6768` and that zero unauthorized or non-loopback Orca listeners "
+            f"remain on any port, and `{GUEST_ENV} {ORCA} status --environment local --json`, "
+            "which must report `result.runtime.reachable: false` and `result.app.pid: null`.",
+            "This second answer proves that no process still occupies the intended profile only if "
+            "the lock of the profile and `ps` name no live process either",
+            "An error from `status` does not count",
+            "The unit stays disabled and inactive until the configuration is fixed and all four "
+            "checks pass again.",
+            "if any check of that run fails, the owner starts over at step (1).",
         ),
         "Local guest accounts and work:": (
             "in a shell that is reached over key-only `ssh -F none`",
             'with the same verified guest profile environment as under "User service" above',
             "A bare `account` only prints help and exits `0`",
             "The subcommands refuse `--environment`",
-            f"`{GUEST_ENV} {ORCA} account add`",
+            f"`{GUEST_ENV} {ORCA} account add --agent claude`",
+            f"`{GUEST_ENV} {ORCA} account add --agent codex`",
             f"`{GUEST_ENV} {ORCA} account list`",
             f"`{GUEST_ENV} {ORCA} account select --agent <agent> --account <id>`",
             f"`{GUEST_ENV} {ORCA} account rm --agent <agent> --account <id>`",
+            "`ACCOUNT_HANDLERS` accepts only `claude`, `codex`, `opencode`, and `devin` for "
+            "`account add`",
+            "It rejects `account add --agent antigravity` with `Unsupported --agent "
+            '"antigravity"`.',
+            "`account list`, `account select --agent antigravity --account <id>`, and `account rm "
+            "--agent antigravity --account <id>` are supported once an account exists.",
+            "headless Antigravity enrollment inside `SOTA-Harness-VM` is an open gap outside "
+            "`orca-ide account add`",
             f"`{GUEST_ENV} {ORCA} worktree create --environment local ",
         ),
         "Remote pairing from the Mac (deferred / not authorized in this ADR):": (
@@ -544,12 +583,15 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         "src/cli/output/command-result-output.ts",
         "src/cli/runtime/profile/metadata.ts",
         "src/cli/specs/account.ts",
+        "src/cli/accounts/account.ts",
         "src/main/runtime/rpc/server/runtime-rpc-mobile-devices.ts",
         "src/main/runtime/rpc/server/pairing/device-entry.ts",
     ):
         assert f"https://github.com/stablyai/orca/blob/v1.4.319/{source})" in cells[0], source
     envelope = "`runtime.*` and `app.*` sit under `result`, while `_meta.runtimeId` is top-level"
     assert envelope in cells[3]
+    assert "`installServeService()` also runs `systemctl --user enable`" in cells[3]
+    assert "`ACCOUNT_HANDLERS` rejects `--agent antigravity` on `account add`" in cells[3]
     assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
     assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"
     assert MANIFEST["layers"]["L2"]["target_ecosystem_front_door_bots"] == 0
