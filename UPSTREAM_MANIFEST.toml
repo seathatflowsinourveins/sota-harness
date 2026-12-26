@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 verified_at = "2026-12-22" # The first full check. Each ADR gives the dates of its own evidence.
-evidence_updated_at = "2026-12-25" # The latest check of any added or changed evidence.
+evidence_updated_at = "2026-12-26" # The latest check of any added or changed evidence.
 owner = "seathatflowsinourveins"
 billing_tier = "github_pro_personal_public_free"
 adr_count = 10
@@ -136,8 +136,10 @@ pins = { docker_ce = "29.10.2", docker_ce_cli = "29.10.2", containerd_io = "2.4.
 apt_versions = { docker_ce = "5:29.10.2-1~ubuntu.26.04~resolute", docker_ce_cli = "5:29.10.2-1~ubuntu.26.04~resolute", containerd_io = "2.4.3-1~ubuntu.26.04~resolute", docker_compose_plugin = "5.8.1-1~ubuntu.26.04~resolute" }
 ollama_linux_sha256 = { "ollama-linux-amd64.tar.zst" = "0c19ca9dd31b1c942442ddbe2eb901a9961ee55d127e3d0828f34cb4beef2245" }
 # At apt_checked_utc, Docker's index for resolute had no containerd.io at or above `minimum`. Check again before the installation.
+# A version at or above `minimum` fixes the CVEs below, so security_patch_exemption lets it skip the cooldown, as grafana_security_patch_exemption does in [layers.L9].
+# Creating the virtual machine waits neither for that version nor for cooldown_complete_utc (ADR-0010).
 # The package alone does not fix `docker pull`, because Docker Engine has its own copy of the library (ADR-0010).
-containerd_io_upgrade = { minimum = "2.4.4", published_utc = "2026-12-22T21:31:15Z", cooldown_complete_utc = "2026-12-29T21:31:15Z", apt_checked_utc = "2026-12-25T01:37:59Z", cves_fixed = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"] }
+containerd_io_upgrade = { minimum = "2.4.4", published_utc = "2026-12-22T21:31:15Z", cooldown_complete_utc = "2026-12-29T21:31:15Z", apt_checked_utc = "2026-12-26T02:05:00Z", security_patch_exemption = true, cves_fixed = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"] }
 
 [banned_packages]
 names = [

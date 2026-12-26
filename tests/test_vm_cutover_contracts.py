@@ -102,7 +102,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "ff7db7bd7a9a6dcceaf7e78df96adb227d3708fa93a70010fa7c50bd01f4d5bf"
+REVIEWED_SHA256 = "9c20e9074449df7d7c38d796a8e37ecc2ea491ba0c43331d767d9cfb83162d4c"
 
 
 def _decision(adr: str) -> str:
@@ -254,7 +254,9 @@ def _check_containerd_upgrade(
 ) -> None:
     upgrade = guest["containerd_io_upgrade"]
     dates = ["published_utc", "cooldown_complete_utc", "apt_checked_utc"]
-    assert upgrade.keys() == {"minimum", "cves_fixed", *dates}
+    assert upgrade.keys() == {"minimum", "cves_fixed", "security_patch_exemption", *dates}
+    # The fix does not wait for the cooldown, so the dates below are a record and not a gate.
+    assert upgrade["security_patch_exemption"] is True
     assert upgrade["minimum"] == CONTAINERD_FIX
     # Once the pin has the fix, the part about the package is out of date. Keep what this check says
     # about Docker Engine until the Engine pin has a fixed copy of the library too.
@@ -278,12 +280,21 @@ def _check_containerd_upgrade(
         f"the cooldown of 7 days for `{CONTAINERD_FIX}` ends on {cooldown_end:%Y-%m-%d} "
         f"at {cooldown_end:%H:%M:%S} UTC",
         f"raises the pin to `{CONTAINERD_FIX}` or newer as soon as the index has it",
+        "`security_patch_exemption = true` in `UPSTREAM_MANIFEST.toml` exempts it from the "
+        "cooldown, as `grafana_security_patch_exemption` does for Grafana",
+        "`SOTA-Harness-VM` creation does not block waiting for Docker to publish "
+        f"`{CONTAINERD_FIX}`.",
         "The owner checks the index again right before the installation.",
+        f"Otherwise, the owner installs the pinned `{guest['apt_versions']['containerd_io']}`.",
+        "upgrades `containerd.io` in place with `apt-mark unhold`, `apt-get install`, and "
+        "`apt-mark hold`.",
         # Docker Engine has its own copy of the library, so the package alone is not enough.
         f"copy of containerd's library, which is `v2.4.2` in Engine `{DOCKER}`",
         "two of the three therefore stay open for `docker pull` after the upgrade",
         f"needs an Engine release with the library at `{CONTAINERD_FIX}` or newer",
     )
+    date_hold = "If the cooldown is still running at that time, the installation waits for its end."
+    assert date_hold not in text, "The upgrade waits for the end of the cooldown again"
     listed = re.search(
         rf"three known vulnerabilities that `{CONTAINERD_FIX}` fixes: ([^.]+)\.", text
     )
@@ -607,7 +618,9 @@ def test_a_changed_guest_pin_is_refused(table: str, key: str, value: str) -> Non
         ("published_utc", "2026-12-21T21:31:15Z"),
         ("cooldown_complete_utc", "2026-12-28T21:31:15Z"),
         ("apt_checked_utc", "2026-12-24T01:37:59Z"),
+        ("apt_checked_utc", "2026-12-25T01:37:59Z"),
         ("apt_checked_utc", "2026-12-25T01:37:59+05:00"),
+        ("security_patch_exemption", False),
         ("cves_fixed", CONTAINERD_CVES[:2]),
     ],
 )
@@ -675,6 +688,14 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("| Apache-2.0 | `29.10.2` | Checked 2026-12-25. Source", "| — | `29.10.2` | Source"),
         ("`CVE-2026-156994` (medium), and ", ""),
         ("and `CVE-2026-53490` (low)", "and `CVE-2026-53940` (low)"),
+        ("does not block waiting for Docker", "blocks waiting for Docker"),
+        ("`security_patch_exemption = true`", "`security_patch_exemption = false`"),
+        ("`apt-mark unhold`, ", ""),
+        (
+            " Otherwise, the owner installs the pinned",
+            " If the cooldown is still running at that time, the installation waits for its end. "
+            "Otherwise, the owner installs the pinned",
+        ),
         ("vulnerabilities that `2.4.4` fixes", "vulnerabilities that `2.4.3` fixes"),
         ("two of the three therefore stay open", "none of the three stays open"),
         ("released 2026-12-22T21:31:15Z, was not", "released 2026-12-21T21:31:15Z, was not"),
