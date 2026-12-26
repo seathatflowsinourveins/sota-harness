@@ -92,7 +92,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "6ef5dc33b1b1dba231930126455429c445c5782c66807a195080fe8705d24ab0"
+REVIEWED_SHA256 = "3ae9511c5163bcf39785961c5b9dbd95a2d9caa2fea658156fa4edf709924739"
 
 
 def _decision(adr: str) -> str:
@@ -435,6 +435,14 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
     # `status --json` prints the whole response, so these fields sit under `result`.
     bare_paths = r"(?<!result\.)\b(?:runtime\.(?:reachable|runtimeId)|app\.pid)\b"
     assert re.findall(bare_paths, ADR) == []
+    # `ps` can clip the arguments, and a stopped unit alone can leave a listener behind.
+    assert "ps -o args=" not in ADR
+    assert "Otherwise, the owner stops the service at once." not in ADR
+    clear_listeners = (
+        "identifies and terminates every offending listener process on port `6768`, re-runs "
+        "`ss -ltnp` to confirm that zero listeners remain on port `6768` before proceeding, and "
+        "does not accept the runtime."
+    )
     for title, sentences in {
         "Server archive:": (
             "`orca-server-linux-x64.tar.gz`",
@@ -452,11 +460,14 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         ),
         "Loopback only:": (
             "It adds zero non-loopback listeners, zero Hyper-V ACL allow rules, and zero Tailscale",
-            "`ss -ltnp` must show port `6768` on `127.0.0.1` only",
+            "`ss -ltnp` must show port `6768` on `127.0.0.1` only. If this check fails, for "
+            "example because a non-loopback listener is on port `6768`, the owner stops the "
+            f"service, {clear_listeners}",
             # Without `--environment local`, an inherited ORCA_ENVIRONMENT picks the server.
             f"`{GUEST_ENV} {ORCA} status --environment local --json` must report "
             "`result.runtime.reachable: true` and a nonempty `result.runtime.runtimeId` UUID, and "
             "its `result.app.pid` must be the process ID that `ss -ltnp` shows for port `6768`",
+            "the owner does not use it and follows the failure procedure at the end of this item.",
             "The exit code alone never counts",
             "`ok: true`, `result.runtime.reachable: false`, `result.runtime.runtimeId: null`, and "
             '`_meta.runtimeId: "none"`',
@@ -470,12 +481,20 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "unit, must show that the PID belongs to the control group of the installed systemd "
             "user unit: `orca-serve.service` for the default profile, or "
             "`orca-serve-<suffix>.service` for a non-default profile.",
-            r"the argv of the listener process (`tr '\0' '\n' < /proc/<pid>/cmdline`, or "
-            "`ps -o args= -p <pid>`) must carry `--bind 127.0.0.1`, `--port 6768`, `--no-pairing`, "
-            "and `--refuse-public`, and none of `--allow-public`, `--pairing-address`, "
-            "`--mobile-pairing`, or `--grant-desktop-control`.",
-            "If the third or the fourth check fails, the owner stops the service and the offending "
-            "process, and does not accept the runtime.",
+            "the untruncated argv of the listener process, read only with "
+            r"`tr '\0' '\n' < /proc/<pid>/cmdline` (each argument on its own line, with no "
+            "terminal-width clipping), must carry `--bind 127.0.0.1`, `--port 6768`, "
+            "`--no-pairing`, and `--refuse-public`, and none of `--allow-public`, "
+            "`--pairing-address`, `--mobile-pairing`, or `--grant-desktop-control`.",
+            "**Failure procedure for all four checks:** Stopping the service alone does not clear "
+            "an existing listener. The generated systemd unit uses `KillMode=process`, so a stop "
+            "kills only the main process of the unit and can leave its other processes running. It "
+            "also never reaches an Orca process outside the unit, such as the one that "
+            "`--supervise` waits for.",
+            "So whenever any of the four checks fails, the owner stops the service, "
+            f"{clear_listeners}",
+            "After a failed check, every process that still listens on port `6768` is an offending "
+            "one, on `127.0.0.1` too.",
         ),
         "Local guest accounts and work:": (
             "in a shell that is reached over key-only `ssh -F none`",
