@@ -2671,10 +2671,20 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
 
 
 def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
+    tracked_xerjignores = [
+        rel for rel in _git_tracked_files() if PurePosixPath(rel).name.casefold() == ".xerjignore"
+    ]
+    assert tracked_xerjignores == [".xerjignore"], (
+        f"Only root .xerjignore is permitted, found: {tracked_xerjignores}"
+    )
+
     raw_lines = (REPO_ROOT / ".xerjignore").read_text(encoding="utf-8").splitlines()
     for line_no, line in enumerate(raw_lines, start=1):
         assert line == line.strip(), (
             f".xerjignore:{line_no} has leading/trailing whitespace: {line!r}"
+        )
+        assert not line.startswith("!"), (
+            f".xerjignore:{line_no} contains unreviewed negation rule: {line!r}"
         )
     patterns = {line for line in raw_lines if line and not line.startswith("#")}
     required_patterns = {
@@ -2690,12 +2700,23 @@ def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
         "*.[dD][uU][cC][kK][dD][bB]",
         "*.[sS][qQ][lL][iI][tT][eE]",
         "*.[sS][qQ][lL][iI][tT][eE]3",
+        "*.[dD][bB]",
+        "*.[xX][lL][sS]",
+        "*.[xX][lL][sS][xX]",
+        "*.[xX][lL][sS][mM]",
+        "*.[oO][dD][sS]",
+        "*.[gG][zZ]",
+        "*.[bB][zZ]2",
+        "*.[xX][zZ]",
+        "*.[zZ][sS][tT]",
         "[dD][aA][tT][aA]/",
         "[dD][aA][tT][aA][sS][eE][tT][sS]/",
         "[eE][xX][pP][oO][rR][tT][sS]/",
         "*.[pP][dD][fF]",
+        "*.[dD][oO][cC]",
         "*.[dD][oO][cC][xX]",
-        "*.[xX][lL][sS][xX]",
+        "*.[pP][pP][tT][xX]",
+        "*.[eE][pP][uU][bB]",
         "*.[hH][tT][mM]",
         "*.[hH][tT][mM][lL]",
         "*.[sS][vV][gG]",
@@ -2745,12 +2766,34 @@ def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
         "sample.parquet",
         "sample.PARQUET",
         "sample.Parquet",
+        "logs/events.jsonl.gz",
+        "logs/events.JSONL.GZ",
+        "logs/archive.bz2",
+        "logs/archive.BZ2",
+        "logs/archive.xz",
+        "logs/archive.XZ",
+        "logs/archive.zst",
+        "logs/archive.ZST",
+        "fixtures/catalog.db",
+        "fixtures/catalog.DB",
+        "reports/budget.xls",
+        "reports/budget.XLS",
+        "reports/budget.xlsm",
+        "reports/budget.XLSM",
+        "reports/budget.ods",
+        "reports/budget.ODS",
         "docs/manual.pdf",
         "docs/manual.PDF",
         "docs/manual.Pdf",
+        "docs/legacy.doc",
+        "docs/legacy.DOC",
         "docs/report.docx",
         "docs/report.DOCX",
         "docs/report.Docx",
+        "docs/slides.pptx",
+        "docs/slides.PPTX",
+        "docs/book.epub",
+        "docs/book.EPUB",
         "docs/sheet.xlsx",
         "docs/sheet.XLSX",
         "docs/page.htm",
@@ -2791,6 +2834,7 @@ def test_xerjignore_enforces_ssot_retrieval_boundary(tmp_path: Path) -> None:
         "policy/sota_harness.rego",
         "configs/claude/settings.template.json",
         "configs/observability/grafana/dashboards/l10-overview.json",
+        "configs/observability/postgres/init.sql",
         "configs/memory/xerj.sota-harness.toml",
         "UPSTREAM_MANIFEST.toml",
     )
@@ -2839,7 +2883,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "cd0c18c8574255e58a7e683e0bf9ab6b5ca46c8c1cede85bcabb2b17eeca7f97"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "9c2329844baf7eae938215e219a6eb315dab381c5f006e007e061591ce1954e1"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -4892,6 +4936,13 @@ def test_opa_denies_research_xerj_ports_and_allows_ssot_9210() -> None:
         "non-loopback bind host forbidden: 127.0.0.2",
         "forbidden research-corpus XERJ port bound: 9240",
     }
+    # Negative control: commenting out either union line in ci.yml must fail `_run_ci_jq`.
+    workflow_text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    for active_before in (hosts_before, ports_before):
+        commented = workflow_text.replace(active_before, f"# {active_before}", 1)
+        assert commented != workflow_text
+        with pytest.raises(AssertionError, match="exactly one active"):
+            _run_ci_jq(active_before, [], workflow=commented, m=sentinel_m, x=sentinel_x)
 
     # Verify ci.yml enforces manifest <-> OPA lockstep for forbidden_research_ports.
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
@@ -4900,16 +4951,25 @@ def test_opa_denies_research_xerj_ports_and_allows_ssot_9210() -> None:
     assert not _run_ci_jq(lockstep_before, None, m=manifest, p=[9240, 9241])[0]
 
 
-def _run_ci_jq(before: str, value: object, **variables: object) -> tuple[bool, object, str]:
-    """Run the jq program that follows `before` in ci.yml on `value`.
+def _run_ci_jq(
+    before: str, value: object, *, workflow: str | None = None, **variables: object
+) -> tuple[bool, object, str]:
+    """Run the active, non-commented jq program that follows `before` in ci.yml on `value`.
 
     Return whether jq accepted the value, its output, and its error text. The program is in single
     quotes, which have no escapes in a shell, so it ends at the next one.
     """
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count(before) == 1, f"ci.yml must have exactly one {before!r}"
+    text = (
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        if workflow is None
+        else workflow
+    )
+    matches = list(re.finditer(rf"(?m)^[ \t]*{re.escape(before)}", text))
+    assert len(matches) == 1, (
+        f"ci.yml must have exactly one active {before!r}, found {len(matches)}"
+    )
     assert before.endswith("'")
-    program = workflow.partition(before)[2].partition("'")[0]
+    program = text[matches[0].end() :].partition("'")[0]
     jq = shutil.which("jq")
     assert jq is not None, "jq CLI must be installed"
     args = [arg for k, v in variables.items() for arg in ("--argjson", k, json.dumps(v))]

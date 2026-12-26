@@ -3,7 +3,7 @@ uv.lock
 mise.lock
 *.[lL][oO][cC][kK]
 
-# Structured tabular/analytical datasets excluded from SSOT XERJ indexing (ADR-0006).
+# Structured tabular, database, spreadsheet, and compressed datasets excluded from SSOT XERJ indexing (ADR-0006).
 *.[pP][aA][rR][qQ][uU][eE][tT]
 *.[aA][rR][rR][oO][wW]
 *.[cC][sS][vV]
@@ -13,14 +13,25 @@ mise.lock
 *.[dD][uU][cC][kK][dD][bB]
 *.[sS][qQ][lL][iI][tT][eE]
 *.[sS][qQ][lL][iI][tT][eE]3
+*.[dD][bB]
+*.[xX][lL][sS]
+*.[xX][lL][sS][xX]
+*.[xX][lL][sS][mM]
+*.[oO][dD][sS]
+*.[gG][zZ]
+*.[bB][zZ]2
+*.[xX][zZ]
+*.[zZ][sS][tT]
 [dD][aA][tT][aA]/
 [dD][aA][tT][aA][sS][eE][tT][sS]/
 [eE][xX][pP][oO][rR][tT][sS]/
 
 # Rich binary/markup documents and raw captures excluded from SSOT XERJ indexing (ADR-0006).
 *.[pP][dD][fF]
+*.[dD][oO][cC]
 *.[dD][oO][cC][xX]
-*.[xX][lL][sS][xX]
+*.[pP][pP][tT][xX]
+*.[eE][pP][uU][bB]
 *.[hH][tT][mM]
 *.[hH][tT][mM][lL]
 *.[sS][vV][gG]
