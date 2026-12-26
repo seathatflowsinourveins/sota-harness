@@ -1,7 +1,8 @@
 """Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
 
-They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A
-digest of the whole ADR and of the manifest table refuses every other edit of the reviewed text.
+They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception and of
+the headless Orca server. A digest of the whole ADR-0010, the whole ADR-0003, and the two manifest
+tables refuses every other edit of the reviewed text.
 No test sees the Windows host or the virtual machine, so none of them proves what runs there.
 """
 
@@ -21,6 +22,7 @@ MANIFEST_TEXT = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8
 MANIFEST = tomllib.loads(MANIFEST_TEXT)
 L10_L11 = MANIFEST["layers"]["L10_L11"]
 ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+ADR_0003 = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
 
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
@@ -58,6 +60,17 @@ FORWARDING_SETTINGS = [
     "AllowAgentForwarding no",
     "X11Forwarding no",
 ]
+ORCA = "/opt/orca-server/bin/orca-ide"
+ORCA_INSTALL = (
+    f"{ORCA} serve service install --command {ORCA} --port 6768 --bind 127.0.0.1 --refuse-public"
+)
+MAC_ENV = (
+    "env -u ORCA_USER_DATA_PATH -u ORCA_APP_EXECUTABLE_NEEDS_APP_ROOT -u ORCA_DEV_USER_DATA_PATH"
+)
+# Every guest command needs the same profile, or an inherited variable picks another one. Orca
+# reads XDG_CONFIG_HOME for its default profile on Linux, but not on macOS.
+GUEST_ENV = f"{MAC_ENV} -u XDG_CONFIG_HOME"
+ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
 TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 # The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
 BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
@@ -75,10 +88,11 @@ ACL_RULES = [
     "every port.",
 ]
 
-# ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
-# of it, or of the manifest table with its comments, needs a review of the whole text. Only then
-# change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "866442c8c60943c299c51d852c22be6113b74a3f991b9cf7fdea28e983c7acf8"
+# ADR-0010 keeps the agents away from live trading, and its rules refer to each other and to the
+# bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
+# comments, needs a review of the whole text. Only then change this digest. The failed test prints
+# the new one.
+REVIEWED_SHA256 = "51b7e967cc2d60aa144d2c145f437a4751d236a6046e778e23c339c8746e4cce"
 
 
 def _decision(adr: str) -> str:
@@ -308,8 +322,13 @@ def _check_ssh_exception(adr: str) -> None:
         f"The `{2 * len(BROKER_PORTS) + 1}` deny rules and the three block rules under "
         '"Broker-port blocks" below must be in place and checked before the virtual machine '
         "first starts.",
-        "The SSH server is not installed until a pull request adds this one to all of them.",
-        "also needs the owner's decision on the license of `openssh-server`",
+        "on 2026-12-25 the owner approved the bounded personal-workspace license exception for "
+        "`openssh-server` that `UPSTREAM_MANIFEST.toml` records under `[layers.L10_L11]`.",
+        "it covers only the SSH server of this virtual machine. Neither step puts the exception "
+        "in force.",
+        "The SSH server is not installed until all of these are in place: the freeze-lift comment, "
+        "the independent out-of-band owner confirmation, the `L11` maintenance window, the "
+        f"`{2 * len(BROKER_PORTS) + 1}` ACL deny rules, and the `3` Defender Firewall blocks.",
     )
     for title in ("Installer:", "Mac-to-VM SSH reachability:"):
         _assert_has(adr, title, INSTALLER_BOOT_LINE)
@@ -361,12 +380,14 @@ def _check_acl_rules(adr: str) -> None:
     )
 
 
-def _reviewed_digest(adr: str, manifest: str) -> str:
-    # The table goes from the comment above its header to the next header, with every blank line.
-    start = r"^# The guest system of SOTA-Harness-VM[^\n]*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
-    found = re.findall(rf"{start}.*?(?=^\[)", manifest, re.MULTILINE | re.DOTALL)
-    assert len(found) == 1, "The manifest table or the comment above it has another form"
-    return hashlib.sha256(f"{adr}\n{found[0]}".encode()).hexdigest()
+def _reviewed_digest(adr_0010: str, adr_0003: str, manifest: str) -> str:
+    # Both tables, with the comment between them and every blank line up to the next header.
+    body = r"(?:(?!\[).*\n)*"
+    guest = r"# The guest system of SOTA-Harness-VM.*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
+    found = re.findall(rf"^\[layers\.L10_L11\]\n{body}{guest}{body}", manifest, re.MULTILINE)
+    assert len(found) == 1, "The manifest tables or the comment between them have another form"
+    # The separator keeps text that moves from one file to the next from giving the same digest.
+    return hashlib.sha256("\0".join((adr_0010, adr_0003, found[0])).encode()).hexdigest()
 
 
 def test_guest_versions_are_pinned_and_match_the_adr() -> None:
@@ -381,6 +402,123 @@ def test_ssh_exception_is_narrow_and_key_only() -> None:
     _check_ssh_exception(ADR)
 
 
+def test_headless_orca_server_and_license_exception_contracts() -> None:
+    assert L10_L11["license_exceptions"] == {
+        "openssh_server": {
+            "spdx": "SSH-OpenSSH",
+            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
+        }
+    }
+    for name, adr in (("ADR-0010", ADR), ("ADR-0003", ADR_0003)):
+        for phrase in (
+            f"`{GUEST_ENV} {ORCA_INSTALL}`",
+            "`127.0.0.1:6768`",
+            f"`{GUEST_IP}:22`",
+            "target_ecosystem_front_door_bots = 0",
+        ):
+            assert phrase in adr, f"{name} lacks: {phrase}"
+        assert "--allow-public" not in adr, name
+        assert f"`{ORCA} " not in adr, f"{name} has a guest command without its environment"
+        assert f"{MAC_ENV} {ORCA}" not in adr, f"{name} has a guest command with the Mac prefix"
+        assert "XDG_CONFIG_HOME orca " not in adr, f"{name} has a Mac command with the guest prefix"
+    for phrase in (
+        "port `6768`",
+        "CGNAT `100.64.0.0/10`",
+        "`orca serve --port 6768 --bind <tailscale-ip> --no-pairing --refuse-public`",
+        "why remote pairing from the Mac is deferred",
+    ):
+        assert phrase in ADR_0003, f"ADR-0003 lacks: {phrase}"
+    assert "and the way to pair it" not in ADR_0003
+    # Without a subcommand, `account` only prints help and exits 0.
+    assert f"`{GUEST_ENV} {ORCA} account`" not in ADR
+    # `status --json` prints the whole response, so these fields sit under `result`.
+    bare_paths = r"(?<!result\.)\b(?:runtime\.(?:reachable|runtimeId)|app\.pid)\b"
+    assert re.findall(bare_paths, ADR) == []
+    for title, sentences in {
+        "Server archive:": (
+            "`orca-server-linux-x64.tar.gz`",
+            f"`70,595,359` bytes and the SHA-256 `{ORCA_ARCHIVE_SHA256}`",
+        ),
+        "User service:": (
+            "Every guest command needs the same verified guest profile environment: service "
+            "installation, `status`, account management (`account add`, `account list`, `account "
+            "select`, and `account rm`), and `worktree create`.",
+            "gets an explicitly verified `ORCA_USER_DATA_PATH` that matches the data directory of "
+            "the intended guest server",
+            f"every such command is prefixed with `{GUEST_ENV}`",
+            "`getPlatformUserDataPath()` puts the default profile into `$XDG_CONFIG_HOME/orca`",
+            "The installer takes the profile from `resolveLaunchUserDataPath()`",
+        ),
+        "Loopback only:": (
+            "It adds zero non-loopback listeners, zero Hyper-V ACL allow rules, and zero Tailscale",
+            "`ss -ltnp` must show port `6768` on `127.0.0.1` only",
+            # Without `--environment local`, an inherited ORCA_ENVIRONMENT picks the server.
+            f"`{GUEST_ENV} {ORCA} status --environment local --json` must report "
+            "`result.runtime.reachable: true` and a nonempty `result.runtime.runtimeId` UUID, and "
+            "its `result.app.pid` must be the process ID that `ss -ltnp` shows for port `6768`",
+            "The exit code alone never counts",
+            "`ok: true`, `result.runtime.reachable: false`, `result.runtime.runtimeId: null`, and "
+            '`_meta.runtimeId: "none"`',
+            "It exits with `1` in that case only without `--json`.",
+        ),
+        "Local guest accounts and work:": (
+            "in a shell that is reached over key-only `ssh -F none`",
+            'with the same verified guest profile environment as under "User service" above',
+            "A bare `account` only prints help and exits `0`",
+            "The subcommands refuse `--environment`",
+            f"`{GUEST_ENV} {ORCA} account add`",
+            f"`{GUEST_ENV} {ORCA} account list`",
+            f"`{GUEST_ENV} {ORCA} account select --agent <agent> --account <id>`",
+            f"`{GUEST_ENV} {ORCA} account rm --agent <agent> --account <id>`",
+            f"`{GUEST_ENV} {ORCA} worktree create --environment local ",
+        ),
+        "Remote pairing from the Mac (deferred / not authorized in this ADR):": (
+            "is **not authorized by this ADR**",
+            "(`listPairingDevices()`) leaves out a phone pairing link that was issued but never "
+            "used (`lastSeenAt: 0`)",
+            "each `ORCA_USER_DATA_PATH` profile has its own pairing grants",
+            "it does not report which grants existed before",
+            "zero `orca-ide pair` offers are issued on `SOTA-Harness-VM`",
+            "zero `ssh -L` tunnel to port `6768` of the virtual machine is opened from the Mac",
+            "zero `sota-harness-vm` remote server entry is added on the Mac",
+            "Pairing needs a separate, independently reviewed amendment of this ADR.",
+        ),
+    }.items():
+        _assert_has(ADR, title, *sentences)
+    # The deferral may name these tools, but no step may pair, open the tunnel, or reset a profile.
+    for banned in (
+        "16768",
+        f"{ORCA} pair",
+        f"{ORCA} serve reset-identity",
+        "--environment sota-harness-vm",
+        "Add server",
+        "environment add",
+        "--pairing-code",
+        "ORCA_PAIRING_CODE",
+        "ORCA_REMOTE_PAIRING",
+        "orca://",
+        "pbpaste",
+    ):
+        assert banned not in ADR, f"ADR-0010 has: {banned}"
+    cells = _evidence_row(ADR, "stablyai/orca")[1]
+    for source in (
+        "src/cli/runtime/status/status.ts",
+        "src/cli/server/serve-service.ts",
+        "src/cli/server/serve-reset-identity.ts",
+        "src/cli/output/command-result-output.ts",
+        "src/cli/runtime/profile/metadata.ts",
+        "src/cli/specs/account.ts",
+        "src/main/runtime/rpc/server/runtime-rpc-mobile-devices.ts",
+        "src/main/runtime/rpc/server/pairing/device-entry.ts",
+    ):
+        assert f"https://github.com/stablyai/orca/blob/v1.4.319/{source})" in cells[0], source
+    envelope = "`runtime.*` and `app.*` sit under `result`, while `_meta.runtimeId` is top-level"
+    assert envelope in cells[3]
+    assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
+    assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"
+    assert MANIFEST["layers"]["L2"]["target_ecosystem_front_door_bots"] == 0
+
+
 def test_ssh_exception_keeps_every_broker_port_rule() -> None:
     assert L10_L11["forbidden_ports"] == BROKER_PORTS
     assert MANIFEST["mac_broker_ports"] == 0
@@ -392,7 +530,7 @@ def test_ssh_exception_keeps_every_broker_port_rule() -> None:
 
 
 def test_reviewed_text_is_unchanged() -> None:
-    digest = _reviewed_digest(ADR, MANIFEST_TEXT)
+    digest = _reviewed_digest(ADR, ADR_0003, MANIFEST_TEXT)
     assert digest == REVIEWED_SHA256, "Review the whole text again first"
 
 
@@ -418,7 +556,20 @@ def test_reviewed_text_is_unchanged() -> None:
 )
 def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> None:
     assert old in ADR
-    assert _reviewed_digest(ADR.replace(old, new), MANIFEST_TEXT) != REVIEWED_SHA256
+    assert _reviewed_digest(ADR.replace(old, new), ADR_0003, MANIFEST_TEXT) != REVIEWED_SHA256
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("100.64.0.0/10", "100.64.0.0/8"),
+        ("port `6768`", "port `6769`"),
+        (" --no-pairing", ""),
+    ],
+)
+def test_an_edit_of_adr_0003_is_refused(old: str, new: str) -> None:
+    assert old in ADR_0003
+    assert _reviewed_digest(ADR, ADR_0003.replace(old, new), MANIFEST_TEXT) != REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
@@ -426,11 +577,12 @@ def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> Non
     [
         ("had no containerd.io at or above `minimum`", "had containerd.io at `minimum`"),
         ("\n[banned_packages]", "\n# The index has the fixed version now.\n\n[banned_packages]"),
+        ("SSH-OpenSSH", "BSD-2-Clause"),
     ],
 )
 def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) -> None:
     assert MANIFEST_TEXT.count(old) == 1
-    assert _reviewed_digest(ADR, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
+    assert _reviewed_digest(ADR, ADR_0003, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
