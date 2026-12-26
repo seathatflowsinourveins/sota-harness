@@ -165,7 +165,7 @@ deny contains msg if {
 deny contains msg if {
 	some host in input.bind_hosts
 	is_string(host)
-	not (host in allowed_hosts)
+	not host in allowed_hosts
 	msg := sprintf("non-loopback bind host forbidden: %s", [host])
 }
 
@@ -204,6 +204,6 @@ deny contains msg if {
 deny contains msg if {
 	some model in input.active_models
 	is_string(model)
-	not (model in allowed_active_models)
+	not model in allowed_active_models
 	msg := sprintf("model outside Frontier Triad allowlist forbidden in active config: %s", [model])
 }

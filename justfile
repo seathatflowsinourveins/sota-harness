@@ -14,7 +14,9 @@ lint:
     actionlint
 
 policy:
-    opa test --fail-on-empty policy -v
+    opa fmt -d --fail policy/
+    opa check --strict policy/
+    opa test --fail-on-empty --strict-builtin-errors policy -v
 
 security:
     uv lock --check

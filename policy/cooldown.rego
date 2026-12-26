@@ -1,0 +1,1153 @@
+package sota.cooldown
+
+import rego.v1
+
+window_ns := ((((7 * 24) * 60) * 60) * 1000) * 1000000
+
+now_ns := time.now_ns()
+
+required_platforms := {"platforms.linux-x64", "platforms.macos-arm64"}
+
+pypi_registry := "https://pypi.org/simple"
+
+pypi_file_url_re := `^https://files\.pythonhosted\.org/packages/[A-Za-z0-9._/%+-]+$`
+
+github_release_url_re := `^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/download/([A-Za-z0-9._+-]+)/([A-Za-z0-9._+-]+)$`
+
+sha256_checksum_re := `^sha256:[0-9a-f]{64}$`
+
+version_re := `^[0-9]+\.[0-9]+\.[0-9]+$`
+
+python_build_tag_re := `^(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$`
+
+cve_re := `^CVE-(?:1999|20[0-9]{2})-[0-9]{4,}$`
+
+cve_all_zero_re := `^CVE-[0-9]{4}-0+$`
+
+ghsa_re := `^GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}$`
+
+utc_ts_re := `^(19[7-9][0-9]|20[0-9]{2}|21[0-9]{2}|22[0-5][0-9])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\.[0-9]{1,9})?Z$`
+
+exemption_ts_re := `^(19[7-9][0-9]|20[0-9]{2}|21[0-9]{2}|22[0-5][0-9])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z$`
+
+placeholder_applicability_re := `^(?i)(?:tbd|todo|n/?a|none|null|unknown|pending|placeholder|unverified)(?:\b|$)`
+
+allowed_exemption_keys := {
+	"version",
+	"published_utc",
+	"cooldown_complete_utc",
+	"cves_fixed",
+	"ghsas_fixed",
+	"verified_applicability",
+}
+
+# Canonical release identity map for every L0/L7 tool (18 mise.lock tools + manifest-pinned mise).
+tool_specs := {
+	"actionlint": {
+		"layer": "L7",
+		"manifest_key": "actionlint",
+		"locked": true,
+		"repo": "rhysd/actionlint",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "actionlint_{version}_linux_amd64.tar.gz",
+			"platforms.macos-arm64": "actionlint_{version}_darwin_arm64.tar.gz",
+		},
+	},
+	"age": {
+		"layer": "L0",
+		"manifest_key": "age",
+		"locked": true,
+		"repo": "FiloSottile/age",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "age-v{version}-linux-amd64.tar.gz",
+			"platforms.macos-arm64": "age-v{version}-darwin-arm64.tar.gz",
+		},
+	},
+	"ast-grep": {
+		"layer": "L7",
+		"manifest_key": "ast_grep",
+		"locked": true,
+		"repo": "ast-grep/ast-grep",
+		"tag_mode": "bare",
+		"assets": {
+			"platforms.linux-x64": "app-x86_64-unknown-linux-gnu.zip",
+			"platforms.macos-arm64": "app-aarch64-apple-darwin.zip",
+		},
+	},
+	"fnox": {
+		"layer": "L0",
+		"manifest_key": "fnox",
+		"locked": true,
+		"repo": "jdx/fnox",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "fnox-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "fnox-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"github:quint-co/quint": {
+		"layer": "L7",
+		"manifest_key": "quint",
+		"locked": true,
+		"repo": "quint-co/quint",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "quint-linux-amd64",
+			"platforms.macos-arm64": "quint-macos-arm64",
+		},
+	},
+	"gitleaks": {
+		"layer": "L7",
+		"manifest_key": "gitleaks",
+		"locked": true,
+		"repo": "gitleaks/gitleaks",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "gitleaks_{version}_linux_x64.tar.gz",
+			"platforms.macos-arm64": "gitleaks_{version}_darwin_arm64.tar.gz",
+		},
+	},
+	"just": {
+		"layer": "L0",
+		"manifest_key": "just",
+		"locked": true,
+		"repo": "casey/just",
+		"tag_mode": "bare",
+		"assets": {
+			"platforms.linux-x64": "just-{version}-x86_64-unknown-linux-musl.tar.gz",
+			"platforms.macos-arm64": "just-{version}-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"mise": {
+		"layer": "L0",
+		"manifest_key": "mise",
+		"locked": false,
+		"repo": "jdx/mise",
+		"tag_mode": "v_prefix",
+		"assets": {},
+	},
+	"opa": {
+		"layer": "L7",
+		"manifest_key": "opa",
+		"locked": true,
+		"repo": "open-policy-agent/opa",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "opa_linux_amd64_static",
+			"platforms.macos-arm64": "opa_darwin_arm64_static",
+		},
+	},
+	"osv-scanner": {
+		"layer": "L7",
+		"manifest_key": "osv_scanner",
+		"locked": true,
+		"repo": "google/osv-scanner",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "osv-scanner_linux_amd64",
+			"platforms.macos-arm64": "osv-scanner_darwin_arm64",
+		},
+	},
+	"prek": {
+		"layer": "L0",
+		"manifest_key": "prek",
+		"locked": true,
+		"repo": "j178/prek",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "prek-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "prek-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"python": {
+		"layer": "L0",
+		"manifest_key": "",
+		"locked": true,
+		"repo": "astral-sh/python-build-standalone",
+		"tag_mode": "python_build_date",
+		"assets": {
+			"platforms.linux-x64": "cpython-{version}+{tag}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+			"platforms.macos-arm64": "cpython-{version}+{tag}-aarch64-apple-darwin-install_only_stripped.tar.gz",
+		},
+	},
+	"ruff": {
+		"layer": "L7",
+		"manifest_key": "ruff",
+		"locked": true,
+		"repo": "astral-sh/ruff",
+		"tag_mode": "bare",
+		"assets": {
+			"platforms.linux-x64": "ruff-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "ruff-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"syft": {
+		"layer": "L7",
+		"manifest_key": "syft",
+		"locked": true,
+		"repo": "anchore/syft",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "syft_{version}_linux_amd64.tar.gz",
+			"platforms.macos-arm64": "syft_{version}_darwin_arm64.tar.gz",
+		},
+	},
+	"trivy": {
+		"layer": "L7",
+		"manifest_key": "trivy",
+		"locked": true,
+		"repo": "aquasecurity/trivy",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "trivy_{version}_Linux-64bit.tar.gz",
+			"platforms.macos-arm64": "trivy_{version}_macOS-ARM64.tar.gz",
+		},
+	},
+	"ty": {
+		"layer": "L7",
+		"manifest_key": "ty",
+		"locked": true,
+		"repo": "astral-sh/ty",
+		"tag_mode": "bare",
+		"assets": {
+			"platforms.linux-x64": "ty-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "ty-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"uv": {
+		"layer": "L0",
+		"manifest_key": "uv",
+		"locked": true,
+		"repo": "astral-sh/uv",
+		"tag_mode": "bare",
+		"assets": {
+			"platforms.linux-x64": "uv-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "uv-aarch64-apple-darwin.tar.gz",
+		},
+	},
+	"yq": {
+		"layer": "L0",
+		"manifest_key": "yq",
+		"locked": true,
+		"repo": "mikefarah/yq",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "yq_linux_amd64",
+			"platforms.macos-arm64": "yq_darwin_arm64",
+		},
+	},
+	"zizmor": {
+		"layer": "L7",
+		"manifest_key": "zizmor",
+		"locked": true,
+		"repo": "zizmorcore/zizmor",
+		"tag_mode": "v_prefix",
+		"assets": {
+			"platforms.linux-x64": "zizmor-x86_64-unknown-linux-gnu.tar.gz",
+			"platforms.macos-arm64": "zizmor-aarch64-apple-darwin.tar.gz",
+		},
+	},
+}
+
+default allow := false
+
+allow if {
+	is_object(input)
+	is_object(input.mise)
+	is_object(input.mise.tools)
+	count(input.mise.tools) > 0
+	is_object(input.uv)
+	is_array(input.uv.package)
+	count(input.uv.package) > 0
+	valid_uv_cooldown_option
+	is_object(input.manifest)
+	valid_cooldown_days
+	is_object(input.manifest.layers)
+	is_object(input.manifest.layers.L0)
+	is_object(input.manifest.layers.L0.pins)
+	count(input.manifest.layers.L0.pins) > 0
+	is_object(input.manifest.layers.L7)
+	is_object(input.manifest.layers.L7.pins)
+	count(input.manifest.layers.L7.pins) > 0
+	count(required_releases) > 0
+	count(dated_releases) == count(required_releases)
+	count(locked_artifacts) > 0
+	count(verified_artifacts) == count(locked_artifacts)
+	count(registry_packages) > 0
+	count(python_files) > 0
+	count(deny) == 0
+}
+
+# --- Pure helper predicates ---
+
+is_leap_year(y) if {
+	y % 4 == 0
+	y % 100 != 0
+}
+
+is_leap_year(y) if {
+	y % 400 == 0
+}
+
+days_in_month(_, m) := 31 if m in {1, 3, 5, 7, 8, 10, 12}
+
+days_in_month(_, m) := 30 if m in {4, 6, 9, 11}
+
+days_in_month(y, 2) := 29 if is_leap_year(y)
+
+days_in_month(y, 2) := 28 if not is_leap_year(y)
+
+valid_calendar_ymd(y_str, m_str, d_str) if {
+	y := to_number(y_str)
+	mo := to_number(trim_left(m_str, "0"))
+	d := to_number(trim_left(d_str, "0"))
+	d <= days_in_month(y, mo)
+}
+
+valid_utc_timestamp(s) if {
+	is_string(s)
+	m := regex.find_all_string_submatch_n(utc_ts_re, s, 1)[0]
+	valid_calendar_ymd(m[1], m[2], m[3])
+}
+
+valid_exemption_timestamp(s) if {
+	valid_utc_timestamp(s)
+	regex.match(exemption_ts_re, s)
+}
+
+valid_python_build_tag(tag) if {
+	is_string(tag)
+	m := regex.find_all_string_submatch_n(python_build_tag_re, tag, 1)[0]
+	valid_calendar_ymd(m[1], m[2], m[3])
+}
+
+valid_cve(id) if {
+	is_string(id)
+	regex.match(cve_re, id)
+	not regex.match(cve_all_zero_re, id)
+}
+
+valid_ghsa(id) if {
+	is_string(id)
+	regex.match(ghsa_re, id)
+}
+
+valid_applicability(val) if {
+	is_string(val)
+	trimmed := trim_space(val)
+	count(trimmed) >= 12
+	not regex.match(placeholder_applicability_re, trimmed)
+}
+
+valid_cooldown_days if {
+	d := input.manifest.lockfile_cooldown_days
+	is_number(d)
+	d == 7
+	d == floor(d)
+}
+
+valid_uv_cooldown_option if {
+	opts := input.uv.options
+	is_object(opts)
+	opts["exclude-newer-span"] == "P7D"
+}
+
+exemption_key(tool) := "python_security_patch_exemption" if {
+	tool == "python"
+} else := sprintf("%s_security_patch_exemption", [tool_specs[tool].manifest_key])
+
+manifest_pin_to_tool[layer][key] := tool if {
+	some tool, spec in tool_specs
+	spec.manifest_key != ""
+	layer := spec.layer
+	key := spec.manifest_key
+}
+
+exemption_key_to_tool[ex_key] := tool if {
+	some tool, _ in tool_specs
+	ex_key := exemption_key(tool)
+}
+
+expected_tag(tool, version) := sprintf("v%s", [version]) if {
+	tool_specs[tool].tag_mode == "v_prefix"
+} else := version if {
+	tool_specs[tool].tag_mode == "bare"
+}
+
+expected_asset(tool, platform, version, tag) := replace(
+	replace(tool_specs[tool].assets[platform], "{version}", version),
+	"{tag}",
+	tag,
+)
+
+tag_matches(tool, version, tag) if {
+	tool_specs[tool].tag_mode == "python_build_date"
+	valid_python_build_tag(tag)
+} else if {
+	tag == expected_tag(tool, version)
+}
+
+# --- Top-level shape checks (fail closed) ---
+
+deny contains "input must be a JSON object" if {
+	not is_object(input)
+}
+
+deny contains "missing required object field: mise" if {
+	is_object(input)
+	not is_object(object.get(input, "mise", null))
+}
+
+deny contains "missing required object field: mise.tools" if {
+	is_object(input.mise)
+	not is_object(object.get(input.mise, "tools", null))
+}
+
+deny contains "mise.lock has no locked tools" if {
+	is_object(input.mise.tools)
+	count(input.mise.tools) == 0
+}
+
+deny contains "missing required object field: uv" if {
+	is_object(input)
+	not is_object(object.get(input, "uv", null))
+}
+
+deny contains "missing required array field: uv.package" if {
+	is_object(input.uv)
+	not is_array(object.get(input.uv, "package", null))
+}
+
+deny contains "uv.lock has no packages" if {
+	is_array(input.uv.package)
+	count(input.uv.package) == 0
+}
+
+deny contains "uv.lock options.exclude-newer-span must equal P7D" if {
+	is_object(input.uv)
+	not valid_uv_cooldown_option
+}
+
+deny contains "missing required object field: manifest" if {
+	is_object(input)
+	not is_object(object.get(input, "manifest", null))
+}
+
+deny contains "manifest.lockfile_cooldown_days must equal integer 7" if {
+	is_object(input.manifest)
+	not valid_cooldown_days
+}
+
+deny contains "missing required object field: manifest.layers" if {
+	is_object(input.manifest)
+	not is_object(object.get(input.manifest, "layers", null))
+}
+
+deny contains sprintf("missing required manifest layer object: layers.%s", [layer]) if {
+	is_object(input.manifest.layers)
+	some layer in {"L0", "L7"}
+	not is_object(object.get(input.manifest.layers, layer, null))
+}
+
+deny contains sprintf("missing required manifest pins object: layers.%s.pins", [layer]) if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer])
+	not is_object(object.get(input.manifest.layers[layer], "pins", null))
+}
+
+deny contains sprintf("manifest layers.%s.pins must be non-empty", [layer]) if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer].pins)
+	count(input.manifest.layers[layer].pins) == 0
+}
+
+deny contains "missing required manifest pin: layers.L0.pins.mise" if {
+	is_object(input.manifest.layers.L0.pins)
+	not "mise" in object.keys(input.manifest.layers.L0.pins)
+}
+
+# --- Bidirectional manifest <-> mise.lock completeness checks ---
+
+deny contains sprintf("unrecognized manifest pin: layers.%s.pins.%s", [layer, key]) if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer].pins)
+	some key, _ in input.manifest.layers[layer].pins
+	not manifest_pin_to_tool[layer][key]
+}
+
+deny contains sprintf("manifest pin layers.%s.pins.%s has invalid version: %v", [layer, key, pin]) if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer].pins)
+	some key, pin in input.manifest.layers[layer].pins
+	not valid_version_string(pin)
+}
+
+valid_version_string(v) if {
+	is_string(v)
+	regex.match(version_re, v)
+}
+
+deny contains sprintf("manifest pin layers.%s.pins.%s (%s %s) missing from mise.lock", [layer, key, tool, pin]) if {
+	is_object(input.mise.tools)
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer].pins)
+	some key, pin in input.manifest.layers[layer].pins
+	tool := manifest_pin_to_tool[layer][key]
+	tool_specs[tool].locked
+	not input.mise.tools[tool]
+}
+
+deny contains "required tool python missing from mise.lock" if {
+	is_object(input.mise.tools)
+	count(input.mise.tools) > 0
+	not input.mise.tools.python
+}
+
+deny contains sprintf("unrecognized tool in mise.lock: %s", [tool]) if {
+	is_object(input.mise.tools)
+	some tool, _ in input.mise.tools
+	not tool_specs[tool]
+}
+
+deny contains sprintf("manifest-only tool %s must not appear in mise.lock", [tool]) if {
+	is_object(input.mise.tools)
+	some tool, _ in input.mise.tools
+	tool_specs[tool]
+	not tool_specs[tool].locked
+}
+
+deny contains sprintf("mise.lock tool %s is missing from manifest layers.%s.pins.%s", [tool, spec.layer, spec.manifest_key]) if {
+	is_object(input.mise.tools)
+	some tool, _ in input.mise.tools
+	spec := tool_specs[tool]
+	spec.locked
+	spec.manifest_key != ""
+	is_object(input.manifest.layers[spec.layer].pins)
+	not input.manifest.layers[spec.layer].pins[spec.manifest_key]
+}
+
+deny contains sprintf("mise.lock tool %s must have exactly 1 entry", [tool]) if {
+	is_object(input.mise.tools)
+	some tool, entries in input.mise.tools
+	tool_specs[tool].locked
+	not single_object_entry(entries)
+}
+
+single_object_entry(entries) if {
+	is_array(entries)
+	count(entries) == 1
+	is_object(entries[0])
+}
+
+locked_entries[tool] := entries[0] if {
+	is_object(input.mise.tools)
+	some tool, entries in input.mise.tools
+	tool_specs[tool].locked
+	single_object_entry(entries)
+}
+
+deny contains sprintf("mise.lock tool %s has invalid version: %v", [tool, object.get(entry, "version", null)]) if {
+	some tool, entry in locked_entries
+	not valid_version_string(object.get(entry, "version", null))
+}
+
+deny contains sprintf("%s: manifest pins %s, mise.lock has %s", [tool, pin, entry.version]) if {
+	some tool, entry in locked_entries
+	spec := tool_specs[tool]
+	spec.manifest_key != ""
+	pin := input.manifest.layers[spec.layer].pins[spec.manifest_key]
+	valid_version_string(pin)
+	valid_version_string(object.get(entry, "version", null))
+	entry.version != pin
+}
+
+deny contains sprintf("%s: missing required platform %s in mise.lock", [tool, plat]) if {
+	some tool, entry in locked_entries
+	some plat in required_platforms
+	not is_object(object.get(entry, plat, null))
+}
+
+deny contains sprintf("%s: unexpected platform %s in mise.lock", [tool, key]) if {
+	some tool, entry in locked_entries
+	some key, _ in entry
+	startswith(key, "platforms.")
+	not key in required_platforms
+}
+
+# --- Release identity agreement for every locked artifact ---
+
+locked_artifacts contains artifact if {
+	some tool, entry in locked_entries
+	valid_version_string(object.get(entry, "version", null))
+	some plat in required_platforms
+	platform_obj := entry[plat]
+	is_object(platform_obj)
+	artifact := {
+		"tool": tool,
+		"version": entry.version,
+		"platform": plat,
+		"url": object.get(platform_obj, "url", null),
+		"checksum": object.get(platform_obj, "checksum", null),
+	}
+}
+
+deny contains sprintf("%s %s %s: missing or invalid sha256 checksum", [a.tool, a.version, a.platform]) if {
+	some a in locked_artifacts
+	not valid_sha256_checksum(a.checksum)
+}
+
+valid_sha256_checksum(c) if {
+	is_string(c)
+	regex.match(sha256_checksum_re, c)
+}
+
+valid_github_release_url(url) if {
+	is_string(url)
+	regex.match(github_release_url_re, url)
+	not contains(url, "..")
+}
+
+deny contains sprintf("%s %s %s: URL is not a canonical GitHub release download URL", [a.tool, a.version, a.platform]) if {
+	some a in locked_artifacts
+	not valid_github_release_url(a.url)
+}
+
+url_parts[a] := {"repo": m[1], "tag": m[2], "asset": m[3]} if {
+	some a in locked_artifacts
+	valid_github_release_url(a.url)
+	m := regex.find_all_string_submatch_n(github_release_url_re, a.url, 1)[0]
+}
+
+deny contains sprintf("%s %s %s: repository %s does not match canonical repository %s", [a.tool, a.version, a.platform, parts.repo, tool_specs[a.tool].repo]) if {
+	some a, parts in url_parts
+	parts.repo != tool_specs[a.tool].repo
+}
+
+deny contains sprintf("%s %s %s: release tag %s does not match version %s", [a.tool, a.version, a.platform, parts.tag, a.version]) if {
+	some a, parts in url_parts
+	not tag_matches(a.tool, a.version, parts.tag)
+}
+
+deny contains sprintf("%s %s %s: asset %s does not match expected asset %s", [a.tool, a.version, a.platform, parts.asset, want]) if {
+	some a, parts in url_parts
+	tag_matches(a.tool, a.version, parts.tag)
+	want := expected_asset(a.tool, a.platform, a.version, parts.tag)
+	parts.asset != want
+}
+
+python_build_tags contains parts.tag if {
+	some a, parts in url_parts
+	a.tool == "python"
+	valid_python_build_tag(parts.tag)
+}
+
+deny contains sprintf("python: platform build tags disagree: %v", [python_build_tags]) if {
+	count(python_build_tags) > 1
+}
+
+parsed_artifacts contains pa if {
+	some a, parts in url_parts
+	valid_sha256_checksum(a.checksum)
+	parts.repo == tool_specs[a.tool].repo
+	tag_matches(a.tool, a.version, parts.tag)
+	parts.asset == expected_asset(a.tool, a.platform, a.version, parts.tag)
+	pa := {
+		"tool": a.tool,
+		"version": a.version,
+		"platform": a.platform,
+		"url": a.url,
+		"checksum": a.checksum,
+		"repo": parts.repo,
+		"tag": parts.tag,
+		"asset": parts.asset,
+	}
+}
+
+# --- GitHub release metadata & cooldown checks ---
+
+required_releases contains {
+	"tool": pa.tool,
+	"version": pa.version,
+	"repo": pa.repo,
+	"tag": pa.tag,
+} if {
+	some pa in parsed_artifacts
+}
+
+# mise is not in its own lockfile, so its pin comes from UPSTREAM_MANIFEST.toml [layers.L0].
+required_releases contains {
+	"tool": "mise",
+	"version": v,
+	"repo": tool_specs.mise.repo,
+	"tag": expected_tag("mise", v),
+} if {
+	v := input.manifest.layers.L0.pins.mise
+	valid_version_string(v)
+}
+
+active_tool_version[r.tool] := r.version if {
+	some r in required_releases
+}
+
+headers := {
+	"Accept": "application/vnd.github+json",
+	"Authorization": sprintf("Bearer %s", [token]),
+	"User-Agent": "sota-harness-cooldown-policy",
+	"X-GitHub-Api-Version": "2022-11-28",
+} if {
+	token := object.get(object.get(opa.runtime(), "env", {}), "GITHUB_TOKEN", "")
+	is_string(token)
+	token != ""
+} else := {
+	"Accept": "application/vnd.github+json",
+	"User-Agent": "sota-harness-cooldown-policy",
+	"X-GitHub-Api-Version": "2022-11-28",
+}
+
+responses[r] := response if {
+	some r in required_releases
+	response := http.send({
+		"method": "GET",
+		"url": sprintf("https://api.github.com/repos/%s/releases/tags/%s", [r.repo, r.tag]),
+		"headers": headers,
+		"raise_error": false,
+		"timeout": "20s",
+		"max_retry_attempts": 3,
+	})
+}
+
+deny contains sprintf("%s %s: no GitHub release response for %s@%s (HTTP %v; 403, 429 or 5xx is an outage, not a policy finding)", [r.tool, r.version, r.repo, r.tag, object.get(responses[r], "status_code", 0)]) if {
+	some r in required_releases
+	not valid_release_http_response(responses[r])
+}
+
+valid_release_http_response(resp) if {
+	is_object(resp)
+	resp.status_code == 200
+	is_object(resp.body)
+}
+
+deny contains sprintf("%s %s: GitHub release tag_name %v does not match requested tag %s", [r.tool, r.version, object.get(resp.body, "tag_name", null), r.tag]) if {
+	some r, resp in responses
+	valid_release_http_response(resp)
+	object.get(resp.body, "tag_name", null) != r.tag
+}
+
+deny contains sprintf("%s %s (%s@%s): draft release is forbidden", [r.tool, r.version, r.repo, r.tag]) if {
+	some r, resp in responses
+	valid_release_http_response(resp)
+	object.get(resp.body, "draft", true) != false
+}
+
+deny contains sprintf("%s %s (%s@%s): prerelease is forbidden", [r.tool, r.version, r.repo, r.tag]) if {
+	some r, resp in responses
+	valid_release_http_response(resp)
+	object.get(resp.body, "prerelease", true) != false
+}
+
+deny contains sprintf("%s %s (%s@%s): missing or invalid published_at timestamp", [r.tool, r.version, r.repo, r.tag]) if {
+	some r, resp in responses
+	valid_release_http_response(resp)
+	not valid_utc_timestamp(object.get(resp.body, "published_at", null))
+}
+
+published_ns[r] := time.parse_rfc3339_ns(resp.body.published_at) if {
+	some r, resp in responses
+	valid_release_http_response(resp)
+	object.get(resp.body, "tag_name", null) == r.tag
+	object.get(resp.body, "draft", true) == false
+	object.get(resp.body, "prerelease", true) == false
+	valid_utc_timestamp(object.get(resp.body, "published_at", null))
+}
+
+dated_releases contains r if {
+	some r in required_releases
+	published_ns[r]
+}
+
+release_of(pa) := {
+	"tool": pa.tool,
+	"version": pa.version,
+	"repo": pa.repo,
+	"tag": pa.tag,
+}
+
+matched_gh_assets[pa] := assets if {
+	some pa in parsed_artifacts
+	r := release_of(pa)
+	published_ns[r]
+	raw_assets := object.get(responses[r].body, "assets", null)
+	is_array(raw_assets)
+	assets := [asset |
+		some asset in raw_assets
+		is_object(asset)
+		object.get(asset, "name", null) == pa.asset
+	]
+}
+
+deny contains sprintf("%s %s %s: asset %s not found uniquely in GitHub release %s@%s", [pa.tool, pa.version, pa.platform, pa.asset, pa.repo, pa.tag]) if {
+	some pa in parsed_artifacts
+	r := release_of(pa)
+	published_ns[r]
+	count(object.get(matched_gh_assets, pa, [])) != 1
+}
+
+deny contains sprintf("%s %s %s: locked checksum %s does not match GitHub asset digest %v", [pa.tool, pa.version, pa.platform, pa.checksum, object.get(gh_asset, "digest", null)]) if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	gh_asset := assets[0]
+	object.get(gh_asset, "digest", null) != pa.checksum
+}
+
+deny contains sprintf("%s %s %s: GitHub asset %s has missing or invalid updated_at timestamp", [pa.tool, pa.version, pa.platform, pa.asset]) if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	gh_asset := assets[0]
+	not valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
+}
+
+deny contains sprintf("%s %s (%s@%s): published %s, cooled %s", [r.tool, r.version, r.repo, r.tag, time.format(ns), time.format(ns + window_ns)]) if {
+	some r, ns in published_ns
+	now_ns < ns + window_ns
+	not valid_exemption(r)
+}
+
+deny contains sprintf("%s %s %s: asset updated %s, cooled %s", [pa.tool, pa.version, pa.platform, time.format(asset_ns), time.format(asset_ns + window_ns)]) if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	gh_asset := assets[0]
+	valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
+	asset_ns := time.parse_rfc3339_ns(gh_asset.updated_at)
+	now_ns < asset_ns + window_ns
+	not valid_asset_exemption(release_of(pa), asset_ns)
+}
+
+verified_artifacts contains pa if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	gh_asset := assets[0]
+	object.get(gh_asset, "digest", null) == pa.checksum
+	valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
+	asset_ns := time.parse_rfc3339_ns(gh_asset.updated_at)
+	asset_cooled_or_exempt(release_of(pa), asset_ns)
+}
+
+asset_cooled_or_exempt(_, asset_ns) if {
+	now_ns >= asset_ns + window_ns
+}
+
+asset_cooled_or_exempt(r, asset_ns) if {
+	valid_asset_exemption(r, asset_ns)
+}
+
+# --- Strict L0/L7 security patch exemption validation ---
+
+exemption_cves_valid(ex) if {
+	not "cves_fixed" in object.keys(ex)
+}
+
+exemption_cves_valid(ex) if {
+	cves := ex.cves_fixed
+	is_array(cves)
+	every id in cves {
+		valid_cve(id)
+	}
+}
+
+exemption_ghsas_valid(ex) if {
+	not "ghsas_fixed" in object.keys(ex)
+}
+
+exemption_ghsas_valid(ex) if {
+	ghsas := ex.ghsas_fixed
+	is_array(ghsas)
+	every id in ghsas {
+		valid_ghsa(id)
+	}
+}
+
+exemption_advisory_count(ex) := n if {
+	cves := object.get(ex, "cves_fixed", [])
+	ghsas := object.get(ex, "ghsas_fixed", [])
+	is_array(cves)
+	is_array(ghsas)
+	n := count(cves) + count(ghsas)
+}
+
+valid_exemption(r) if {
+	spec := tool_specs[r.tool]
+	ex_key := exemption_key(r.tool)
+	ex := input.manifest.layers[spec.layer][ex_key]
+	is_object(ex)
+	every k in object.keys(ex) {
+		k in allowed_exemption_keys
+	}
+	object.get(ex, "version", null) == r.version
+	valid_exemption_timestamp(object.get(ex, "published_utc", null))
+	valid_exemption_timestamp(object.get(ex, "cooldown_complete_utc", null))
+	pub_ns := time.parse_rfc3339_ns(ex.published_utc)
+	end_ns := time.parse_rfc3339_ns(ex.cooldown_complete_utc)
+	pub_ns <= now_ns
+	pub_ns == published_ns[r]
+	end_ns == pub_ns + window_ns
+	exemption_cves_valid(ex)
+	exemption_ghsas_valid(ex)
+	exemption_advisory_count(ex) > 0
+	valid_applicability(object.get(ex, "verified_applicability", null))
+}
+
+valid_asset_exemption(r, asset_ns) if {
+	valid_exemption(r)
+	asset_ns <= published_ns[r] + window_ns
+}
+
+# Reject misplaced, unknown, or malformed L0/L7 exemptions even on cooled releases.
+deny contains sprintf("mislayered security patch exemption %s in layers.%s (owning layer is %s)", [key, layer, tool_specs[tool].layer]) if {
+	is_object(input.manifest.layers)
+	some layer, layer_obj in input.manifest.layers
+	is_object(layer_obj)
+	some key, _ in layer_obj
+	endswith(key, "_security_patch_exemption")
+	tool := exemption_key_to_tool[key]
+	tool_specs[tool].layer != layer
+}
+
+deny contains sprintf("unknown security patch exemption key %s in layers.%s", [key, layer]) if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer])
+	some key, _ in input.manifest.layers[layer]
+	endswith(key, "_security_patch_exemption")
+	not exemption_key_to_tool[key]
+}
+
+l0_l7_exemptions contains {"layer": layer, "key": key, "tool": tool, "ex": ex} if {
+	some layer in {"L0", "L7"}
+	is_object(input.manifest.layers[layer])
+	some key, ex in input.manifest.layers[layer]
+	endswith(key, "_security_patch_exemption")
+	tool := exemption_key_to_tool[key]
+	tool_specs[tool].layer == layer
+}
+
+deny contains sprintf("exemption layers.%s.%s must be an object", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	not is_object(item.ex)
+}
+
+deny contains sprintf("exemption layers.%s.%s has unknown field: %s", [item.layer, item.key, k]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	some k in object.keys(item.ex)
+	not k in allowed_exemption_keys
+}
+
+exemption_matches_active_version(item) if {
+	v := object.get(item.ex, "version", null)
+	valid_version_string(v)
+	v == active_tool_version[item.tool]
+}
+
+deny contains sprintf("exemption layers.%s.%s version %v does not match active %s version %v", [item.layer, item.key, object.get(item.ex, "version", null), item.tool, object.get(active_tool_version, item.tool, null)]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not exemption_matches_active_version(item)
+}
+
+deny contains sprintf("exemption layers.%s.%s has missing or invalid published_utc", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not valid_exemption_timestamp(object.get(item.ex, "published_utc", null))
+}
+
+deny contains sprintf("exemption layers.%s.%s has missing or invalid cooldown_complete_utc", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not valid_exemption_timestamp(object.get(item.ex, "cooldown_complete_utc", null))
+}
+
+deny contains sprintf("exemption layers.%s.%s cooldown_complete_utc must equal published_utc + 7 days", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	valid_exemption_timestamp(object.get(item.ex, "published_utc", null))
+	valid_exemption_timestamp(object.get(item.ex, "cooldown_complete_utc", null))
+	time.parse_rfc3339_ns(item.ex.cooldown_complete_utc) != time.parse_rfc3339_ns(item.ex.published_utc) + window_ns
+}
+
+deny contains sprintf("exemption layers.%s.%s published_utc %s does not match upstream published_at %s", [item.layer, item.key, item.ex.published_utc, time.format(ns)]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	valid_exemption_timestamp(object.get(item.ex, "published_utc", null))
+	some r, ns in published_ns
+	r.tool == item.tool
+	time.parse_rfc3339_ns(item.ex.published_utc) != ns
+}
+
+deny contains sprintf("exemption layers.%s.%s has invalid cves_fixed", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not exemption_cves_valid(item.ex)
+}
+
+deny contains sprintf("exemption layers.%s.%s has invalid ghsas_fixed", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not exemption_ghsas_valid(item.ex)
+}
+
+deny contains sprintf("exemption layers.%s.%s must declare at least one valid CVE or GHSA identifier", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	exemption_cves_valid(item.ex)
+	exemption_ghsas_valid(item.ex)
+	exemption_advisory_count(item.ex) == 0
+}
+
+deny contains sprintf("exemption layers.%s.%s requires non-placeholder verified_applicability rationale", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not valid_applicability(object.get(item.ex, "verified_applicability", null))
+}
+
+# --- uv.lock complete coverage & cooldown checks ---
+
+is_virtual_root(pkg) if {
+	is_object(pkg)
+	object.get(pkg, "name", null) == "sota-harness"
+	object.get(pkg, "source", null) == {"virtual": "."}
+	not "wheels" in object.keys(pkg)
+	not "sdist" in object.keys(pkg)
+}
+
+is_registry_package(pkg) if {
+	is_object(pkg)
+	object.get(pkg, "source", null) == {"registry": pypi_registry}
+}
+
+deny contains sprintf("uv.lock package entry %v must be an object with non-empty name, version, and source", [idx]) if {
+	is_array(input.uv.package)
+	some idx, pkg in input.uv.package
+	not valid_uv_package_header(pkg)
+}
+
+valid_uv_package_header(pkg) if {
+	is_object(pkg)
+	name := object.get(pkg, "name", null)
+	is_string(name)
+	trim_space(name) != ""
+	ver := object.get(pkg, "version", null)
+	is_string(ver)
+	trim_space(ver) != ""
+	is_object(object.get(pkg, "source", null))
+}
+
+deny contains sprintf("uv.lock package %s %s uses unsupported source: %v", [pkg.name, pkg.version, pkg.source]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	not is_virtual_root(pkg)
+	not is_registry_package(pkg)
+}
+
+registry_packages contains pkg if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	is_registry_package(pkg)
+}
+
+deny contains "uv.lock has no PyPI registry package" if {
+	is_array(input.uv.package)
+	count(input.uv.package) > 0
+	count(registry_packages) == 0
+}
+
+deny contains sprintf("uv.lock registry package %s %s has non-array wheels field", [pkg.name, pkg.version]) if {
+	some pkg in registry_packages
+	"wheels" in object.keys(pkg)
+	not is_array(pkg.wheels)
+}
+
+deny contains sprintf("uv.lock registry package %s %s has non-object wheel entry", [pkg.name, pkg.version]) if {
+	some pkg in registry_packages
+	is_array(object.get(pkg, "wheels", null))
+	some w in pkg.wheels
+	not is_object(w)
+}
+
+deny contains sprintf("uv.lock registry package %s %s has non-object sdist field", [pkg.name, pkg.version]) if {
+	some pkg in registry_packages
+	"sdist" in object.keys(pkg)
+	not is_object(pkg.sdist)
+}
+
+pkg_wheels(pkg) := [w | some w in pkg.wheels; is_object(w)] if {
+	is_array(object.get(pkg, "wheels", null))
+} else := []
+
+pkg_sdists(pkg) := [pkg.sdist] if {
+	is_object(object.get(pkg, "sdist", null))
+} else := []
+
+pkg_artifact_objects(pkg) := array.concat(pkg_wheels(pkg), pkg_sdists(pkg))
+
+deny contains sprintf("uv.lock registry package %s %s has neither wheels nor sdist", [pkg.name, pkg.version]) if {
+	some pkg in registry_packages
+	count(pkg_artifact_objects(pkg)) == 0
+}
+
+python_files contains {
+	"name": pkg.name,
+	"version": pkg.version,
+	"idx": idx,
+	"url": object.get(f, "url", null),
+	"hash": object.get(f, "hash", null),
+	"time": object.get(f, "upload-time", null),
+} if {
+	some pkg in registry_packages
+	some idx, f in pkg_artifact_objects(pkg)
+}
+
+deny contains "uv.lock has no registry file" if {
+	count(registry_packages) > 0
+	count(python_files) == 0
+}
+
+valid_pypi_file_url(url) if {
+	is_string(url)
+	regex.match(pypi_file_url_re, url)
+	not contains(url, "..")
+}
+
+deny contains sprintf("%s %s: uv.lock artifact URL is not a canonical PyPI files.pythonhosted.org URL: %v", [f.name, f.version, f.url]) if {
+	some f in python_files
+	not valid_pypi_file_url(f.url)
+}
+
+deny contains sprintf("%s %s: uv.lock artifact has missing or invalid sha256 hash", [f.name, f.version]) if {
+	some f in python_files
+	not valid_sha256_checksum(f.hash)
+}
+
+deny contains sprintf("%s %s: uv.lock artifact has missing or invalid upload-time: %v", [f.name, f.version, f.time]) if {
+	some f in python_files
+	not valid_utc_timestamp(f.time)
+}
+
+deny contains sprintf("%s %s: uploaded %s, inside the 7-day window", [f.name, f.version, f.time]) if {
+	some f in python_files
+	valid_utc_timestamp(f.time)
+	now_ns < time.parse_rfc3339_ns(f.time) + window_ns
+}
+
+summary := {
+	"allow": allow,
+	"required_releases": count(required_releases),
+	"dated_releases": count(dated_releases),
+	"locked_artifacts": count(locked_artifacts),
+	"verified_artifacts": count(verified_artifacts),
+	"registry_packages": count(registry_packages),
+	"python_files": count(python_files),
+	"deny": count(deny),
+}

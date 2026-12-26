@@ -29,7 +29,7 @@ repos:
         pass_filenames: false
       - id: opa-test
         name: opa policy test
-        entry: opa test --fail-on-empty policy
+        entry: opa test --fail-on-empty --strict-builtin-errors policy
         language: system
         pass_filenames: false
       - id: actionlint

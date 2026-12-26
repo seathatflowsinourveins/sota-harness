@@ -180,7 +180,7 @@ EXPECTED_CLAUDE_PROJECT_EXTRAS = {
         "Bash(uv run --no-sync ruff format --check tests)",
         "Bash(uv run --no-sync ruff check tests)",
         "Bash(uv run --no-sync ty check tests)",
-        "Bash(opa test --fail-on-empty policy -v)",
+        "Bash(opa test --fail-on-empty --strict-builtin-errors policy -v)",
         "Bash(ast-grep scan --config sgconfig.yml)",
         "Bash(ast-grep test --config sgconfig.yml --skip-snapshot-tests)",
     ],

@@ -98,7 +98,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          opa test --fail-on-empty policy -v
+          opa fmt -d --fail policy/
+          opa check --strict policy/
+          opa test --fail-on-empty --strict-builtin-errors policy -v
           # Reads the git index, not the working tree, so a symlink cannot hide a script. NUL-safe and fail-closed.
           INDEX_LIST_FILE="$(mktemp)"
           git ls-files -s -z > "$INDEX_LIST_FILE"
@@ -306,7 +308,7 @@ jobs:
           TEMPLATE_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" configs/claude/settings.template.json)"
           # Only the project file may pre-approve commands and define a hook (ADR-0003). Both must equal this copy, and the
           # rest of the file must pass the same check as the template.
-          EXPECTED_CLAUDE_EXTRAS='{"allow":["Bash(just check)","Bash(just lint)","Bash(just policy)","Bash(just security)","Bash(just docs)","Bash(just test)","Bash(git status)","Bash(git diff)","Bash(git log)","Bash(uv run --no-sync pytest -n auto --dist worksteal -q)","Bash(uv run --no-sync ruff format --check tests)","Bash(uv run --no-sync ruff check tests)","Bash(uv run --no-sync ty check tests)","Bash(opa test --fail-on-empty policy -v)","Bash(ast-grep scan --config sgconfig.yml)","Bash(ast-grep test --config sgconfig.yml --skip-snapshot-tests)"],"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","if":"Edit(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30},{"type":"command","if":"Write(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30}]}]}}'
+          EXPECTED_CLAUDE_EXTRAS='{"allow":["Bash(just check)","Bash(just lint)","Bash(just policy)","Bash(just security)","Bash(just docs)","Bash(just test)","Bash(git status)","Bash(git diff)","Bash(git log)","Bash(uv run --no-sync pytest -n auto --dist worksteal -q)","Bash(uv run --no-sync ruff format --check tests)","Bash(uv run --no-sync ruff check tests)","Bash(uv run --no-sync ty check tests)","Bash(opa test --fail-on-empty --strict-builtin-errors policy -v)","Bash(ast-grep scan --config sgconfig.yml)","Bash(ast-grep test --config sgconfig.yml --skip-snapshot-tests)"],"hooks":{"PostToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","if":"Edit(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30},{"type":"command","if":"Write(tests/**/*.py)","command":"ruff","args":["format","--config","required-version = \"==0.17.8\"","tests"],"timeout":30}]}]}}'
           PROJECT_CLAUDE_JSON="$(jq -ec --argjson want "$EXPECTED_CLAUDE_EXTRAS" '
             if {allow: .permissions.allow, hooks} == $want then del(.permissions.allow, .hooks)
             else error("unexpected claude allow rules or hooks") end' .claude/settings.json)"
@@ -453,6 +455,25 @@ jobs:
           ALLOW="$(opa eval --format raw -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.allow')"
           if [ "$ALLOW" != "true" ]; then
             opa eval -d policy/sota_harness.rego -i /tmp/opa-input.json 'data.sota.harness.deny' >&2
+            exit 1
+          fi
+
+      - name: Enforce 7-day Lockfiles-7d cooldown policy (OPA positive authorization)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          COOLDOWN_INPUT="$(mktemp)"
+          trap 'rm -f "$COOLDOWN_INPUT"' EXIT
+          yq ea -p toml -o json '.' mise.lock uv.lock UPSTREAM_MANIFEST.toml \
+            | jq -cs 'if length == 3 then {mise: .[0], uv: .[1], manifest: .[2]} else error("expected 3 TOML documents") end' \
+            > "$COOLDOWN_INPUT"
+          if ! opa eval --strict-builtin-errors --fail --format raw \
+            --data policy/cooldown.rego --input "$COOLDOWN_INPUT" \
+            'data.sota.cooldown.allow = true'; then
+            opa eval --strict-builtin-errors --data policy/cooldown.rego --input "$COOLDOWN_INPUT" \
+              'data.sota.cooldown.deny' >&2 || true
             exit 1
           fi
 
