@@ -1,7 +1,9 @@
 """Contract tests for the guest versions and the SSH exception of SOTA-Harness-VM (ADR-0010).
 
-They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. A
-digest of the whole ADR and of the manifest table refuses every other edit of the reviewed text.
+They compare UPSTREAM_MANIFEST.toml with the ADR and check the main rules of the exception. They
+also check that the headless Orca server is only a decision, with its runbook deferred. A digest of
+the whole ADR-0010, the whole ADR-0003, and the two manifest tables refuses every other edit of the
+reviewed text.
 No test sees the Windows host or the virtual machine, so none of them proves what runs there.
 """
 
@@ -21,6 +23,7 @@ MANIFEST_TEXT = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8
 MANIFEST = tomllib.loads(MANIFEST_TEXT)
 L10_L11 = MANIFEST["layers"]["L10_L11"]
 ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
+ADR_0003 = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
 
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
 GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
@@ -58,6 +61,26 @@ FORWARDING_SETTINGS = [
     "AllowAgentForwarding no",
     "X11Forwarding no",
 ]
+ORCA_ARCHIVE_SIZE = "70,595,359"
+ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
+ORCA_REPO = "https://github.com/stablyai/orca"
+ORCA_EVIDENCE = [
+    f"{ORCA_REPO}/releases/tag/v1.4.319",
+    f"{ORCA_REPO}/releases/download/v1.4.319/orca-server-sha256sums.txt",
+    f"{ORCA_REPO}/blob/v1.4.319/docs/site/content/docs/remote-servers.mdx",
+    f"{ORCA_REPO}/blob/v1.4.319/docs/site/content/docs/ssh.mdx",
+]
+# The runbook of the headless server is deferred, so neither ADR may name a step of it.
+ORCA_RUNBOOK_STEPS = [
+    "serve service install",
+    "systemctl --user",
+    "orca-ide pair",
+    "orca-ide account",
+    "orca-ide worktree",
+    "orca-ide status",
+    "serve reset-identity",
+    "--allow-public",
+]
 TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
 # The larger weight applies first: broker ports, then SSH, then the rule that drops the replies.
 BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
@@ -75,10 +98,11 @@ ACL_RULES = [
     "every port.",
 ]
 
-# ADR-0010 keeps the agents away from live trading, and its rules refer to each other. So any edit
-# of it, or of the manifest table with its comments, needs a review of the whole text. Only then
-# change this digest. The failed test prints the new one.
-REVIEWED_SHA256 = "866442c8c60943c299c51d852c22be6113b74a3f991b9cf7fdea28e983c7acf8"
+# ADR-0010 keeps the agents away from live trading, and its rules refer to each other and to the
+# bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
+# comments, needs a review of the whole text. Only then change this digest. The failed test prints
+# the new one.
+REVIEWED_SHA256 = "ff7db7bd7a9a6dcceaf7e78df96adb227d3708fa93a70010fa7c50bd01f4d5bf"
 
 
 def _decision(adr: str) -> str:
@@ -308,8 +332,13 @@ def _check_ssh_exception(adr: str) -> None:
         f"The `{2 * len(BROKER_PORTS) + 1}` deny rules and the three block rules under "
         '"Broker-port blocks" below must be in place and checked before the virtual machine '
         "first starts.",
-        "The SSH server is not installed until a pull request adds this one to all of them.",
-        "also needs the owner's decision on the license of `openssh-server`",
+        "on 2026-12-25 the owner approved the bounded personal-workspace license exception for "
+        "`openssh-server` that `UPSTREAM_MANIFEST.toml` records under `[layers.L10_L11]`.",
+        "it covers only the SSH server of this virtual machine. Neither step puts the exception "
+        "in force.",
+        "The SSH server is not installed until all of these are in place: the freeze-lift comment, "
+        "the independent out-of-band owner confirmation, the `L11` maintenance window, the "
+        f"`{2 * len(BROKER_PORTS) + 1}` ACL deny rules, and the `3` Defender Firewall blocks.",
     )
     for title in ("Installer:", "Mac-to-VM SSH reachability:"):
         _assert_has(adr, title, INSTALLER_BOOT_LINE)
@@ -361,12 +390,14 @@ def _check_acl_rules(adr: str) -> None:
     )
 
 
-def _reviewed_digest(adr: str, manifest: str) -> str:
-    # The table goes from the comment above its header to the next header, with every blank line.
-    start = r"^# The guest system of SOTA-Harness-VM[^\n]*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
-    found = re.findall(rf"{start}.*?(?=^\[)", manifest, re.MULTILINE | re.DOTALL)
-    assert len(found) == 1, "The manifest table or the comment above it has another form"
-    return hashlib.sha256(f"{adr}\n{found[0]}".encode()).hexdigest()
+def _reviewed_digest(adr_0010: str, adr_0003: str, manifest: str) -> str:
+    # Both tables, with the comment between them and every blank line up to the next header.
+    body = r"(?:(?!\[).*\n)*"
+    guest = r"# The guest system of SOTA-Harness-VM.*\n\[layers\.L10_L11\.sota_harness_vm\]\n"
+    found = re.findall(rf"^\[layers\.L10_L11\]\n{body}{guest}{body}", manifest, re.MULTILINE)
+    assert len(found) == 1, "The manifest tables or the comment between them have another form"
+    # The separator keeps text that moves from one file to the next from giving the same digest.
+    return hashlib.sha256("\0".join((adr_0010, adr_0003, found[0])).encode()).hexdigest()
 
 
 def test_guest_versions_are_pinned_and_match_the_adr() -> None:
@@ -381,6 +412,102 @@ def test_ssh_exception_is_narrow_and_key_only() -> None:
     _check_ssh_exception(ADR)
 
 
+def test_headless_orca_server_and_license_exception_contracts() -> None:
+    assert L10_L11["license_exceptions"] == {
+        "openssh_server": {
+            "spdx": "SSH-OpenSSH",
+            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
+        }
+    }
+    for name, adr in (("ADR-0010", ADR), ("ADR-0003", ADR_0003)):
+        for phrase in (
+            "`127.0.0.1:6768`",
+            f"`{GUEST_IP}:22`",
+            "`target_ecosystem_front_door_bots = 0`",
+            "`upstream_stable_per_machine`",
+        ):
+            assert phrase in adr, f"{name} lacks: {phrase}"
+        for step in ORCA_RUNBOOK_STEPS:
+            assert step not in adr, f"{name} has a step of the deferred runbook: {step}"
+
+    for phrase in (
+        "port `6768`",
+        "CGNAT `100.64.0.0/10`",
+        "`orca serve --port 6768 --bind <tailscale-ip> --no-pairing --refuse-public`",
+    ):
+        assert phrase in ADR_0003, f"ADR-0003 lacks: {phrase}"
+    option_a = "\n".join(
+        _bullet(
+            ADR_0003,
+            "Loopback-only headless Orca server on Linux (Option A, for `SOTA-Harness-VM`):",
+        )
+    )
+    for phrase in (
+        "`stablyai/orca` (`MIT`)",
+        "it is not installed or tested yet",
+        "has the architectural decision, observed release, and deferred runbook status.",
+        "- **Deferred runbook:** Headless `orca-ide serve` is not installed, tested, or authorized "
+        "to run yet. Its installation, profile isolation, runtime verification, account "
+        "enrollment, and remote pairing runbook is deferred to a separate, independently reviewed "
+        "amendment of `ADR-0010` written and tested against the live VM once `SOTA-Harness-VM` "
+        "exists.",
+        "It listens on `127.0.0.1:6768` of the virtual machine only, so it adds zero non-loopback "
+        "listeners.",
+        "- **Option B, a listener on a Tailscale or other non-loopback address of the virtual "
+        "machine:** Rejected,",
+        "- **Option C, the virtual machine as a plain SSH target of the Mac's Orca:** Rejected,",
+    ):
+        assert phrase in option_a, f"ADR-0003 Option A lacks: {phrase}"
+
+    bullets = {
+        "Architectural direction (Option A):": (
+            "as the target `L2` runtime for `SOTA-Harness-VM`, not installed or tested yet.",
+            "`stablyai/orca` (`MIT`, `upstream_stable_per_machine` per",
+            "it is not among the pins in `[layers.L10_L11.sota_harness_vm]`",
+            "`orca-server-linux-x64.tar.gz`",
+            f"for `v1.4.319`: `{ORCA_ARCHIVE_SIZE}` bytes and SHA-256 `{ORCA_ARCHIVE_SHA256}`",
+            "the release actually installed must be verified against its own checksums.",
+        ),
+        "Loopback and zero-bots boundary:": (
+            "Strictly `127.0.0.1:6768` inside `SOTA-Harness-VM` (zero non-loopback listeners, zero "
+            "Hyper-V ACL allow rules, zero Tailscale on `SOTA-Harness-VM`, and zero changes to the "
+            "SSH exception) with `target_ecosystem_front_door_bots = 0`",
+            "Options B and C rejected per",
+        ),
+        "Not authorized to install, start, enroll, or pair under this ADR (runbook deferred):": (
+            "Zero installation, systemd unit activation, runtime startup, account enrollment, or "
+            "remote Mac↔VM pairing is authorized by this ADR.",
+            "Before installing or running `orca-ide serve` on `SOTA-Harness-VM`, a separate, "
+            "independently reviewed amendment of this ADR must define and verify the complete "
+            "operational runbook against the live VM",
+        ),
+    }
+    # Any other item here would be a step of the runbook.
+    items = _bullet(ADR, "Headless Orca runtime (`orca-ide serve`, loopback-only):")[1:]
+    assert [re.findall(r"^- \*\*(.+?)\*\*", item) for item in items] == [[key] for key in bullets]
+    for title, sentences in bullets.items():
+        _assert_has(ADR, title, *sentences)
+
+    tag, cells = _evidence_row(ADR, "stablyai/orca")
+    assert (tag, cells[1:3]) == ("v1.4.319", ["MIT", "`1.4.319`"])
+    # Exactly these four public sources, so no link to a source file under `src/` is left.
+    assert re.findall(r"\]\(([^)]+)\)", cells[0]) == ORCA_EVIDENCE
+    assert "/blob/v1.4.319/src/" not in " ".join(cells)
+    for fact in (
+        "Released 2026-12-22T11:31:19Z.",
+        f"`{ORCA_ARCHIVE_SIZE}` bytes",
+        f"`{ORCA_ARCHIVE_SHA256}` matches `orca-server-sha256sums.txt` and GitHub.",
+        "Not installed or run yet.",
+        "Rejected: Option B, a non-loopback or Tailscale listener on the virtual machine, and "
+        "Option C, a plain SSH target of the Mac's Orca,",
+        "The operational runbook is deferred.",
+    ):
+        assert fact in cells[3], f"Evidence row of stablyai/orca lacks: {fact}"
+    assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
+    assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"
+    assert MANIFEST["layers"]["L2"]["target_ecosystem_front_door_bots"] == 0
+
+
 def test_ssh_exception_keeps_every_broker_port_rule() -> None:
     assert L10_L11["forbidden_ports"] == BROKER_PORTS
     assert MANIFEST["mac_broker_ports"] == 0
@@ -392,7 +519,7 @@ def test_ssh_exception_keeps_every_broker_port_rule() -> None:
 
 
 def test_reviewed_text_is_unchanged() -> None:
-    digest = _reviewed_digest(ADR, MANIFEST_TEXT)
+    digest = _reviewed_digest(ADR, ADR_0003, MANIFEST_TEXT)
     assert digest == REVIEWED_SHA256, "Review the whole text again first"
 
 
@@ -418,7 +545,20 @@ def test_reviewed_text_is_unchanged() -> None:
 )
 def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> None:
     assert old in ADR
-    assert _reviewed_digest(ADR.replace(old, new), MANIFEST_TEXT) != REVIEWED_SHA256
+    assert _reviewed_digest(ADR.replace(old, new), ADR_0003, MANIFEST_TEXT) != REVIEWED_SHA256
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("100.64.0.0/10", "100.64.0.0/8"),
+        ("port `6768`", "port `6769`"),
+        (" --no-pairing", ""),
+    ],
+)
+def test_an_edit_of_adr_0003_is_refused(old: str, new: str) -> None:
+    assert old in ADR_0003
+    assert _reviewed_digest(ADR, ADR_0003.replace(old, new), MANIFEST_TEXT) != REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
@@ -426,11 +566,12 @@ def test_another_edit_of_the_reviewed_text_is_refused(old: str, new: str) -> Non
     [
         ("had no containerd.io at or above `minimum`", "had containerd.io at `minimum`"),
         ("\n[banned_packages]", "\n# The index has the fixed version now.\n\n[banned_packages]"),
+        ("SSH-OpenSSH", "BSD-2-Clause"),
     ],
 )
 def test_an_edited_comment_in_the_manifest_table_is_refused(old: str, new: str) -> None:
     assert MANIFEST_TEXT.count(old) == 1
-    assert _reviewed_digest(ADR, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
+    assert _reviewed_digest(ADR, ADR_0003, MANIFEST_TEXT.replace(old, new)) != REVIEWED_SHA256
 
 
 @pytest.mark.parametrize(
