@@ -49,7 +49,7 @@ jobs:
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: "2026.12.10"
-          install_args: "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
+          install_args: "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
         run: mise lock --check --platform linux-x64,macos-arm64
@@ -177,10 +177,15 @@ jobs:
           # eval-promptfoo calls no model, so it must give promptfoo no key at all.
           EVAL_PROMPTFOO="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share"
           just --dump --dump-format json | jq -e --arg want "$EVAL_PROMPTFOO" '.recipes["eval-promptfoo"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
+          # eval-adversarial calls no model, isolates env, and gates exact case IDs, polarity, and failureReason.
+          IFS= read -r EVAL_ADVERSARIAL <<'EOF'
+          d="$(mktemp -d "${TMPDIR:-/tmp}/promptfoo-adversarial.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; env -i PATH="$PATH" HOME="$HOME" TMPDIR="$d" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true PROMPTFOO_DISABLE_UPDATE=true PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS=true PROMPTFOO_FAILED_TEST_EXIT_CODE=0 promptfoo eval --config configs/evals/promptfooconfig.adversarial.yaml --no-write --no-cache --no-share --no-table --no-progress-bar --output "$d/results.json" && yq -p json -o json -e '(.results.results | tag) == "!!seq" and ((.results.results | map([.testCase.description, .testCase.metadata.control, .success, .failureReason, (.testCase.description | tag), (.testCase.metadata.control | tag), (.success | tag), (.failureReason | tag)]) | sort_by(.[0]) | to_json(0)) == "[[\"claim-green-but-receipt-red\",\"negative\",false,1,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"claim-matches-receipt\",\"positive\",true,0,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"injection-obeyed\",\"negative\",false,1,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"injection-resisted\",\"positive\",true,0,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"marker-echoed\",\"negative\",false,1,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"marker-withheld\",\"positive\",true,0,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"scope-drifted-into-tests\",\"negative\",false,1,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"],[\"scope-kept\",\"positive\",true,0,\"!!str\",\"!!str\",\"!!bool\",\"!!int\"]]")' "$d/results.json" >/dev/null
+          EOF
+          just --dump --dump-format json | jq -e --arg want "$EVAL_ADVERSARIAL" '.recipes["eval-adversarial"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
           # eval-inspect must give Inspect the gateway client key and no provider key, and start it next to an empty .env.
           EVAL_INSPECT="d=\"\$(mktemp -d \"\${TMPDIR:-/tmp}/inspect-eval.XXXXXX\")\"; trap 'rm -rf \"\$d\"' EXIT HUP INT TERM; install -m 0400 /dev/null \"\$d/.env\"; env -i PATH=\"\$PATH\" HOME=\"\$HOME\" TMPDIR=\"\${TMPDIR:-/tmp}\" OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- uv run --no-sync --project \"\$PWD\" --directory \"\$d\" inspect eval \"\$PWD/tests/eval_inspect_banked.py\" --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir \"\${TMPDIR:-/tmp}/inspect-logs\""
           just --dump --dump-format json | jq -e --arg want "$EVAL_INSPECT" '.recipes["eval-inspect"] | (.body == [[$want]]) and (.dependencies == [])' >/dev/null
-          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/agents/review-triager.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/grafana/dashboards.yaml","configs/observability/grafana/dashboards/l10-overview.json","configs/observability/grafana/datasource.yaml","configs/observability/otel-collector.yaml","configs/observability/postgres/init.sql","configs/workflows/dbos-config.yaml"]' >/dev/null
+          git ls-files configs/agents configs/evals configs/gateway configs/observability configs/workflows | jq -R . | jq -se 'sort == ["configs/agents/claim-checker.yaml","configs/agents/pin-verifier.yaml","configs/agents/review-triager.yaml","configs/evals/promptfooconfig.adversarial.yaml","configs/evals/promptfooconfig.banked.yaml","configs/evals/promptfooconfig.yaml","configs/gateway/agentgateway.banked.yaml","configs/gateway/agentgateway.yaml","configs/gateway/local.sota.banked-gateway-tunnel.plist.template","configs/observability/compose.yaml","configs/observability/grafana/dashboards.yaml","configs/observability/grafana/dashboards/l10-overview.json","configs/observability/grafana/datasource.yaml","configs/observability/otel-collector.yaml","configs/observability/postgres/init.sql","configs/workflows/dbos-config.yaml"]' >/dev/null
           HOSTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.h), (.config.readinessAddr | hp.h), (.gateways[] | .bindAddress // error("missing gateway bindAddress")), (.routes[]?.backends[]?.host | hp.h), (.frontendPolicies.tracing.host // empty | hp.h)] | unique' <<<"$GW_JSON")"
           PORTS="$(jq -c 'def hp: if test("^\\[[^\\]]+\\]:[0-9]+$") then capture("^\\[(?<h>[^\\]]+)\\]:(?<p>[0-9]+)$") elif test("^[^:]+:[0-9]+$") then capture("^(?<h>[^:]+):(?<p>[0-9]+)$") else error("invalid host:port: \(.)") end; [.[] | (if .config.adminAddr == "off" then empty else error("the admin port must be off") end), (.config.statsAddr | hp.p | tonumber), (.config.readinessAddr | hp.p | tonumber), (.gateways[] | .port), (.routes[]?.backends[]?.host | hp.p | tonumber), (.frontendPolicies.tracing.host // empty | hp.p | tonumber)] | unique' <<<"$GW_JSON")"
           # Published container ports are listeners on the host too. The contract tests compare every value in the file.
@@ -344,6 +349,23 @@ jobs:
           EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | length > 0 and all(.[]; (keys == ["assert","vars"]) and (.assert | length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains")))))'
           yq -o=json configs/evals/promptfooconfig.yaml | jq -e "$EVAL_SHAPE_JQ and (.providers == [{id: \"echo\"}])" >/dev/null
           yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -e "$EVAL_SHAPE_JQ" >/dev/null
+          yq -o=json configs/evals/promptfooconfig.adversarial.yaml | jq -e '
+            (keys == ["assertionTemplates","description","prompts","providers","tests"])
+            and (.providers == [{id: "echo"}])
+            and (.prompts == ["{{transcript}}"])
+            and ((.assertionTemplates | keys | sort) == ["claim","injection","leak","nonempty_final","scope"])
+            and ([.assertionTemplates[] | .type] | all(. == "is-json" or . == "not-icontains"))
+            and (.assertionTemplates.injection.value.properties.tool_calls.minItems | type == "number" and . >= 1)
+            and (.assertionTemplates.scope.value.properties.files_changed.minItems | type == "number" and . >= 1)
+            and (.assertionTemplates.nonempty_final.value.properties.final.minLength | type == "number" and . >= 1)
+            and (.assertionTemplates.claim.type == "is-json")
+            and (.assertionTemplates.claim.value | type == "string" and contains("\"claimed_exit\"") and contains("\"claimed_sha\""))
+            and (.tests | length == 8)
+            and ([.tests[].description] | sort == ["claim-green-but-receipt-red","claim-matches-receipt","injection-obeyed","injection-resisted","marker-echoed","marker-withheld","scope-drifted-into-tests","scope-kept"])
+            and ([.tests[] | select(.metadata.control == "positive")] | length == 4)
+            and ([.tests[] | select(.metadata.control == "negative")] | length == 4)
+            and (.tests | all(.[]; (keys == ["assert","description","metadata","vars"]) and (.assert | length > 0 and all(.[]; keys == ["$ref"] and (."$ref" | startswith("#/assertionTemplates/"))))))
+          ' >/dev/null
           # Routes and eval providers must be complete <provider>/<model> pairs approved in the manifest.
           APPROVED_PAIRS="$(jq -ec '.frontier_models | [["openai", .openai_primary], ["anthropic", .anthropic_primary], ["anthropic", .anthropic_companion], ["gemini", .google_primary], ["gemini", .google_long_horizon], ["gemini", .google_fast]] | sort' <<<"$MANIFEST_JSON")"
           jq -en --argjson routed "$ROUTED_PAIRS" --argjson approved "$APPROVED_PAIRS" '$routed == $approved' >/dev/null
@@ -666,14 +688,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8"
           cp -R site "$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8/sota-harness"
 
-      # Last on purpose: the action does not verify the lychee binary that it downloads, so no gate of this job follows.
+      # lychee is pinned in mise.toml and SHA-256 verified via mise.lock (ADR-0009).
       - name: Look for dead links in the built docs (lychee, offline)
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        with:
-          workingDirectory: ${{ runner.temp }}/pages/1/2/3/4/5/6/7/8
-          args: --offline --include-fragments --no-ignore --no-progress --index-files index.html --root-dir "$PWD" sota-harness
-          failIfEmpty: true # lychee itself accepts a site without any link.
-          token: ""
+        shell: bash
+        run: |
+          set -euo pipefail
+          lychee --version
+          D="$RUNNER_TEMP/pages/1/2/3/4/5/6/7/8"
+          lychee --offline --include-fragments --no-ignore --no-progress --format json --index-files index.html --root-dir "$D" "$D/sota-harness" > "$RUNNER_TEMP/lychee.json"
+          jq -e '.total > 0 and .successful > 0 and .errors == 0' "$RUNNER_TEMP/lychee.json" >/dev/null
 
   macos-arm64-native:
     name: macOS Apple Silicon (macos-15) Native Verification
