@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-24
+date: 2026-12-26
 layer: L0
 ---
 
@@ -38,6 +38,11 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **Hard Rule:** `0` tracked non-test scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`, tracked `#!` shebang files, and `100755` executables), and `0` tracked symlinks anywhere, including `tests/`.
 - **Local `prek` hooks (`.pre-commit-config.yaml`) are fast defense-in-depth, not the full lock.** They catch the `12` banned script extensions (case-insensitive, including symlinks via `types: []`), working-tree executables, tracked symlinks everywhere (including `tests/`), and non-executable files classified as `text` by `prek` that start with `#!`. They miss binary files that start with `#!`, and `prek run --all-files` also misses an executable bit set only in the index (`git add --chmod=+x`) or a `#!` present only in the staged blob, because the executable filter and the `#!` check read the working tree.
 - **The authoritative fail-closed lock reads the git index** (`git ls-files -s -z` and raw blobs), so it also catches all three of those cases. It runs in `.github/workflows/ci.yml` (whose file list OPA `policy/sota_harness.rego` evaluates) and in `tests/test_harness_contracts.py`.
+- **Checked 2026-12-26 UTC (no pin changes; zero gate weakening):**
+  - Keep all 7 `L0` pins (`mise 2026.12.10`, `uv 0.14.0`, `fnox 1.54.0`, `age 1.4.0`, `prek 0.6.1`, `just 1.59.0`, `yq 4.55.1`) and grant no new cooldown exemption. Wait for exact `published_at + 7 days` cooldowns (`just 1.60.0` `2026-12-27T03:39:28Z`, `prek 0.6.2` `2026-12-28T05:40:05Z`, `mise 2026.12.17` `2026-12-31T22:37:48Z`, `fnox 1.55.0` `2027-01-01T17:19:41Z`, `mise 2026.12.19` `2027-01-02T10:46:17Z`).
+  - Retain explicit checksum verification on every Linux CI run rather than relying on a cached `mise` installation; [`mise.lock` semantics](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md#L737-L745) prove digest equality only on download.
+  - Retain directory-wide `ruff` (`tests/`, including `.pyi` stubs that [`prek` classifies separately from `.py`](https://github.com/j178/prek/blob/v0.6.1/crates/prek-identify/src/tags.rs#L871-L874)), post-build `gitleaks`, and git-index enforcement in `.github/workflows/ci.yml`. Working-tree `prek` hooks cannot replace index checks (for example, UTF-8 `#!` blobs checked out with `working-tree-encoding=UTF-16LE`, or [`forbid-new-submodules`](https://github.com/j178/prek/blob/v0.6.1/crates/prek/src/hooks/forbid_new_submodules.rs#L14-L41) defaulting to `git diff --cached`, empty on a clean CI checkout).
+  - Do not add a separate `policy/cooldown.rego` until it enforces exact tool/repository/tag/asset/version release identity, complete coverage on partial lock inputs, strict exemption validation (owning layer, exact version, valid advisory ID, verified applicability, consistent publication/expiry timestamps), and explicit positive CI evaluation (`--fail 'data.sota.cooldown.allow = true'`, because an undefined `--fail-defined` query exits `0`).
 
 ## Consequences
 
@@ -92,6 +97,8 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Wait. No published advisory; blocks macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
 | [prek 0.6.2](https://github.com/j178/prek/releases/tag/v0.6.2) | MIT | 2026-12-21T05:40:05Z | 2026-12-28T05:40:05Z | Wait. Its notes name no security fix. |
 | [just 1.60.0](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | Wait. Its notes name no security fix, and it replaces the `.env` parser. |
+| [mise 2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18) | MIT | 2026-12-25T10:46:39Z | 2027-01-01T10:46:39Z | Wait. Checked 2026-12-26 UTC (`published_at + 604800s`). |
+| [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2026-12-26 UTC (`published_at + 604800s`). |
 
 **2026 Toolchain Primary-Source Falsification Table.** These are the `rejected` entries of `[layers.L0]`. No row is a license finding.
 
