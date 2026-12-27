@@ -344,7 +344,7 @@ jobs:
           # targets, defaultTest, and model-graded assertions would call models that nothing here checks.
           # A target must be a string, because YAML reads an unquoted 1.30 as 1.3. Each case needs exactly one `equals`.
           # shellcheck disable=SC2016
-          EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | length > 0 and all(.[]; (keys == $case) and (.assert | length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains" or .type == "equals") and (.value | type == "string")) and (map(select(.type == "equals")) | length == 1))))'
+          EVAL_SHAPE_JQ='(keys == ["description","prompts","providers","tests"]) and (.tests | type == "array" and length > 0 and all(.[]; (keys == $case) and (.assert | type == "array" and length > 0 and all(.[]; (keys == ["type","value"]) and (.type == "contains" or .type == "not-contains" or .type == "equals") and (.value | type == "string")) and (map(select(.type == "equals")) | length == 1))))'
           # Only the 24 cases of the replay have metadata, and it holds nothing but a unique case_id.
           EVAL_REPLAY_JQ='(.prompts == ["{{prompt}}"]) and all(.tests[]; (.metadata | keys == ["case_id"]) and (.metadata.case_id | type == "string" and length > 0) and (.vars | keys == ["prompt"]) and (.vars.prompt | type == "string")) and ([.tests[].metadata.case_id] | length == 24 and (unique | length == 24))'
           yq -o=json configs/evals/promptfooconfig.yaml | jq -e --argjson case '["assert","vars"]' "$EVAL_SHAPE_JQ and (.providers == [{id: \"echo\"}])" >/dev/null

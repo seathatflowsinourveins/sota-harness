@@ -59,7 +59,7 @@ name = "Agentic SDKs & Durable Workflows"
 adr = "ADR-0004"
 winners = ["pydantic/pydantic-ai", "dbos-inc/dbos-transact-py"]
 pins = { pydantic_ai_slim = "2.83.0", dbos = "3.9.0" }
-candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "aaif-goose/goose", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
+candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
 rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "restatedev/restate"]
 
 [layers.L5]
