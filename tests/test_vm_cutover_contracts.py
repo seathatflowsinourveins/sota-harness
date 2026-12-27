@@ -61,14 +61,15 @@ FORWARDING_SETTINGS = [
     "AllowAgentForwarding no",
     "X11Forwarding no",
 ]
-ORCA_ARCHIVE_SIZE = "70,595,359"
-ORCA_ARCHIVE_SHA256 = "07645edac39da6b5b540725179ee800519db872c5cbee2037e6fba35819d7cea"
+ORCA_VERSION = "1.4.323"
+ORCA_ARCHIVE_SIZE = "71,799,850"
+ORCA_ARCHIVE_SHA256 = "ad32d7b57e9004c9cf1b7be5bdee18b1103ca2bc397a367e4735786ea8a17e9f"
 ORCA_REPO = "https://github.com/stablyai/orca"
 ORCA_EVIDENCE = [
-    f"{ORCA_REPO}/releases/tag/v1.4.319",
-    f"{ORCA_REPO}/releases/download/v1.4.319/orca-server-sha256sums.txt",
-    f"{ORCA_REPO}/blob/v1.4.319/docs/site/content/docs/remote-servers.mdx",
-    f"{ORCA_REPO}/blob/v1.4.319/docs/site/content/docs/ssh.mdx",
+    f"{ORCA_REPO}/releases/tag/v{ORCA_VERSION}",
+    f"{ORCA_REPO}/releases/download/v{ORCA_VERSION}/orca-server-sha256sums.txt",
+    f"{ORCA_REPO}/blob/v{ORCA_VERSION}/docs/site/content/docs/remote-servers.mdx",
+    f"{ORCA_REPO}/blob/v{ORCA_VERSION}/docs/site/content/docs/ssh.mdx",
 ]
 # The runbook of the headless server is deferred, so neither ADR may name a step of it.
 ORCA_RUNBOOK_STEPS = [
@@ -102,7 +103,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "deade727fadb367f89f3254dd3452951a487ff4883c82a4bec88bbbb5d09fb46"
+REVIEWED_SHA256 = "294bcc2001008cc95eddebc840c4f62e1ef733984fcdaa11da7cd530f88541db"
 
 
 def _decision(adr: str) -> str:
@@ -116,7 +117,7 @@ def _bullet(adr: str, title: str) -> list[str]:
     """
     lines = _decision(adr).splitlines()
     starts = [i for i, line in enumerate(lines) if line.lstrip().startswith(f"- **{title}**")]
-    assert len(starts) == 1, f"ADR-0010 must have exactly one bullet {title!r}, got {len(starts)}"
+    assert len(starts) == 1, f"Expected exactly one decision bullet {title!r}, got {len(starts)}"
     first = lines[starts[0]]
     indent = len(first) - len(first.lstrip())
     bullet = [first.strip()]
@@ -200,6 +201,8 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         f"and `{compose_deb}` for `docker-compose-plugin`.",
         f"unpatched high advisory (`{BUILDX_UNPATCHED_CVE}`, `{BUILDX_UNPATCHED_GHSA}`)",
         "installs the four packages with `--no-install-recommends`.",
+        "Reject `docker-buildx-plugin` in the APT plan or `dpkg-query` inventory",
+        "reject any Buildx plugin in the Docker CLI inventory",
     )
     assert _versions(docker_text) == {DOCKER, CONTAINERD, DOCKER_COMPOSE}
     assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {
@@ -303,6 +306,18 @@ def _check_containerd_upgrade(
     status = _evidence_row(adr, "containerd/containerd")[1][3]
     assert status.startswith(f"Checked {checked:%Y-%m-%d} at {checked:%H:%M:%S} UTC.")
     assert f"`{CONTAINERD_FIX}`, released {upgrade['published_utc']}, was not in it." in status
+    _assert_has(
+        adr,
+        "Runtime CVE closure:",
+        "version comparison for each of the five CVEs",
+        "An empty scan cannot close a CVE.",
+        f"`containerd >= {upgrade['minimum']}` on 2.4.x",
+        "verify the Engine's embedded library separately",
+        "`CVE-2026-53490` also requires destination-policy enforcement on the pull path",
+        "`runc >= 1.5.4` on 1.5.x or `runc >= 1.6.1` on 1.6.x",
+        "`1.6.0` fails `CVE-2026-151720`",
+        "`moby/sys/user >= v0.5.1` for `CVE-2026-135844`",
+    )
 
 
 def _check_ssh_exception(adr: str) -> None:
@@ -398,6 +413,50 @@ def _check_acl_rules(adr: str) -> None:
         f"ports and the rule for the host gateway `{HOST_IP}`.",
         "Three block rules in Windows Defender Firewall back the deny rules up on the host.",
         "The SSH exception neither changes nor removes any of these rules",
+        "The gateway rule covers only the IPv4 address.",
+        "`Get-NetAdapterBinding` must return exactly one `ms_tcpip6` binding for "
+        "`vEthernet (SOTA-Internal)` with `Enabled=False`",
+        "outbound remote port and inbound local port",
+        "Never narrow a broader deny",
+    )
+
+
+def _check_defender_blocks(adr: str) -> None:
+    rules = _assert_has(
+        adr,
+        "Effective Defender blocks:",
+        "`Get-NetFirewallRule -PolicyStore ActiveStore`",
+        "exactly one enabled `Block` rule per name",
+        "`PrimaryStatus=OK` and `Profile=Any`",
+        "exactly one associated filter of each type",
+        "`Program=Any` and `Service=Any`",
+        "`Package` and rule `Owner` must both be present and null or empty",
+        "Reject every non-empty value",
+    )
+    assert re.findall(r"`(Block-SOTA-VM-[^`]+)`", rules) == [
+        "Block-SOTA-VM-Broker-Ports-In",
+        "Block-SOTA-VM-Broker-Ports-Out",
+        "Block-SOTA-VM-To-Host-Gateway",
+    ]
+    _assert_has(
+        adr,
+        "Effective enforcement:",
+        "`EnforcementStatus` must be a nonempty `uint16[]` containing `Enforced` (1)",
+        "Only `ProfileInactive` (5) may accompany it, in any order",
+        "`[1]` and `[5, 1]` pass",
+        "`[5]` alone and any code outside `{1, 5}` fail",
+        "`Get-NetConnectionProfile`",
+        "`DomainAuthenticated` to `Domain`",
+        "`Get-NetFirewallProfile -PolicyStore ActiveStore` must show `Enabled=True`",
+        "absent from `DisabledInterfaceAliases`",
+    )
+    _assert_has(
+        adr,
+        "Authenticated bypass:",
+        "`AllowBypass` (3)",
+        "Query `Get-NetFirewallSecurityFilter` directly in `ActiveStore`",
+        "`OverrideBlockRules=True`",
+        "Reject overlap in either direction, uncertain overlap or incomplete evidence",
     )
 
 
@@ -417,6 +476,30 @@ def test_guest_versions_are_pinned_and_match_the_adr() -> None:
 
 def test_containerd_upgrade_is_tracked() -> None:
     _check_containerd_upgrade(L10_L11["sota_harness_vm"], ADR)
+
+
+def test_defender_blocks_cover_all_processes_on_the_active_interface() -> None:
+    _check_defender_blocks(ADR)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("`Program=Any`", "`Program=`"),
+        ("`Service=Any`", "`Service=sshd`"),
+        ("present and null or empty", "absent or `Any`"),
+        ("containing `Enforced` (1)", "containing `ProfileInactive` (5)"),
+        ("Only `ProfileInactive` (5)", "Any other status"),
+        ("must show `Enabled=True`", "may show `Enabled=False`"),
+        ("`AllowBypass` (3)", "`Allow` only"),
+        ("`OverrideBlockRules=True`", "`OverrideBlockRules=False`"),
+        ("either direction, uncertain overlap", "the inbound direction"),
+    ],
+)
+def test_a_weaker_defender_contract_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_defender_blocks(ADR.replace(old, new))
 
 
 def test_ssh_exception_is_narrow_and_key_only() -> None:
@@ -462,8 +545,6 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         "enrollment, and remote pairing runbook is deferred to a separate, independently reviewed "
         "amendment of `ADR-0010` written and tested against the live VM once `SOTA-Harness-VM` "
         "exists.",
-        "It listens on `127.0.0.1:6768` of the virtual machine only, so it adds zero non-loopback "
-        "listeners.",
         "- **Option B, a listener on a Tailscale or other non-loopback address of the virtual "
         "machine:** Rejected,",
         "- **Option C, the virtual machine as a plain SSH target of the Mac's Orca:** Rejected,",
@@ -476,13 +557,14 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
             "`stablyai/orca` (`MIT`, `upstream_stable_per_machine` per",
             "it is not among the pins in `[layers.L10_L11.sota_harness_vm]`",
             "`orca-server-linux-x64.tar.gz`",
-            f"for `v1.4.319`: `{ORCA_ARCHIVE_SIZE}` bytes and SHA-256 `{ORCA_ARCHIVE_SHA256}`",
+            f"for `v{ORCA_VERSION}`: `{ORCA_ARCHIVE_SIZE}` bytes and SHA-256 "
+            f"`{ORCA_ARCHIVE_SHA256}`",
             "the release actually installed must be verified against its own checksums.",
         ),
         "Loopback and zero-bots boundary:": (
-            "Strictly `127.0.0.1:6768` inside `SOTA-Harness-VM` (zero non-loopback listeners, zero "
-            "Hyper-V ACL allow rules, zero Tailscale on `SOTA-Harness-VM`, and zero changes to the "
-            "SSH exception) with `target_ecosystem_front_door_bots = 0`",
+            "zero new Hyper-V ACL allow rules or firewall exceptions",
+            "zero Tailscale on `SOTA-Harness-VM` and no change to the SSH exception",
+            "`target_ecosystem_front_door_bots = 0`",
             "Options B and C rejected per",
         ),
         "Not authorized to install, start, enroll, or pair under this ADR (runbook deferred):": (
@@ -500,14 +582,15 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
         _assert_has(ADR, title, *sentences)
 
     tag, cells = _evidence_row(ADR, "stablyai/orca")
-    assert (tag, cells[1:3]) == ("v1.4.319", ["MIT", "`1.4.319`"])
-    # Exactly these four public sources, so no link to a source file under `src/` is left.
+    assert (tag, cells[1:3]) == (f"v{ORCA_VERSION}", ["MIT", f"`{ORCA_VERSION}`"])
+    # Keep the four distribution sources separate from the listener implementation evidence.
     assert re.findall(r"\]\(([^)]+)\)", cells[0]) == ORCA_EVIDENCE
-    assert "/blob/v1.4.319/src/" not in " ".join(cells)
+    assert "/src/" not in " ".join(cells)
     for fact in (
-        "Released 2026-12-22T11:31:19Z.",
+        "Released 2026-12-25T17:04:15Z.",
         f"`{ORCA_ARCHIVE_SIZE}` bytes",
-        f"`{ORCA_ARCHIVE_SHA256}` matches `orca-server-sha256sums.txt` and GitHub.",
+        f"GitHub reports SHA-256 `{ORCA_ARCHIVE_SHA256}`",
+        "must match both `orca-server-sha256sums.txt` and GitHub",
         "Not installed or run yet.",
         "Rejected: Option B, a non-loopback or Tailscale listener on the virtual machine, and "
         "Option C, a plain SSH target of the Mac's Orca,",
@@ -517,6 +600,94 @@ def test_headless_orca_server_and_license_exception_contracts() -> None:
     assert "orca" not in " ".join(L10_L11["sota_harness_vm"]["pins"])
     assert MANIFEST["layers"]["L2"]["classification"] == "upstream_stable_per_machine"
     assert MANIFEST["layers"]["L2"]["target_ecosystem_front_door_bots"] == 0
+
+
+def test_orca_listener_scope_agrees_across_both_decisions_and_consequences() -> None:
+    for text in (
+        "\n".join(_bullet(ADR_0003, "No new exception:")),
+        "\n".join(_bullet(ADR, "Loopback and zero-bots boundary:")),
+        ADR.partition("\n## Consequences\n")[2].partition("\n## ")[0],
+    ):
+        assert "one RPC listener at `127.0.0.1:6768`" in text
+        assert "only attributed loopback listeners" in text
+        assert "agent-hook" in text and "relays" in text and "detached terminal daemon" in text
+        assert "zero non-loopback listeners and zero forbidden ports" in text
+    _assert_has(
+        ADR,
+        "Listener inventory:",
+        f"`v{ORCA_VERSION}`",
+        "random `127.0.0.1` port at startup",
+        "`bot-tool-relay.ts`",
+        "`daemon-tool-relay-front.ts`",
+        "on first use",
+        "both address families",
+        "detached terminal daemon",
+        "Reject wildcard, non-loopback, unattributed and forbidden-port listeners",
+        "Any test-owned residue fails",
+    )
+
+
+def test_analytics_candidate_is_isolated_and_sized_per_connection() -> None:
+    _assert_has(
+        ADR,
+        "Database qualification:",
+        "[ADR-0009](ADR-0009-L9-observability-and-strict-docs.md)",
+        f"`postgres:{L10_L11['pins']['postgres']}-alpine3.24`",
+        "`postgres:18.7-trixie`",
+        "`grafana_ro` must have neither DuckDB execution nor privileged file access",
+    )
+    _assert_has(
+        ADR,
+        "Container budget:",
+        "`pg_duckdb 1.2.3`",
+        "`duckdb.memory_limit` defaults to `4096 MB` per PostgreSQL connection",
+        "Only `0` selects 80% of RAM",
+        "positive `duckdb.memory_limit`",
+        "`duckdb.threads` and `duckdb.async_threads`",
+        "`duckdb.max_workers_per_postgres_scan`",
+        "concurrent connections",
+    )
+
+
+@pytest.mark.parametrize(
+    ("link", "reason"),
+    [
+        ("[PostgreSQL 19.0]", "no 19.x bug-fix release"),
+        ("`pgduckdb/pgduckdb:18-v1.2.3`", "`postgres:18-bookworm`"),
+        ("[Marimo 0.26.1]", "Python scripts"),
+    ],
+)
+def test_visualization_alternatives_are_explicitly_rejected(link: str, reason: str) -> None:
+    evidence = ADR.partition("\n## Primary-Source Evidence\n")[2]
+    rows = [line for line in evidence.splitlines() if line.startswith(f"| {link}")]
+    assert len(rows) == 1, f"Expected a single decision for {link}"
+    assert "Not chosen" in rows[0] and reason in rows[0]
+
+
+def test_notebook_qualification_blocks_known_incorrect_results() -> None:
+    _assert_has(
+        ADR,
+        "Notebook qualification:",
+        "`perspective-python[jupyter]==5.13.1`",
+        "`jupyterlab==4.7.0`",
+        "`jupyter-server>=2.21.3,<3`",
+        "wheel already bundles `@perspective-dev/jupyterlab`",
+        "no separate npm install",
+        "`jupyter labextension list`",
+    )
+    _assert_has(
+        ADR,
+        "Known failures in 5.13.1:",
+        "https://github.com/perspective-dev/perspective/issues/3333",
+        "`4.0` instead of `4.5`",
+        "JSONL",
+        "`JSON.parse`",
+        "`(1.5, 2.5, 3.5)`",
+        "`(2.5, 4.5, 6.5)`",
+        "a fixed release that passes the regressions or an approved exclusion",
+    )
+    tag, cells = _evidence_row(ADR, "jupyter-server/jupyter_server")
+    assert tag == "v2.21.3" and "GHSA-p6gg-pvcp-hw66" in cells[0]
 
 
 def test_ssh_exception_keeps_every_broker_port_rule() -> None:
@@ -698,6 +869,12 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ),
         ("vulnerabilities that `2.4.4` fixes", "vulnerabilities that `2.4.3` fixes"),
         ("two of the three therefore stay open", "none of the three stays open"),
+        ("`runc >= 1.6.1`", "`runc >= 1.6.0`"),
+        ("`runc >= 1.5.4`", "`runc >= 1.5.3`"),
+        ("`moby/sys/user >= v0.5.1`", "`moby/sys/user >= v0.4.0`"),
+        ("reject any Buildx plugin", "accept any Buildx plugin"),
+        ("An empty scan cannot close a CVE.", "An empty scan closes a CVE."),
+        ("also requires destination-policy enforcement", "does not require destination policy"),
         ("released 2026-12-22T21:31:15Z, was not", "released 2026-12-21T21:31:15Z, was not"),
     ],
 )
@@ -789,6 +966,8 @@ EXTRA_ALLOW = "outbound TCP to the host gateway `192.168.77.1` on every port."
         ("local port `22`.\n", "local port `22`. It also allows local port `4002`.\n"),
         ("local port `22` is rejected.", "local port `22` is added."),
         ("the `14` rules for the seven", "the `12` rules for the seven"),
+        ("`ms_tcpip6` binding", "`ms_tcpip` binding"),
+        ("outbound remote port", "outbound local port"),
         ("all `14` stay", "`12` stay"),
         ("They name no address, so they hold", "They name `192.168.77.1`, so they do not hold"),
         ("creates `15` deny rules", "creates `14` deny rules"),
