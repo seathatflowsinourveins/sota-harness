@@ -467,13 +467,50 @@ jobs:
           COOLDOWN_INPUT="$(mktemp)"
           trap 'rm -f "$COOLDOWN_INPUT"' EXIT
           MANIFEST_JSON="$(yq -p toml -o json '.' UPSTREAM_MANIFEST.toml)"
+          TRACKED_FILES="$(git ls-files -z | jq -Rsc 'split("\u0000")[:-1]')"
           ADVISORY_RECORDS='{}'
           TOOL_SPECS_JSON="$(opa eval --strict-builtin-errors --format raw --data policy/cooldown.rego 'data.sota.cooldown.tool_specs')"
           while IFS=$'\t' read -r kind tool id; do
             [ -n "$kind" ] || continue
             if [ "$kind" = "cve" ]; then
               REC="$(curl -fsS --retry 3 --retry-delay 1 "https://cveawg.mitre.org/api/cve/${id}" \
-                | jq -c '{id: (.cveMetadata.cveId // ""), status: (.cveMetadata.state // ""), rejected: ((.cveMetadata.state // "") != "PUBLISHED"), withdrawn: ((.cveMetadata.state // "") != "PUBLISHED")}')"
+                | jq -c '{
+                    id: (.cveMetadata.cveId // ""),
+                    affected_repos: (
+                      [
+                        (((.containers.cna.affected // []) + ([(.containers.adp // [])[]? | (.affected // [])[]?]))[]?
+                          | (.repo // empty),
+                            (select((.vendor | type == "string") and (.product | type == "string") and (.vendor | test("^[A-Za-z0-9_.-]+$")) and (.product | test("^[A-Za-z0-9_.-]+$"))) | "https://github.com/\(.vendor)/\(.product)")
+                        ),
+                        (((.containers.cna.references // []) + ([(.containers.adp // [])[]? | (.references // [])[]?]))[]?
+                          | .url
+                          | select(type == "string" and test("^https?://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:security/advisories|releases|commit)/"))
+                        )
+                      ]
+                      | map(select(type == "string") | capture("^https?://github\\.com/(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")? | .repo | sub("\\.git$"; ""))
+                      | map(select((startswith("advisories/") | not) and (startswith("security/") | not)))
+                      | unique
+                    ),
+                    fixed_versions: (
+                      [
+                        ((.containers.cna.affected // []) + ([(.containers.adp // [])[]? | (.affected // [])[]?]))[]?
+                        | (.versions // [])[]?
+                        | (
+                            (select(.status == "affected") | .lessThan // empty),
+                            (select(.status == "affected" and (.version | type == "string")) | .version | capture("(?:^|,)\\s*<\\s*v?(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)\\s*(?:$|,)")? | .v),
+                            (select(.status == "unaffected") | .version // empty),
+                            ((.changes // [])[]? | select(.status == "unaffected") | .at // empty)
+                          )
+                        | select(type == "string")
+                        | gsub("^\\s+|\\s+$"; "")
+                        | ltrimstr("v")
+                        | select(length > 0 and . != "0" and (test("[*\\s]") | not))
+                      ] | unique
+                    ),
+                    status: (.cveMetadata.state // ""),
+                    rejected: ((.cveMetadata.state // "") != "PUBLISHED"),
+                    withdrawn: ((.cveMetadata.state // "") != "PUBLISHED")
+                  }')"
             else
               REPO="$(jq -er --arg tool "$tool" '.[$tool].repo' <<<"$TOOL_SPECS_JSON")"
               REC="$(curl -fsS --retry 3 --retry-delay 1 \
@@ -481,7 +518,25 @@ jobs:
                 -H "Authorization: Bearer ${GITHUB_TOKEN}" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
                 "https://api.github.com/repos/${REPO}/security-advisories/${id}" \
-                | jq -c --arg repo "$REPO" '{id: (.ghsa_id // ""), repo: $repo, status: (if .state == "published" then "PUBLISHED" else ((.state // "") | ascii_upcase) end), rejected: (.state != "published"), withdrawn: (.withdrawn_at != null)}')"
+                | jq -c --arg repo "$REPO" '{
+                    id: (.ghsa_id // ""),
+                    repo: $repo,
+                    affected_repos: [$repo],
+                    fixed_versions: (
+                      [
+                        (.vulnerabilities // [])[]?
+                        | .patched_versions
+                        | select(type == "string")
+                        | split(",")[]
+                        | gsub("^\\s+|\\s+$"; "")
+                        | ltrimstr("v")
+                        | select(length > 0)
+                      ] | unique
+                    ),
+                    status: (if .state == "published" then "PUBLISHED" else ((.state // "") | ascii_upcase) end),
+                    rejected: (.state != "published"),
+                    withdrawn: (.withdrawn_at != null)
+                  }')"
             fi
             ADVISORY_RECORDS="$(jq -c --arg id "$id" --argjson rec "$REC" '. + {($id): $rec}' <<<"$ADVISORY_RECORDS")"
           done < <(jq -r --argjson specs "$TOOL_SPECS_JSON" '
@@ -496,8 +551,8 @@ jobs:
                 ((.value.ghsas_fixed // []) | if type == "array" then .[] | select(type == "string" and test("^GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}$")) | ["ghsa", $tool, .] else empty end)
               ) | @tsv
           ' <<<"$MANIFEST_JSON")
-          yq ea -p toml -o json '.' mise.lock uv.lock UPSTREAM_MANIFEST.toml \
-            | jq -cs --argjson advisory_records "$ADVISORY_RECORDS" 'if length == 3 then {mise: .[0], uv: .[1], manifest: .[2], advisory_records: $advisory_records} else error("expected 3 TOML documents") end' \
+          yq ea -p toml -o json '.' mise.lock uv.lock UPSTREAM_MANIFEST.toml pyproject.toml \
+            | jq -cs --argjson advisory_records "$ADVISORY_RECORDS" --argjson tracked_files "$TRACKED_FILES" 'if length == 4 then {mise: .[0], uv: .[1], manifest: .[2], pyproject: .[3], advisory_records: $advisory_records, tracked_files: $tracked_files} else error("expected 4 TOML documents") end' \
             > "$COOLDOWN_INPUT"
           if ! opa eval --strict-builtin-errors --fail --format raw \
             --data policy/cooldown.rego --input "$COOLDOWN_INPUT" \

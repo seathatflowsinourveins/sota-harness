@@ -83,18 +83,25 @@ def _cooldown_base_fixture() -> dict[str, Any]:
 
 
 def _check_ci_cooldown_step(cd_step: dict[str, Any]) -> None:
-    """Verify the CI cooldown step cannot be skipped, ignored, or evaluated negatively."""
+    """Verify the CI cooldown step cannot be skipped, ignored, early-exited, or negative."""
     assert "if" not in cd_step, "Cooldown CI step must not carry an `if:` condition"
     assert "continue-on-error" not in cd_step, "Cooldown CI step must not set `continue-on-error`"
     assert cd_step.get("env") == {"GITHUB_TOKEN": "${{ github.token }}"}
     cd_run = cd_step.get("run", "")
     assert isinstance(cd_run, str) and cd_run
     assert "--fail-defined" not in cd_run
+    assert not re.search(r"(?:^|[;&|]\s*)exit\s+0(?:\b|$)", cd_run, re.MULTILINE), (
+        "Cooldown CI step must not contain an `exit 0` short-circuit"
+    )
     for snippet in (
-        "yq ea -p toml -o json '.' mise.lock uv.lock UPSTREAM_MANIFEST.toml",
+        "git ls-files -z",
+        "yq ea -p toml -o json '.' mise.lock uv.lock UPSTREAM_MANIFEST.toml pyproject.toml",
         "https://cveawg.mitre.org/api/cve/",
         "https://api.github.com/repos/${REPO}/security-advisories/${id}",
+        "affected_repos",
+        "fixed_versions",
         "advisory_records",
+        "tracked_files",
         "--strict-builtin-errors --fail --format raw",
         "--data policy/cooldown.rego",
         "'data.sota.cooldown.allow = true'",
@@ -207,35 +214,29 @@ def test_cooldown_positive_authorization_and_round1_negative_controls() -> None:
     assert _eval_cooldown_fail(bumped_opa, query=future_q).returncode == 1
 
     # Round-1 P1-04: All 5 partial lock inventory mutations must return RC 1.
-    # (1) Delete prek from BOTH manifest and mise.lock.
     no_prek_both = copy.deepcopy(base)
     del no_prek_both["manifest"]["layers"]["L0"]["pins"]["prek"]
     del no_prek_both["mise"]["tools"]["prek"]
     assert _eval_cooldown_fail(no_prek_both).returncode == 1
 
-    # (2) Delete ruff from uv.lock.
     no_ruff_uv = copy.deepcopy(base)
     no_ruff_uv["uv"]["package"] = [p for p in no_ruff_uv["uv"]["package"] if p["name"] != "ruff"]
     assert _eval_cooldown_fail(no_ruff_uv).returncode == 1
 
-    # (3) Keep only 1 registry package in uv.lock.
     one_reg_uv = copy.deepcopy(base)
     one_reg_uv["uv"]["package"] = one_reg_uv["uv"]["package"][:2]
     assert _eval_cooldown_fail(one_reg_uv).returncode == 1
 
-    # (4) Delete virtual project root (sota-harness) from uv.lock.
     no_root_uv = copy.deepcopy(base)
     no_root_uv["uv"]["package"] = [
         p for p in no_root_uv["uv"]["package"] if p["name"] != "sota-harness"
     ]
     assert _eval_cooldown_fail(no_root_uv).returncode == 1
 
-    # (5) Add an unresolved dependency to a package in uv.lock.
     unresolved_uv = copy.deepcopy(base)
     unresolved_uv["uv"]["package"][1]["dependencies"] = [{"name": "missing-dep"}]
     assert _eval_cooldown_fail(unresolved_uv).returncode == 1
 
-    # Registry package without wheels or sdist.
     partial_uv = copy.deepcopy(base)
     partial_uv["uv"]["package"].append(
         {"name": "ghost-pkg", "version": "1.0.0", "source": {"registry": "https://pypi.org/simple"}}
@@ -260,6 +261,124 @@ def test_cooldown_positive_authorization_and_round1_negative_controls() -> None:
     assert _eval_cooldown_fail(bad_url_api).returncode == 1
 
 
+def test_cooldown_round2_negative_controls() -> None:
+    base = _cooldown_base_fixture()
+    bumped_opa = _eval_rego_data("data.sota.cooldown_test.bumped_opa_base")
+
+    # Round-2 P1-02: Unrelated CVE-2021-44228 (Apache Log4j) cited for jdx/mise 2026.12.18 -> RC 1.
+    log4j_doc = copy.deepcopy(base)
+    log4j_doc["manifest"]["layers"]["L0"]["pins"]["mise"] = "2026.12.18"
+    log4j_doc["manifest"]["layers"]["L0"]["mise_security_patch_exemption"] = {
+        "version": "2026.12.18",
+        "published_utc": "2026-12-25T10:46:39Z",
+        "cooldown_complete_utc": "2027-01-01T10:46:39Z",
+        "cves_fixed": ["CVE-2021-44228"],
+        "applicability_confirmed": True,
+        "verified_applicability": "Confirmed mise runtime invoked in ci.yml and local shells.",
+        "affected_surface": "mise.toml",
+        "advisory_url": "https://www.cve.org/CVERecord?id=CVE-2021-44228",
+    }
+    log4j_doc["advisory_records"] = {
+        "CVE-2021-44228": {
+            "id": "CVE-2021-44228",
+            "affected_repos": ["apache/logging-log4j2"],
+            "fixed_versions": ["2.15.0"],
+            "status": "PUBLISHED",
+            "rejected": False,
+            "withdrawn": False,
+        }
+    }
+    assert _eval_cooldown_fail(log4j_doc).returncode == 1
+
+    # Round-2 P1-02: Previous patch GHSA (fixes 2026.12.17) reused for 2026.12.18 -> RC 1.
+    stale_ghsa = copy.deepcopy(base)
+    stale_ghsa["manifest"]["layers"]["L0"]["pins"]["mise"] = "2026.12.18"
+    stale_ghsa["manifest"]["layers"]["L0"]["mise_security_patch_exemption"] = {
+        **_eval_rego_data("data.sota.cooldown_test.valid_mise_exemption"),
+        "version": "2026.12.18",
+        "published_utc": "2026-12-25T10:46:39Z",
+        "cooldown_complete_utc": "2027-01-01T10:46:39Z",
+    }
+    stale_ghsa["advisory_records"] = _eval_rego_data(
+        "data.sota.cooldown_test.valid_mise_advisory_records"
+    )
+    assert _eval_cooldown_fail(stale_ghsa).returncode == 1
+
+    # Round-2 P1-03: applicability_confirmed == false and nonexistent affected_surface -> RC 1.
+    unconfirmed = copy.deepcopy(bumped_opa)
+    unconfirmed["manifest"]["layers"]["L7"]["opa_security_patch_exemption"][
+        "applicability_confirmed"
+    ] = False
+    assert _eval_cooldown_fail(unconfirmed).returncode == 1
+
+    for bad_surface in ("tests/deleted_policy.py", "old-mise.toml.bak"):
+        bad_surf_doc = copy.deepcopy(bumped_opa)
+        bad_surf_doc["manifest"]["layers"]["L7"]["opa_security_patch_exemption"][
+            "affected_surface"
+        ] = bad_surface
+        assert _eval_cooldown_fail(bad_surf_doc).returncode == 1
+
+    # Round-2 P1-04: (a) remove psycopg[binary] optional-dep + psycopg-binary,
+    # (b) typo pydantic-ai-slim extra openai -> opneai, (c) mismatched dependency source -> RC 1.
+    no_psycopg_extra = copy.deepcopy(base)
+    no_psycopg_extra["uv"]["package"] = [
+        {
+            k: v
+            for k, v in p.items()
+            if not (p["name"] == "psycopg" and k == "optional-dependencies")
+        }
+        for p in no_psycopg_extra["uv"]["package"]
+        if p["name"] != "psycopg-binary"
+    ]
+    assert _eval_cooldown_fail(no_psycopg_extra).returncode == 1
+
+    typo_extra = copy.deepcopy(base)
+    typo_extra["uv"]["package"][0]["dev-dependencies"]["agents"][4]["extra"] = ["opneai"]
+    assert _eval_cooldown_fail(typo_extra).returncode == 1
+
+    bad_dep_source = copy.deepcopy(base)
+    bad_dep_source["uv"]["package"][1]["dependencies"] = [
+        {"name": "sqlalchemy", "source": {"registry": "https://evil.example/simple"}}
+    ]
+    assert _eval_cooldown_fail(bad_dep_source).returncode == 1
+
+    # Round-2 P1-05: (a) strip packaging/pydantic/pyyaml/tomli from root dev-dependencies.dev,
+    # (b) reduced 16-package lock with stripped root declarations -> RC 1.
+    stripped_dev = copy.deepcopy(base)
+    stripped_dev["uv"]["package"][0]["dev-dependencies"]["dev"] = [
+        d
+        for d in stripped_dev["uv"]["package"][0]["dev-dependencies"]["dev"]
+        if d["name"] not in {"packaging", "pydantic", "pyyaml", "tomli"}
+    ]
+    assert _eval_cooldown_fail(stripped_dev).returncode == 1
+
+    keep_16 = set(_eval_rego_data("data.sota.cooldown_test.python_pin_versions"))
+    reduced_16 = copy.deepcopy(base)
+    reduced_16["uv"]["package"] = [
+        {
+            "name": "sota-harness",
+            "version": "1.0.0",
+            "source": {"virtual": "."},
+            "dev-dependencies": {"dev": [{"name": "ruff"}]},
+        },
+        *[p for p in reduced_16["uv"]["package"] if p["name"] in keep_16],
+    ]
+    assert _eval_cooldown_fail(reduced_16).returncode == 1
+
+    # Round-2 P1-06: .zip sdist and malformed wheel compatibility tag (%) -> RC 1.
+    zip_sdist = copy.deepcopy(base)
+    zip_sdist["uv"]["package"][1]["sdist"]["url"] = (
+        "https://files.pythonhosted.org/packages/aa/bb/alembic-1.20.1.zip"
+    )
+    assert _eval_cooldown_fail(zip_sdist).returncode == 1
+
+    bad_tag_whl = copy.deepcopy(base)
+    bad_tag_whl["uv"]["package"][1]["wheels"][0]["url"] = (
+        "https://files.pythonhosted.org/packages/aa/bb/alembic-1.20.1-%-none-any.whl"
+    )
+    assert _eval_cooldown_fail(bad_tag_whl).returncode == 1
+
+
 @pytest.mark.parametrize("bad_ghsas", [[""], [None], "TBD", ["TBD"], []])
 def test_cooldown_rejects_invalid_ghsa_exemptions_via_fail_eval(bad_ghsas: object) -> None:
     doc = copy.deepcopy(_cooldown_base_fixture())
@@ -269,8 +388,9 @@ def test_cooldown_rejects_invalid_ghsa_exemptions_via_fail_eval(bad_ghsas: objec
         "published_utc": "2026-12-24T22:37:48Z",
         "cooldown_complete_utc": "2026-12-31T22:37:48Z",
         "ghsas_fixed": bad_ghsas,
+        "applicability_confirmed": True,
         "verified_applicability": "Confirmed host runs mise exposed to GHSA-88vw-p7pp-r9v8.",
-        "affected_surface": "mise.toml and .github/workflows/ci.yml",
+        "affected_surface": "mise.toml",
         "advisory_url": "https://github.com/jdx/mise/security/advisories/GHSA-88vw-p7pp-r9v8",
     }
     doc["advisory_records"] = _eval_rego_data("data.sota.cooldown_test.valid_mise_advisory_records")
@@ -279,9 +399,18 @@ def test_cooldown_rejects_invalid_ghsa_exemptions_via_fail_eval(bad_ghsas: objec
 
 @pytest.mark.parametrize(
     "bad_applicability",
-    ["Not yet verified", "Not applicable", "To be determined", "TBD: awaiting confirmation"],
+    [
+        "This repository is not affected.",
+        "Applicability has not been verified.",
+        "Not yet verified",
+        "Not applicable",
+        "To be determined",
+        "TBD: awaiting confirmation",
+    ],
 )
-def test_cooldown_rejects_placeholder_applicability_phrases(bad_applicability: str) -> None:
+def test_cooldown_rejects_negative_and_placeholder_applicability_phrases(
+    bad_applicability: str,
+) -> None:
     doc = copy.deepcopy(_eval_rego_data("data.sota.cooldown_test.bumped_opa_base"))
     doc["manifest"]["layers"]["L7"]["opa_security_patch_exemption"]["verified_applicability"] = (
         bad_applicability
@@ -294,15 +423,36 @@ def test_cooldown_rejects_placeholder_applicability_phrases(bad_applicability: s
     [
         (
             "CVE-2026-01234",
-            {"id": "CVE-2026-01234", "status": "PUBLISHED", "rejected": False, "withdrawn": False},
+            {
+                "id": "CVE-2026-01234",
+                "affected_repos": ["open-policy-agent/opa"],
+                "fixed_versions": ["1.23.4"],
+                "status": "PUBLISHED",
+                "rejected": False,
+                "withdrawn": False,
+            },
         ),
         (
             "CVE-2099-1234",
-            {"id": "CVE-2099-1234", "status": "PUBLISHED", "rejected": False, "withdrawn": False},
+            {
+                "id": "CVE-2099-1234",
+                "affected_repos": ["open-policy-agent/opa"],
+                "fixed_versions": ["1.23.4"],
+                "status": "PUBLISHED",
+                "rejected": False,
+                "withdrawn": False,
+            },
         ),
         (
             "CVE-2014-10000",
-            {"id": "CVE-2014-10000", "status": "REJECTED", "rejected": True, "withdrawn": True},
+            {
+                "id": "CVE-2014-10000",
+                "affected_repos": ["open-policy-agent/opa"],
+                "fixed_versions": ["1.23.4"],
+                "status": "REJECTED",
+                "rejected": True,
+                "withdrawn": True,
+            },
         ),
     ],
 )
@@ -340,7 +490,7 @@ def test_ci_and_justfile_wire_cooldown_positively_and_preserve_l0_l7_guards() ->
     ):
         assert snippet in policy_run, f"Missing {snippet!r} in OPA policy step"
 
-    # Positive authorization cooldown step with no skip condition and preserved exit 1.
+    # Positive authorization cooldown step with no skip condition, no exit 0, and preserved exit 1.
     cooldown_steps = [s for s in linux_steps if "policy/cooldown.rego" in s.get("run", "")]
     assert len(cooldown_steps) == 1
     _check_ci_cooldown_step(cooldown_steps[0])
@@ -389,6 +539,7 @@ def test_ci_and_justfile_wire_cooldown_positively_and_preserve_l0_l7_guards() ->
         {"if": "false"},
         {"continue-on-error": True},
         {"drop_exit_1": True},
+        {"prepend_exit_0": True},
     ],
 )
 def test_ci_cooldown_step_contract_refuses_skip_or_missing_exit_1(
@@ -400,6 +551,8 @@ def test_ci_cooldown_step_contract_refuses_skip_or_missing_exit_1(
     bad = copy.deepcopy(cd_step)
     if mutation.get("drop_exit_1"):
         bad["run"] = bad["run"].replace("exit 1", "true")
+    elif mutation.get("prepend_exit_0"):
+        bad["run"] = "exit 0\n" + bad["run"]
     else:
         bad.update(mutation)
     with pytest.raises(AssertionError):
@@ -415,12 +568,22 @@ def test_adr0001_and_adr0007_preserve_bounded_10_adrs_and_exact_evidence() -> No
 
     assert "policy/cooldown.rego" in adr1
     assert "--fail" in adr1 and "data.sota.cooldown.allow = true" in adr1
+    assert "32/36" in adr1 and "fnox" in adr1 and "python" in adr1
     assert "just check stays offline" not in adr7
 
     for phrase in (
         "policy/cooldown.rego",
         "data.sota.cooldown.allow = true",
-        "PEP 427/625",
+        "32/36",
+        "omitted on `fnox` and `python`",
+        "PEP 625 `.tar.gz`-only",
+        "PEP 427 wheel compatibility tags",
+        "pyproject.toml",
+        "optional-dependencies[extra]",
+        "applicability_confirmed == true",
+        "tracked_files",
+        "affected_repos",
+        "fixed_versions",
         "url_api",
         "advisory_records",
         "2026-12-16T19:21:58Z",
