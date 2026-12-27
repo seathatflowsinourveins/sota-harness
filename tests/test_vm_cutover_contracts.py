@@ -141,7 +141,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the three L10_L11 manifest tables
 # with their comments, needs a review of the whole text. Only then change this digest. The failed
 # test prints the new one.
-REVIEWED_SHA256 = "b695c31e0ee586f5e79f4d26aa955868f39066997c46465ecba371f250b5efb4"
+REVIEWED_SHA256 = "8b525009f4f852523cbc62f47fefdef06c7c29c347448f837669a0a069900b91"
 
 
 def _decision(adr: str) -> str:
@@ -459,6 +459,19 @@ def _reviewed_digest(adr_0010: str, adr_0003: str, manifest: str) -> str:
     return hashlib.sha256("\0".join((adr_0010, adr_0003, found[0])).encode()).hexdigest()
 
 
+def _is_remediated_runc_version(raw: str) -> bool:
+    """Return True iff raw is a stable runc release remediating CVE-2026-135844 & CVE-2026-151720.
+
+    Requires zero prerelease/build suffix and either stable 1.5.x (patch >= 4) or stable >= 1.6.1,
+    explicitly excluding 1.6.0-rc.1..1.6.0 and all prereleases such as 1.6.1-rc.1.
+    """
+    match = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", raw)
+    if match is None:
+        return False
+    major, minor, patch = (int(part) for part in match.groups())
+    return (major == 1 and minor == 5 and patch >= 4) or (major, minor, patch) >= (1, 6, 1)
+
+
 def _check_sovereign_viz_candidates(
     viz: dict[str, Any], adr: str, evidence_updated_at: str = MANIFEST["evidence_updated_at"]
 ) -> None:
@@ -503,6 +516,9 @@ def _check_sovereign_viz_candidates(
         '"metabase"',
         '"evidence"',
         "without substituting `mysql-connector-python`",
+        "blocks static Python `import` statements across scanned Python files (it does not detect "
+        "dynamic imports such as `importlib.import_module` or `exec`, or non-scanned file types; "
+        "see [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md))",
     )
 
 
@@ -520,12 +536,16 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "containerd upgrade:",
         "Interim `containerd.io` `2.4.3` bundles `runc` `v1.5.3`, so no conflicting `runc` `1.6.1` "
         "floor is pinned while `2.4.3` remains active",
-        "patched `1.5.x` release (`1.5.4 <= v < 1.6.0`) or a patched `1.6.x+` release (`>= 1.6.1`)",
+        "a **stable** release (zero prerelease suffix) matching either patched `1.5.x` "
+        "(`major == 1`, `minor == 5`, `patch >= 4`) or stable `>= 1.6.1` "
+        "(`(major, minor, patch) >= (1, 6, 1)`)",
         "`CVE-2026-135844` (`GHSA-ffh6-8jcg-cjmw`, medium — unbounded reads parsing `/etc/passwd` "
-        "when `HOME` is unset) was fixed in both `1.5.4` and `1.6.0`, whereas `1.6.0` remains "
-        "affected by `CVE-2026-151720` (`GHSA-xvf6-j2xc-68w3`, high — `tmpcopyup`, fixed in "
-        "`1.5.4` and `1.6.1`)",
-        "verify the actual bundled `runc` version satisfies `1.5.4 <= v < 1.6.0` or `>= 1.6.1`",
+        "when `HOME` is unset) was fixed in both `1.5.4` and `1.6.0`, whereas `1.6.0-rc.1` through "
+        "`1.6.0` remain affected by `CVE-2026-151720` (`GHSA-xvf6-j2xc-68w3`, high — `tmpcopyup`, "
+        "fixed in stable `1.5.4` and `1.6.1`), and all prereleases (such as `1.6.0-rc.1` and "
+        "`1.6.1-rc.1`) are excluded",
+        "verify the actual bundled `runc` version satisfies this stable branch-aware predicate "
+        "(stable `1.5.x` with `patch >= 4`, or stable `>= 1.6.1`, zero prerelease suffix)",
     )
     _assert_has(
         adr,
@@ -538,26 +558,43 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "conditional inbound stateful SSH allow at weight `250`",
         "`3` named Windows Defender Firewall block rules enabled with `Action=Block`",
         "`Block-SOTA-VM-Broker-Ports-In` (`Direction=Inbound`, `Protocol=TCP`, `LocalPort` = "
-        "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`",
+        "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`, `LocalAddress=Any`, "
+        "`RemoteAddress=192.168.77.0/24` or `192.168.77.2`, "
+        '`InterfaceAlias="vEthernet (SOTA-Internal)"`)',
         "`Block-SOTA-VM-Broker-Ports-Out` (`Direction=Outbound`, `Protocol=TCP`, "
-        "`LocalPort=Any`, `RemotePort` = `{4001, 4002, 7496, 7497, 8796, 8798, 9223}`",
+        "`LocalPort=Any`, `RemotePort` = `{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, "
+        "`LocalAddress=Any`, `RemoteAddress=192.168.77.0/24` or `192.168.77.2`, "
+        '`InterfaceAlias="vEthernet (SOTA-Internal)"`)',
         "`Block-SOTA-VM-To-Host-Gateway` (`Direction=Inbound`, `Protocol=TCP`, `LocalPort=Any`, "
-        "`RemotePort=Any`, `LocalAddress=192.168.77.1`",
-        '`InterfaceAlias="vEthernet (SOTA-Internal)"`',
+        "`RemotePort=Any`, `LocalAddress=192.168.77.1`, `RemoteAddress=192.168.77.0/24` or "
+        '`192.168.77.2`, `InterfaceAlias="vEthernet (SOTA-Internal)"`)',
         "exact anchored endpoint check (`192.168.77.2:22` exact, rejecting prefix collisions such "
         "as longer port suffixes like `:2222`)",
         "run **both** global `sshd -T` and connection-specific "
-        "`sshd -T -C user=sota,addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
+        "`sshd -T -C user=sota,host=192.168.77.1,addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
         "exact `listenaddress 192.168.77.2:22` with zero additional `listenaddress` lines",
+        "the complete effective `allowusers` output set equal to the approved singleton "
+        "`allowusers sota@192.168.77.1` with zero additional `allowusers` lines or accounts",
+        "`usedns no`",
         "`passwordauthentication no` (explicitly rejecting `passwordauthentication yes`)",
+        "`kbdinteractiveauthentication no`",
+        "`authenticationmethods publickey`",
+        "`permitrootlogin no`",
+        "`allowtcpforwarding local`",
+        "`allowstreamlocalforwarding no`",
+        "`allowagentforwarding no`",
+        "`x11forwarding no`",
         "fail closed if any `localforward`, `remoteforward`, or `dynamicforward` line is present",
+        "`forwardagent no`, `forwardx11 no`, and `tunnel false`",
         "short port mappings (such as `3000:3000`) on user-defined bridge networks do not inherit "
         "Docker daemon `ip`",
         "`#clear Unattended-Upgrade::Allowed-Origins;` and "
         "`#clear Unattended-Upgrade::Origins-Pattern;`",
         "`apt-config dump Unattended-Upgrade::Allowed-Origins` and "
         "`apt-config dump Unattended-Upgrade::Origins-Pattern`",
-        "never letting bare `wc -l` succeed on `0`",
+        "`4` held packages: `docker-ce`, `docker-ce-cli`, `containerd.io`, "
+        "`docker-compose-plugin`, never letting bare `wc -l` succeed on `0`",
+        "confirm `docker-buildx-plugin` is absent",
         "never using `grep -qv`, which succeeds on mixed output",
         '`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`',
         "`otel-collector` defines no Docker `healthcheck` in `configs/observability/compose.yaml`",
@@ -580,8 +617,9 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "`256` wrap to `0` under POSIX/Go `os.Exit`)",
         "`#clear Unattended-Upgrade::Allowed-Origins;` and "
         "`#clear Unattended-Upgrade::Origins-Pattern;`",
-        "requires `1.5.4 <= v < 1.6.0` or `>= 1.6.1` (`CVE-2026-135844` was fixed in `1.5.4` "
-        "and `1.6.0`, whereas `1.6.0` remains affected by `CVE-2026-151720`",
+        "requires a stable release (zero prerelease suffix) matching `1.5.x` (`major == 1`, "
+        "`minor == 5`, `patch >= 4`) or `>= 1.6.1` (`CVE-2026-135844` was fixed in `1.5.4` "
+        "and `1.6.0`, whereas `1.6.0-rc.1` through `1.6.0` remain affected by `CVE-2026-151720`",
     ):
         assert fact in evidence, f"ADR-0010 evidence lacks: {fact}"
 
@@ -818,6 +856,29 @@ def test_sovereign_viz_cooldown_requires_next_utc_day_for_non_midnight_release()
 
 
 @pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("1.5.3", False),
+        ("1.5.4-rc.1", False),
+        ("1.05.4", False),
+        ("1.5.4+build.1", False),
+        ("1.5.4", True),
+        ("1.5.5", True),
+        ("1.6.0-rc.1", False),
+        ("1.6.0", False),
+        ("1.6.1-rc.1", False),
+        ("1.6.1", True),
+        ("1.7.0", True),
+        ("2.0.0-rc.1", False),
+        ("2.0.0", True),
+    ],
+)
+def test_runc_branch_aware_stable_remediation_predicate(version: str, expected: bool) -> None:
+    assert _is_remediated_runc_version(version) is expected
+    assert _is_remediated_runc_version(f"v{version}") is expected
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [
         ("never relies on mere rule counts", "relies on rule counts"),
@@ -833,12 +894,19 @@ def test_sovereign_viz_cooldown_requires_next_utc_day_for_non_midnight_release()
             "`Direction=Outbound`, `Protocol=TCP`, `LocalPort` = "
             "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`",
         ),
+        ("`LocalAddress=192.168.77.1`", "`LocalAddress=Any`"),
+        ("`RemoteAddress=192.168.77.0/24`", "`RemoteAddress=Any`"),
+        ('`InterfaceAlias="vEthernet (SOTA-Internal)"`', '`InterfaceAlias="Any"`'),
         ("longer port suffixes like `:2222`", "longer port suffixes"),
         ("exact `listenaddress 192.168.77.2:22`", "exact `listenaddress 192.168.77.2`"),
         (
+            "`sshd -T -C user=sota,host=192.168.77.1,"
+            "addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
             "`sshd -T -C user=sota,addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
-            "`sshd -T`",
         ),
+        ("with zero additional `allowusers` lines or accounts", "among other `allowusers` lines"),
+        ("`usedns no`, ", ""),
+        ("`kbdinteractiveauthentication no`, ", ""),
         ("explicitly rejecting `passwordauthentication yes`", "matching key names"),
         ("do not inherit Docker daemon `ip`", "inherit Docker daemon `ip`"),
         (
@@ -846,11 +914,16 @@ def test_sovereign_viz_cooldown_requires_next_utc_day_for_non_midnight_release()
             "`#clear Unattended-Upgrade::Origins-Pattern;`",
             "`#clear Unattended-Upgrade::Allowed-Origins;`",
         ),
+        ("`4` held packages: `docker-ce`, `docker-ce-cli`, ", "`2` held packages: "),
+        ("confirm `docker-buildx-plugin` is absent", "allow `docker-buildx-plugin`"),
         ("never using `grep -qv`", "using `grep -qv`"),
         ('`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`', "four running containers"),
         ("valid portable nonzero `--exit-code` in `1`–`125`", "any nonzero `--exit-code`"),
-        ("`1.5.4 <= v < 1.6.0`", "`>= 1.5.4`"),
-        ("whereas `1.6.0` remains affected by `CVE-2026-151720`", "and `1.6.0` fixes both"),
+        ("(`major == 1`, `minor == 5`, `patch >= 4`)", "(`1.5.4 <= v < 1.6.0`)"),
+        (
+            "whereas `1.6.0-rc.1` through `1.6.0` remain affected by `CVE-2026-151720`",
+            "and `1.6.0` fixes both",
+        ),
         ("not uniformly `GPL-2.0-only`.", "uniformly `GPL-2.0-only`."),
     ],
 )
