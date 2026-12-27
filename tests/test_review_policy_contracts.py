@@ -1,4 +1,4 @@
-"""Contract tests for offline `policy/sota_review.rego` and narrow CI PR-trigger hardening."""
+"""Contract tests for offline `policy/sota_review.rego` and CI PR-trigger/concurrency settings."""
 
 from __future__ import annotations
 
@@ -93,7 +93,13 @@ def _documented_cli_pipeline() -> str:
     blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr_text, re.MULTILINE | re.DOTALL)
     assert len(blocks) == 1, f"Expected 1 documented bash pipeline in ADR-0008, got {len(blocks)}"
     cmd = textwrap.dedent(blocks[0][1]).strip()
-    assert "jq -se" in cmd and "jq -ne --stream" in cmd and "policy/sota_review.rego" in cmd
+    # Structural single-read, single-pipe TOCTOU guarantee:
+    assert "set -o pipefail" in cmd
+    assert "python3 -I -c" in cmd
+    assert cmd.count("receipt.json") == 1, "Pipeline must open receipt.json exactly once"
+    assert "< receipt.json |" in cmd
+    assert "opa eval --fail --strict-builtin-errors --stdin-input" in cmd
+    assert "policy/sota_review.rego" in cmd
     return cmd
 
 
@@ -402,17 +408,18 @@ def test_review_policy_rejects_raw_json_floats_and_non_canonical_numbers(
     ), verdict["deny"]
 
 
-def test_documented_strict_json_cli_pipeline_blocks_yaml_and_duplicate_keys(
+def test_documented_strict_json_cli_pipeline_enforces_rfc8259_and_single_read(
     tmp_path: Path,
 ) -> None:
-    assert shutil.which("jq") is not None, "jq binary is required for the documented CLI pipeline"
     _opa_binary()
     pipeline = _documented_cli_pipeline()
     (tmp_path / "policy").mkdir()
     shutil.copyfile(REVIEW_POLICY, tmp_path / "policy" / "sota_review.rego")
+    # Plant a local json.py to prove `python3 -I` ignores cwd shadowing.
+    (tmp_path / "json.py").write_text('raise RuntimeError("cwd shadowed stdlib json")\n')
 
-    def run_pipeline(raw_receipt: str) -> subprocess.CompletedProcess[str]:
-        (tmp_path / "receipt.json").write_text(raw_receipt, encoding="utf-8")
+    def run_pipeline(raw_receipt: bytes) -> subprocess.CompletedProcess[str]:
+        (tmp_path / "receipt.json").write_bytes(raw_receipt)
         return subprocess.run(
             ["/bin/bash", "-euo", "pipefail", "-c", pipeline],
             cwd=tmp_path,
@@ -422,35 +429,83 @@ def test_documented_strict_json_cli_pipeline_blocks_yaml_and_duplicate_keys(
         )
 
     valid_json = json.dumps(_valid_receipt())
-    assert run_pipeline(valid_json).returncode == 0
+    assert run_pipeline(valid_json.encode("utf-8")).returncode == 0
 
-    # Duplicate JSON key bypass (`"p1": 1` shadowed by `"p1": 0`) must fail in jq pre-check.
-    dup_key_json = valid_json.replace('"p1": 0', '"p1": 1, "p1": 0', 1)
-    assert '"p1": 1, "p1": 0' in dup_key_json
-    assert run_pipeline(dup_key_json).returncode != 0
+    # Valid non-ASCII emoji surrogate pair on line 2 stays valid UTF-8 RFC 8259 JSON.
+    valid_surrogate_pair = valid_json.replace("Verified", "Verified \\uD83D\\uDE00", 1)
+    assert run_pipeline(valid_surrogate_pair.encode("utf-8")).returncode == 0
 
-    # YAML fallback bypass (`fix_rounds: 1.0` + `# receipt` comment) must fail in jq pre-check.
-    yaml_fallback = valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1) + " # receipt\n"
-    assert run_pipeline(yaml_fallback).returncode != 0
-
-    # Concatenated two JSON objects must fail in jq pre-check.
-    assert run_pipeline(valid_json + "\n" + valid_json).returncode != 0
-
-    # Strict JSON with integer-valued float passes jq but fails OPA strict-int validation.
-    strict_float = valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1)
-    assert run_pipeline(strict_float).returncode == 1
-
-    # Strict JSON with unresolved inherited P1 blocker fails OPA.
-    inherited_p1 = json.dumps(
-        _valid_receipt(
-            replaces_pr=42,
-            inherited_fix_rounds=1,
-            inherited_open_p0=0,
-            inherited_open_p1=1,
-            design_removed_verified_by_first_reviewer=False,
-        )
-    )
-    assert run_pipeline(inherited_p1).returncode == 1
+    negative_payloads: list[tuple[str, bytes]] = [
+        # Non-RFC-8259 numeric spellings that jq 1.8.2 accepted and OPA YAML fallback normalized:
+        ("leading_zero_01", valid_json.replace('"fix_rounds": 0', '"fix_rounds": 01', 1).encode()),
+        ("plus_sign_1", valid_json.replace('"fix_rounds": 0', '"fix_rounds": +1', 1).encode()),
+        ("trailing_dot_1", valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.', 1).encode()),
+        (
+            "neg_leading_zero",
+            valid_json.replace('"fix_rounds": 0', '"fix_rounds": -00', 1).encode(),
+        ),
+        (
+            "mixed_p1_00_and_rounds_1.0",
+            valid_json.replace('"p1": 0', '"p1": 00', 1)
+            .replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1)
+            .encode(),
+        ),
+        # Valid RFC 8259 non-integer numeric tokens rejected by strict OPA int rules or allow_nan:
+        ("rfc_float_1.0", valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1).encode()),
+        ("rfc_float_0.0", valid_json.replace('"p0": 0', '"p0": 0.0', 1).encode()),
+        ("rfc_neg_zero", valid_json.replace('"p0": 0', '"p0": -0', 1).encode()),
+        ("rfc_sci_1e0", valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1e0', 1).encode()),
+        (
+            "rfc_overflow_1e1000",
+            valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1e1000', 1).encode(),
+        ),
+        (
+            "rfc_underflow_1e-1000",
+            valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1e-1000', 1).encode(),
+        ),
+        # Duplicate keys, YAML comments, multi-doc, non-object, constants, BOM, surrogates:
+        ("dup_key_p1", valid_json.replace('"p1": 0', '"p1": 1, "p1": 0', 1).encode()),
+        (
+            "dup_key_unicode_escape",
+            valid_json.replace('"p1": 0', '"\\u00701": 1, "p1": 0', 1).encode(),
+        ),
+        (
+            "yaml_trailing_comment",
+            (
+                valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1) + " # receipt\n"
+            ).encode(),
+        ),
+        ("concat_objects", (valid_json + "\n" + valid_json).encode()),
+        ("non_object_array", b"[]"),
+        ("nan_constant", valid_json.replace('"fix_rounds": 0', '"fix_rounds": NaN', 1).encode()),
+        (
+            "infinity_constant",
+            valid_json.replace('"fix_rounds": 0', '"fix_rounds": Infinity', 1).encode(),
+        ),
+        ("utf8_bom", b"\xef\xbb\xbf" + valid_json.encode("utf-8")),
+        (
+            "lone_surrogate",
+            valid_json.replace("Verified", "Verified \\uD800", 1).encode("utf-8"),
+        ),
+        ("trailing_nul_byte", valid_json.encode("utf-8") + b"\x00"),
+        ("empty_file", b""),
+        # Valid strict JSON with unresolved inherited P1 blocker denied by OPA:
+        (
+            "inherited_open_p1",
+            json.dumps(
+                _valid_receipt(
+                    replaces_pr=42,
+                    inherited_fix_rounds=1,
+                    inherited_open_p0=0,
+                    inherited_open_p1=1,
+                    design_removed_verified_by_first_reviewer=False,
+                )
+            ).encode("utf-8"),
+        ),
+    ]
+    for name, payload in negative_payloads:
+        res = run_pipeline(payload)
+        assert res.returncode != 0, f"Expected failure for {name}, got rc=0"
 
 
 def test_review_policy_cli_fail_flag_distinguishes_allow_from_deny() -> None:
@@ -508,7 +563,7 @@ def test_review_policy_cli_fail_flag_distinguishes_allow_from_deny() -> None:
     assert undef_res.returncode == 1
 
 
-def test_ci_workflow_narrow_pr_trigger_and_concurrency_hardening() -> None:
+def test_ci_workflow_pr_trigger_types_and_pr_only_cancel_in_progress() -> None:
     ci = _load_yaml_mapping(".github/workflows/ci.yml")
     triggers = ci.get(True) or ci["on"]
     assert triggers["push"] == {"branches": ["main"]}

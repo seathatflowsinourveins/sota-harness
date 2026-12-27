@@ -109,9 +109,10 @@ valid_sha_field(field) if {
 # Keyed by field name rather than numeric value because OPA memoizes function calls by numeric
 # equality (0 == 0.0), which would mask float spellings when another field holds the same integer.
 # json.marshal preserves the exact JSON numeric token ("0" vs "0.0" vs "1e0" vs "-0").
-# Note: OPA `eval --stdin-input` falls back to YAML decoding on non-JSON input (which normalizes
-# floats like `1.0` and silently drops earlier duplicate JSON keys); CLI callers must pre-validate
-# strict duplicate-key-free RFC 8259 JSON via `jq` as documented in ADR-0008.
+# Note: OPA `eval --stdin-input` falls back to YAML decoding on non-JSON input (normalizing floats
+# like `1.0` when comments or non-RFC-8259 numeric tokens such as `01`/`00`/`+1`/`1.` are present)
+# and silently drops earlier duplicate JSON keys; CLI callers must pipe one immutable strict
+# RFC 8259 duplicate-key-free JSON byte stream into `opa eval` via `python3 -I` as in ADR-0008.
 strict_nonneg_int_field(field) if {
 	is_object(input)
 	val := input[field]
