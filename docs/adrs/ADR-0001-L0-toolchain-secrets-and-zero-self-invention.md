@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-26
+date: 2026-12-27
 layer: L0
 ---
 
@@ -32,9 +32,9 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
   - On macOS, `uv` `0.14.0` [trusts the system certificate store](https://github.com/astral-sh/uv/releases/tag/0.14.0) by default instead of its bundled Mozilla roots. On Linux it still uses the bundled roots. Nothing here overrides that. If a Mac reports a certificate error, `UV_TLS_CA_STORE=bundled` restores the old behavior.
   - `uv` `0.14.0` stops with an error if `exclude-newer` in `pyproject.toml` is invalid. Before, it only warned and ignored the `uv` settings in that file, so a typo could drop the 7-day cutoff.
 - **`fnox` (`1.54.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. `age` `1.4.0` makes `age-keygen` create post-quantum `age1pq1...` keys by default, and `fnox` `1.54.0` [supports them](https://github.com/jdx/fnox/blob/v1.54.0/docs/providers/age.md) (`age` crate `0.13`). A round trip of `fnox set` and `fnox get` with such a key passed in a temporary directory on `2026-12-26` UTC.
-- **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.59.0`, `CC0-1.0`)** reading `justfile`.
+- **`prek` (`0.6.1`)** reading `.pre-commit-config.yaml` and **`just` (`1.60.0`, `CC0-1.0`)** reading `justfile`.
 - **`yq` (`4.55.1`)** converting YAML and TOML to JSON for the OPA and `jq` checks in CI.
-- **License exception for `just`:** `just` `1.59.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. It [grants no patent rights](https://github.com/casey/just/blob/1.59.0/LICENSE) (section 4a). The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
+- **License exception for `just`:** `just` `1.60.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. It [grants no patent rights](https://github.com/casey/just/blob/1.60.0/LICENSE) (section 4a). The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
 - **Hard Rule:** `0` tracked non-test scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`, tracked `#!` shebang files, and `100755` executables), and `0` tracked symlinks anywhere, including `tests/`.
 - **Local `prek` hooks (`.pre-commit-config.yaml`) are fast defense-in-depth, not the full lock.** They catch the `12` banned script extensions (case-insensitive, including symlinks via `types: []`), working-tree executables, tracked symlinks everywhere (including `tests/`), and non-executable files classified as `text` by `prek` that start with `#!`. They miss binary files that start with `#!`, and `prek run --all-files` also misses an executable bit set only in the index (`git add --chmod=+x`) or a `#!` present only in the staged blob, because the executable filter and the `#!` check read the working tree.
 - **The authoritative fail-closed lock reads the git index** (`git ls-files -s -z` and raw blobs), so it also catches all three of those cases. It runs in `.github/workflows/ci.yml` (whose file list OPA `policy/sota_harness.rego` evaluates) and in `tests/test_harness_contracts.py`.
@@ -43,6 +43,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
   - Retain the explicit per-run `sha256sum` verification for the standalone `opa` binary in `.github/workflows/ci.yml` (`lines 63-69`); `mise-action` retains its default cache for `mise`-managed `L0` tools, and `mise lock --check` verifies lock entries rather than installed artifacts (see the cache limitation above and [`mise.lock` semantics](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md#L737-L745)).
   - Retain directory-wide `ruff` (`tests/`, including `.pyi` stubs that [`prek` classifies separately from `.py`](https://github.com/j178/prek/blob/v0.6.1/crates/prek-identify/src/tags.rs#L871-L874)), post-build `gitleaks`, and git-index enforcement in `.github/workflows/ci.yml`. Working-tree `prek` hooks cannot replace index checks (for example, UTF-8 `#!` blobs checked out with `working-tree-encoding=UTF-16LE`, or [`forbid-new-submodules`](https://github.com/j178/prek/blob/v0.6.1/crates/prek/src/hooks/forbid_new_submodules.rs#L14-L41) defaulting to `git diff --cached`, empty on a clean CI checkout).
   - Do not add a separate `policy/cooldown.rego` until it enforces exact tool/repository/tag/asset/version release identity, complete coverage on partial lock inputs, strict exemption validation (owning layer, exact version, valid advisory ID, verified applicability, consistent publication/expiry timestamps), and explicit positive CI evaluation (`--fail 'data.sota.cooldown.allow = true'`, because an undefined `--fail-defined` query exits `0`).
+- **Updated 2026-12-27 UTC:** Bumped `just` `1.59.0` -> `1.60.0` after its `2026-12-27T03:39:28Z` 7-day cooldown completed (`0` advisories; verified live with `just --version` and full `just check`).
 
 ## Consequences
 
@@ -51,7 +52,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC, and the `just` rows below were re-checked on 2026-12-27 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
@@ -62,7 +63,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | No published advisory (`0` GitHub advisories, `0` OSV entries); adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | 2026-12-01T14:22:08Z | 2026-12-08T14:22:08Z | Latest release. `age-keygen` defaults to post-quantum keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.1) | MIT | `0.6.1` | 2026-12-07T08:24:33Z | 2026-12-14T08:24:33Z | No published advisory. |
-| [casey/just](https://github.com/casey/just/releases/tag/1.59.0) | CC0-1.0 | `1.59.0` | 2026-10-15T06:41:04Z | 2026-10-22T06:41:04Z | [Not OSI-approved](https://spdx.org/licenses/CC0-1.0.html). Accepted under the license exception above. |
+| [casey/just](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | `1.60.0` | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | [Not OSI-approved](https://spdx.org/licenses/CC0-1.0.html). Accepted under the license exception above. `0` GitHub advisories; replaces `dotenvy` with a recursive-descent parser and adds `set dry-run`. |
 | [mikefarah/yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | MIT | `4.55.1` | 2026-12-13T04:23:40Z | 2026-12-20T04:23:40Z | Latest release. Newer than the fixes for its [three advisories](https://github.com/mikefarah/yq/security/advisories) of November 2026. |
 | [astral-sh/python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) | MPL-2.0 | `3.13.18` | 2026-12-15T21:46:23Z | 2026-12-22T21:46:23Z | Latest build, `20261215`. CPython has open advisories, see below. MPL-2.0 covers the build project. The bundled CPython and libraries [keep their own licenses](https://github.com/astral-sh/python-build-standalone/blob/20261215/docs/running.rst). |
 
@@ -76,7 +77,7 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | `fnox` | `sha256:ce30a18f373b16e6a5eff53641fe223863589b13a5b572c6e12872cc8d33f9ce` | `sha256:6c15346867e441bf0e8cac2083e897b08c075f46ce9fb8162bad308e53b1521d` | checksum only |
 | `age` | `sha256:63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd` | `sha256:4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` | `github-attestations` |
 | `prek` | `sha256:4b227c3b6c6d0cba663971b1e0ad5a9c10eae0cc40bf5690778201e08be5c9b5` | `sha256:eb5fbb30a3e66f0c574dc2aa2459151809a47c5263f9979f20a9a991036441e8` | `github-attestations` |
-| `just` | `sha256:409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e` | `sha256:6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d` | checksum only |
+| `just` | `sha256:c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131` | `sha256:e106705404a9d8a6309378437503bc32d5e81c60afb194996ea8079f0936debd` | checksum only |
 | `yq` | `sha256:6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9` | `sha256:62907c8dd0e5b1679716271c7f9b1e21f09678f0a2d3b02cbad27d86b3189c13` | `cosign` |
 | `python` | `sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7` | `sha256:d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8` | `github-attestations` |
 
@@ -96,7 +97,6 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | [mise 2026.12.17](https://github.com/jdx/mise/releases/tag/v2026.12.17) | MIT | 2026-12-24T22:37:48Z | 2026-12-31T22:37:48Z | Wait. It is the next `mise` pin, because it fixes the advisories above. An earlier bump needs a `mise_security_patch_exemption` in `[layers.L0]` of `UPSTREAM_MANIFEST.toml`. |
 | [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Wait. No published advisory; blocks macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
 | [prek 0.6.2](https://github.com/j178/prek/releases/tag/v0.6.2) | MIT | 2026-12-21T05:40:05Z | 2026-12-28T05:40:05Z | Wait. Its notes name no security fix. |
-| [just 1.60.0](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | Wait. Its notes name no security fix, and it replaces the `.env` parser. |
 | [mise 2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18) | MIT | 2026-12-25T10:46:39Z | 2027-01-01T10:46:39Z | Wait. Checked 2026-12-26 UTC (`published_at + 604800s`). |
 | [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2026-12-26 UTC (`published_at + 604800s`). |
 
