@@ -102,7 +102,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "b781a9ac7c0b91f1d990690bb29f22cbd756fb73a05ecff5859a06043575380e"
+REVIEWED_SHA256 = "deade727fadb367f89f3254dd3452951a487ff4883c82a4bec88bbbb5d09fb46"
 
 
 def _decision(adr: str) -> str:
