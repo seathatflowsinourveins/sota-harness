@@ -1575,7 +1575,7 @@ agents = [
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.83.0" },
 ]
 dev = [
-    { name = "hypothesis", specifier = ">=6.177.1" },
+    { name = "hypothesis", specifier = ">=6.177.1,!=6.179.*,!=6.180.*,!=6.181.*,!=6.182.0,!=6.182.1" },
     { name = "packaging", specifier = ">=26.4" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pytest", specifier = ">=9.2.0" },
