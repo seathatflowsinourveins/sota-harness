@@ -6,6 +6,8 @@ window_ns := ((((7 * 24) * 60) * 60) * 1000) * 1000000
 
 now_ns := time.now_ns()
 
+evaluation_year := time.date(now_ns)[0]
+
 required_platforms := {"platforms.linux-x64", "platforms.macos-arm64"}
 
 pypi_registry := "https://pypi.org/simple"
@@ -14,15 +16,18 @@ pypi_file_url_re := `^https://files\.pythonhosted\.org/packages/[A-Za-z0-9._/%+-
 
 github_release_url_re := `^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/download/([A-Za-z0-9._+-]+)/([A-Za-z0-9._+-]+)$`
 
+github_asset_api_url_re := `^https://api\.github\.com/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/assets/([1-9][0-9]*)$`
+
 sha256_checksum_re := `^sha256:[0-9a-f]{64}$`
 
 version_re := `^[0-9]+\.[0-9]+\.[0-9]+$`
 
 python_build_tag_re := `^(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$`
 
-cve_re := `^CVE-(?:1999|20[0-9]{2})-[0-9]{4,}$`
+# Official CVE ID syntax: 4-digit zero-padded sequence or 5+ digits without a leading zero; CVE-YYYY-0000 forbidden.
+cve_re := `^CVE-(1999|20[0-9]{2})-([0-9]{4}|[1-9][0-9]{4,})$`
 
-cve_all_zero_re := `^CVE-[0-9]{4}-0+$`
+cve_all_zero_re := `^CVE-[0-9]{4}-0000$`
 
 ghsa_re := `^GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}$`
 
@@ -30,7 +35,22 @@ utc_ts_re := `^(19[7-9][0-9]|20[0-9]{2}|21[0-9]{2}|22[0-5][0-9])-(0[1-9]|1[0-2])
 
 exemption_ts_re := `^(19[7-9][0-9]|20[0-9]{2}|21[0-9]{2}|22[0-5][0-9])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z$`
 
-placeholder_applicability_re := `^(?i)(?:tbd|todo|n/?a|none|null|unknown|pending|placeholder|unverified)(?:\b|$)`
+placeholder_phrase_re := `(?i)(?:^|[^a-z0-9])(?:not\s+applicable|not\s+yet|unverified|to\s+be\s+determined|pending|unknown|tbd|todo|n/a|placeholder|awaiting|none)(?:[^a-z0-9]|$)`
+
+repo_surface_tokens := {
+	"mise.toml",
+	"mise.lock",
+	"uv.lock",
+	"pyproject.toml",
+	"justfile",
+	".pre-commit-config.yaml",
+	".github/workflows/ci.yml",
+	".github/workflows/pages.yml",
+	"policy/",
+	"tests/",
+	"configs/",
+	"UPSTREAM_MANIFEST.toml",
+}
 
 allowed_exemption_keys := {
 	"version",
@@ -39,6 +59,8 @@ allowed_exemption_keys := {
 	"cves_fixed",
 	"ghsas_fixed",
 	"verified_applicability",
+	"affected_surface",
+	"advisory_url",
 }
 
 # Canonical release identity map for every L0/L7 tool (18 mise.lock tools + manifest-pinned mise).
@@ -251,13 +273,35 @@ tool_specs := {
 	},
 }
 
+# Canonical manifest-pinned Python packages across L3_L4, L5, L7, L8, and L9 that MUST exist in uv.lock.
+manifest_python_pin_specs := {
+	"alembic": {"layer": "L9", "manifest_key": "alembic"},
+	"dbos": {"layer": "L3_L4", "manifest_key": "dbos"},
+	"hypothesis": {"layer": "L8", "manifest_key": "hypothesis"},
+	"inspect-ai": {"layer": "L8", "manifest_key": "inspect_ai"},
+	"mcp": {"layer": "L5", "manifest_key": "mcp"},
+	"mlflow-skinny": {"layer": "L9", "manifest_key": "mlflow_skinny"},
+	"openai": {"layer": "L8", "manifest_key": "openai"},
+	"opentelemetry-api": {"layer": "L9", "manifest_key": "opentelemetry_api"},
+	"opentelemetry-sdk": {"layer": "L9", "manifest_key": "opentelemetry_sdk"},
+	"pydantic-ai-slim": {"layer": "L3_L4", "manifest_key": "pydantic_ai_slim"},
+	"pytest": {"layer": "L8", "manifest_key": "pytest"},
+	"pytest-xdist": {"layer": "L8", "manifest_key": "pytest_xdist"},
+	"ruff": {"layer": "L7", "manifest_key": "ruff"},
+	"sqlalchemy": {"layer": "L9", "manifest_key": "sqlalchemy"},
+	"ty": {"layer": "L7", "manifest_key": "ty"},
+	"zensical": {"layer": "L9", "manifest_key": "zensical"},
+}
+
+canonical_locked_tools := {tool | some tool, spec in tool_specs; spec.locked}
+
 default allow := false
 
 allow if {
 	is_object(input)
 	is_object(input.mise)
 	is_object(input.mise.tools)
-	count(input.mise.tools) > 0
+	count(input.mise.tools) == count(canonical_locked_tools)
 	is_object(input.uv)
 	is_array(input.uv.package)
 	count(input.uv.package) > 0
@@ -267,15 +311,15 @@ allow if {
 	is_object(input.manifest.layers)
 	is_object(input.manifest.layers.L0)
 	is_object(input.manifest.layers.L0.pins)
-	count(input.manifest.layers.L0.pins) > 0
 	is_object(input.manifest.layers.L7)
 	is_object(input.manifest.layers.L7.pins)
-	count(input.manifest.layers.L7.pins) > 0
-	count(required_releases) > 0
-	count(dated_releases) == count(required_releases)
-	count(locked_artifacts) > 0
+	is_object(object.get(input, "advisory_records", null))
+	count(required_releases) == count(tool_specs)
+	count(dated_releases) == count(tool_specs)
+	count(locked_artifacts) == count(canonical_locked_tools) * count(required_platforms)
 	count(verified_artifacts) == count(locked_artifacts)
-	count(registry_packages) > 0
+	count(virtual_roots) == 1
+	count(registry_packages) >= count(manifest_python_pin_specs)
 	count(python_files) > 0
 	count(deny) == 0
 }
@@ -325,8 +369,10 @@ valid_python_build_tag(tag) if {
 
 valid_cve(id) if {
 	is_string(id)
-	regex.match(cve_re, id)
+	m := regex.find_all_string_submatch_n(cve_re, id, 1)[0]
 	not regex.match(cve_all_zero_re, id)
+	cve_year := to_number(m[1])
+	cve_year <= evaluation_year
 }
 
 valid_ghsa(id) if {
@@ -337,8 +383,75 @@ valid_ghsa(id) if {
 valid_applicability(val) if {
 	is_string(val)
 	trimmed := trim_space(val)
-	count(trimmed) >= 12
-	not regex.match(placeholder_applicability_re, trimmed)
+	count(trimmed) >= 16
+	not regex.match(placeholder_phrase_re, trimmed)
+}
+
+valid_affected_surface(val) if {
+	is_string(val)
+	trimmed := trim_space(val)
+	count(trimmed) >= 4
+	not regex.match(placeholder_phrase_re, trimmed)
+	some token in repo_surface_tokens
+	contains(trimmed, token)
+}
+
+valid_advisory_url(tool, ex) if {
+	url := object.get(ex, "advisory_url", null)
+	is_string(url)
+	ghsas := object.get(ex, "ghsas_fixed", [])
+	is_array(ghsas)
+	some id in ghsas
+	valid_ghsa(id)
+	url == sprintf("https://github.com/%s/security/advisories/%s", [tool_specs[tool].repo, id])
+}
+
+valid_advisory_url(tool, ex) if {
+	tool_specs[tool]
+	url := object.get(ex, "advisory_url", null)
+	is_string(url)
+	ghsas := object.get(ex, "ghsas_fixed", [])
+	is_array(ghsas)
+	some id in ghsas
+	valid_ghsa(id)
+	url == sprintf("https://github.com/advisories/%s", [id])
+}
+
+valid_advisory_url(tool, ex) if {
+	tool_specs[tool]
+	url := object.get(ex, "advisory_url", null)
+	is_string(url)
+	cves := object.get(ex, "cves_fixed", [])
+	is_array(cves)
+	some id in cves
+	valid_cve(id)
+	url in {
+		sprintf("https://www.cve.org/CVERecord?id=%s", [id]),
+		sprintf("https://nvd.nist.gov/vuln/detail/%s", [id]),
+	}
+}
+
+valid_cve_advisory_record(id) if {
+	recs := object.get(input, "advisory_records", null)
+	is_object(recs)
+	rec := object.get(recs, id, null)
+	is_object(rec)
+	object.get(rec, "id", null) == id
+	object.get(rec, "status", null) == "PUBLISHED"
+	object.get(rec, "rejected", true) == false
+	object.get(rec, "withdrawn", true) == false
+}
+
+valid_ghsa_advisory_record(tool, id) if {
+	recs := object.get(input, "advisory_records", null)
+	is_object(recs)
+	rec := object.get(recs, id, null)
+	is_object(rec)
+	object.get(rec, "id", null) == id
+	object.get(rec, "repo", null) == tool_specs[tool].repo
+	object.get(rec, "status", null) == "PUBLISHED"
+	object.get(rec, "rejected", true) == false
+	object.get(rec, "withdrawn", true) == false
 }
 
 valid_cooldown_days if {
@@ -389,10 +502,64 @@ tag_matches(tool, version, tag) if {
 	tag == expected_tag(tool, version)
 }
 
+norm_py_name(name) := regex.replace(lower(name), `[-_.]+`, "_")
+
+norm_py_version(ver) := regex.replace(lower(ver), `[-_]+`, "_")
+
+url_filename(url) := parts[count(parts) - 1] if {
+	is_string(url)
+	parts := split(url, "/")
+	count(parts) > 0
+}
+
+valid_wheel_build_tag(parts) if {
+	count(parts) == 5
+}
+
+valid_wheel_build_tag(parts) if {
+	count(parts) == 6
+	regex.match(`^[0-9][A-Za-z0-9_.]*$`, parts[2])
+}
+
+valid_wheel_filename(pkg_name, pkg_ver, file) if {
+	endswith(file, ".whl")
+	stem := trim_suffix(file, ".whl")
+	parts := split(stem, "-")
+	valid_wheel_build_tag(parts)
+	every part in parts {
+		part != ""
+	}
+	norm_py_name(parts[0]) == norm_py_name(pkg_name)
+	norm_py_version(parts[1]) == norm_py_version(pkg_ver)
+}
+
+sdist_stem(file) := trim_suffix(file, ".tar.gz") if {
+	endswith(file, ".tar.gz")
+} else := trim_suffix(file, ".zip") if {
+	endswith(file, ".zip")
+}
+
+valid_sdist_filename(pkg_name, pkg_ver, file) if {
+	stem := sdist_stem(file)
+	parts := split(stem, "-")
+	count(parts) >= 2
+	file_ver := parts[count(parts) - 1]
+	file_name := concat("-", array.slice(parts, 0, count(parts) - 1))
+	file_name != ""
+	file_ver != ""
+	norm_py_name(file_name) == norm_py_name(pkg_name)
+	norm_py_version(file_ver) == norm_py_version(pkg_ver)
+}
+
 # --- Top-level shape checks (fail closed) ---
 
 deny contains "input must be a JSON object" if {
 	not is_object(input)
+}
+
+deny contains "missing required object field: advisory_records" if {
+	is_object(input)
+	not is_object(object.get(input, "advisory_records", null))
 }
 
 deny contains "missing required object field: mise" if {
@@ -447,28 +614,30 @@ deny contains "missing required object field: manifest.layers" if {
 
 deny contains sprintf("missing required manifest layer object: layers.%s", [layer]) if {
 	is_object(input.manifest.layers)
-	some layer in {"L0", "L7"}
+	some layer in {"L0", "L3_L4", "L5", "L7", "L8", "L9"}
 	not is_object(object.get(input.manifest.layers, layer, null))
 }
 
 deny contains sprintf("missing required manifest pins object: layers.%s.pins", [layer]) if {
-	some layer in {"L0", "L7"}
+	some layer in {"L0", "L3_L4", "L5", "L7", "L8", "L9"}
 	is_object(input.manifest.layers[layer])
 	not is_object(object.get(input.manifest.layers[layer], "pins", null))
 }
 
-deny contains sprintf("manifest layers.%s.pins must be non-empty", [layer]) if {
-	some layer in {"L0", "L7"}
-	is_object(input.manifest.layers[layer].pins)
-	count(input.manifest.layers[layer].pins) == 0
+# --- Full canonical manifest <-> mise.lock inventory checks (P1-04) ---
+
+deny contains sprintf("missing required canonical manifest pin: layers.%s.pins.%s", [spec.layer, spec.manifest_key]) if {
+	some _, spec in tool_specs
+	spec.manifest_key != ""
+	is_object(input.manifest.layers[spec.layer].pins)
+	not spec.manifest_key in object.keys(input.manifest.layers[spec.layer].pins)
 }
 
-deny contains "missing required manifest pin: layers.L0.pins.mise" if {
-	is_object(input.manifest.layers.L0.pins)
-	not "mise" in object.keys(input.manifest.layers.L0.pins)
+deny contains sprintf("required canonical tool %s missing from mise.lock", [tool]) if {
+	is_object(input.mise.tools)
+	some tool in canonical_locked_tools
+	not tool in object.keys(input.mise.tools)
 }
-
-# --- Bidirectional manifest <-> mise.lock completeness checks ---
 
 deny contains sprintf("unrecognized manifest pin: layers.%s.pins.%s", [layer, key]) if {
 	some layer in {"L0", "L7"}
@@ -489,22 +658,6 @@ valid_version_string(v) if {
 	regex.match(version_re, v)
 }
 
-deny contains sprintf("manifest pin layers.%s.pins.%s (%s %s) missing from mise.lock", [layer, key, tool, pin]) if {
-	is_object(input.mise.tools)
-	some layer in {"L0", "L7"}
-	is_object(input.manifest.layers[layer].pins)
-	some key, pin in input.manifest.layers[layer].pins
-	tool := manifest_pin_to_tool[layer][key]
-	tool_specs[tool].locked
-	not input.mise.tools[tool]
-}
-
-deny contains "required tool python missing from mise.lock" if {
-	is_object(input.mise.tools)
-	count(input.mise.tools) > 0
-	not input.mise.tools.python
-}
-
 deny contains sprintf("unrecognized tool in mise.lock: %s", [tool]) if {
 	is_object(input.mise.tools)
 	some tool, _ in input.mise.tools
@@ -516,16 +669,6 @@ deny contains sprintf("manifest-only tool %s must not appear in mise.lock", [too
 	some tool, _ in input.mise.tools
 	tool_specs[tool]
 	not tool_specs[tool].locked
-}
-
-deny contains sprintf("mise.lock tool %s is missing from manifest layers.%s.pins.%s", [tool, spec.layer, spec.manifest_key]) if {
-	is_object(input.mise.tools)
-	some tool, _ in input.mise.tools
-	spec := tool_specs[tool]
-	spec.locked
-	spec.manifest_key != ""
-	is_object(input.manifest.layers[spec.layer].pins)
-	not input.manifest.layers[spec.layer].pins[spec.manifest_key]
 }
 
 deny contains sprintf("mise.lock tool %s must have exactly 1 entry", [tool]) if {
@@ -576,7 +719,7 @@ deny contains sprintf("%s: unexpected platform %s in mise.lock", [tool, key]) if
 	not key in required_platforms
 }
 
-# --- Release identity agreement for every locked artifact ---
+# --- Release identity agreement for every locked artifact (P1-01 & P1-06) ---
 
 locked_artifacts contains artifact if {
 	some tool, entry in locked_entries
@@ -590,6 +733,8 @@ locked_artifacts contains artifact if {
 		"platform": plat,
 		"url": object.get(platform_obj, "url", null),
 		"checksum": object.get(platform_obj, "checksum", null),
+		"has_url_api": "url_api" in object.keys(platform_obj),
+		"url_api": object.get(platform_obj, "url_api", null),
 	}
 }
 
@@ -609,9 +754,21 @@ valid_github_release_url(url) if {
 	not contains(url, "..")
 }
 
+valid_github_asset_api_url(tool, url_api) if {
+	is_string(url_api)
+	m := regex.find_all_string_submatch_n(github_asset_api_url_re, url_api, 1)[0]
+	m[1] == tool_specs[tool].repo
+}
+
 deny contains sprintf("%s %s %s: URL is not a canonical GitHub release download URL", [a.tool, a.version, a.platform]) if {
 	some a in locked_artifacts
 	not valid_github_release_url(a.url)
+}
+
+deny contains sprintf("%s %s %s: url_api %v is not a canonical GitHub asset API URL for %s", [a.tool, a.version, a.platform, a.url_api, tool_specs[a.tool].repo]) if {
+	some a in locked_artifacts
+	a.has_url_api
+	not valid_github_asset_api_url(a.tool, a.url_api)
 }
 
 url_parts[a] := {"repo": m[1], "tag": m[2], "asset": m[3]} if {
@@ -647,9 +804,19 @@ deny contains sprintf("python: platform build tags disagree: %v", [python_build_
 	count(python_build_tags) > 1
 }
 
+url_api_static_ok(a) if {
+	not a.has_url_api
+}
+
+url_api_static_ok(a) if {
+	a.has_url_api
+	valid_github_asset_api_url(a.tool, a.url_api)
+}
+
 parsed_artifacts contains pa if {
 	some a, parts in url_parts
 	valid_sha256_checksum(a.checksum)
+	url_api_static_ok(a)
 	parts.repo == tool_specs[a.tool].repo
 	tag_matches(a.tool, a.version, parts.tag)
 	parts.asset == expected_asset(a.tool, a.platform, a.version, parts.tag)
@@ -659,6 +826,8 @@ parsed_artifacts contains pa if {
 		"platform": a.platform,
 		"url": a.url,
 		"checksum": a.checksum,
+		"has_url_api": a.has_url_api,
+		"url_api": a.url_api,
 		"repo": parts.repo,
 		"tag": parts.tag,
 		"asset": parts.asset,
@@ -801,6 +970,14 @@ deny contains sprintf("%s %s %s: locked checksum %s does not match GitHub asset 
 	object.get(gh_asset, "digest", null) != pa.checksum
 }
 
+deny contains sprintf("%s %s %s: locked url_api %s does not match GitHub asset url %v", [pa.tool, pa.version, pa.platform, pa.url_api, object.get(gh_asset, "url", null)]) if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	pa.has_url_api
+	gh_asset := assets[0]
+	object.get(gh_asset, "url", null) != pa.url_api
+}
+
 deny contains sprintf("%s %s %s: GitHub asset %s has missing or invalid updated_at timestamp", [pa.tool, pa.version, pa.platform, pa.asset]) if {
 	some pa, assets in matched_gh_assets
 	count(assets) == 1
@@ -808,10 +985,25 @@ deny contains sprintf("%s %s %s: GitHub asset %s has missing or invalid updated_
 	not valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
 }
 
+deny contains sprintf("%s %s (%s@%s): published_at %s is in the future", [r.tool, r.version, r.repo, r.tag, time.format(ns)]) if {
+	some r, ns in published_ns
+	ns > now_ns
+}
+
 deny contains sprintf("%s %s (%s@%s): published %s, cooled %s", [r.tool, r.version, r.repo, r.tag, time.format(ns), time.format(ns + window_ns)]) if {
 	some r, ns in published_ns
+	ns <= now_ns
 	now_ns < ns + window_ns
 	not valid_exemption(r)
+}
+
+deny contains sprintf("%s %s %s: GitHub asset updated_at %s is in the future", [pa.tool, pa.version, pa.platform, time.format(asset_ns)]) if {
+	some pa, assets in matched_gh_assets
+	count(assets) == 1
+	gh_asset := assets[0]
+	valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
+	asset_ns := time.parse_rfc3339_ns(gh_asset.updated_at)
+	asset_ns > now_ns
 }
 
 deny contains sprintf("%s %s %s: asset updated %s, cooled %s", [pa.tool, pa.version, pa.platform, time.format(asset_ns), time.format(asset_ns + window_ns)]) if {
@@ -820,8 +1012,18 @@ deny contains sprintf("%s %s %s: asset updated %s, cooled %s", [pa.tool, pa.vers
 	gh_asset := assets[0]
 	valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
 	asset_ns := time.parse_rfc3339_ns(gh_asset.updated_at)
+	asset_ns <= now_ns
 	now_ns < asset_ns + window_ns
 	not valid_asset_exemption(release_of(pa), asset_ns)
+}
+
+url_api_live_ok(pa, _) if {
+	not pa.has_url_api
+}
+
+url_api_live_ok(pa, gh_asset) if {
+	pa.has_url_api
+	object.get(gh_asset, "url", null) == pa.url_api
 }
 
 verified_artifacts contains pa if {
@@ -829,12 +1031,15 @@ verified_artifacts contains pa if {
 	count(assets) == 1
 	gh_asset := assets[0]
 	object.get(gh_asset, "digest", null) == pa.checksum
+	url_api_live_ok(pa, gh_asset)
 	valid_utc_timestamp(object.get(gh_asset, "updated_at", null))
 	asset_ns := time.parse_rfc3339_ns(gh_asset.updated_at)
+	asset_ns <= now_ns
 	asset_cooled_or_exempt(release_of(pa), asset_ns)
 }
 
 asset_cooled_or_exempt(_, asset_ns) if {
+	asset_ns <= now_ns
 	now_ns >= asset_ns + window_ns
 }
 
@@ -842,7 +1047,7 @@ asset_cooled_or_exempt(r, asset_ns) if {
 	valid_asset_exemption(r, asset_ns)
 }
 
-# --- Strict L0/L7 security patch exemption validation ---
+# --- Strict L0/L7 security patch exemption validation (P1-01, P1-02, P1-03) ---
 
 exemption_cves_valid(ex) if {
 	not "cves_fixed" in object.keys(ex)
@@ -868,6 +1073,19 @@ exemption_ghsas_valid(ex) if {
 	}
 }
 
+exemption_advisory_records_valid(tool, ex) if {
+	cves := object.get(ex, "cves_fixed", [])
+	ghsas := object.get(ex, "ghsas_fixed", [])
+	is_array(cves)
+	is_array(ghsas)
+	every id in cves {
+		valid_cve_advisory_record(id)
+	}
+	every id in ghsas {
+		valid_ghsa_advisory_record(tool, id)
+	}
+}
+
 exemption_advisory_count(ex) := n if {
 	cves := object.get(ex, "cves_fixed", [])
 	ghsas := object.get(ex, "ghsas_fixed", [])
@@ -890,20 +1108,25 @@ valid_exemption(r) if {
 	pub_ns := time.parse_rfc3339_ns(ex.published_utc)
 	end_ns := time.parse_rfc3339_ns(ex.cooldown_complete_utc)
 	pub_ns <= now_ns
+	now_ns < end_ns
 	pub_ns == published_ns[r]
 	end_ns == pub_ns + window_ns
 	exemption_cves_valid(ex)
 	exemption_ghsas_valid(ex)
 	exemption_advisory_count(ex) > 0
+	exemption_advisory_records_valid(r.tool, ex)
 	valid_applicability(object.get(ex, "verified_applicability", null))
+	valid_affected_surface(object.get(ex, "affected_surface", null))
+	valid_advisory_url(r.tool, ex)
 }
 
 valid_asset_exemption(r, asset_ns) if {
 	valid_exemption(r)
+	asset_ns <= now_ns
 	asset_ns <= published_ns[r] + window_ns
 }
 
-# Reject misplaced, unknown, or malformed L0/L7 exemptions even on cooled releases.
+# Reject misplaced, unknown, expired, or malformed L0/L7 exemptions fail-closed.
 deny contains sprintf("mislayered security patch exemption %s in layers.%s (owning layer is %s)", [key, layer, tool_specs[tool].layer]) if {
 	is_object(input.manifest.layers)
 	some layer, layer_obj in input.manifest.layers
@@ -975,6 +1198,13 @@ deny contains sprintf("exemption layers.%s.%s cooldown_complete_utc must equal p
 	time.parse_rfc3339_ns(item.ex.cooldown_complete_utc) != time.parse_rfc3339_ns(item.ex.published_utc) + window_ns
 }
 
+deny contains sprintf("exemption layers.%s.%s expired at %s and must be removed", [item.layer, item.key, item.ex.cooldown_complete_utc]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	valid_exemption_timestamp(object.get(item.ex, "cooldown_complete_utc", null))
+	now_ns >= time.parse_rfc3339_ns(item.ex.cooldown_complete_utc)
+}
+
 deny contains sprintf("exemption layers.%s.%s published_utc %s does not match upstream published_at %s", [item.layer, item.key, item.ex.published_utc, time.format(ns)]) if {
 	some item in l0_l7_exemptions
 	is_object(item.ex)
@@ -1004,13 +1234,45 @@ deny contains sprintf("exemption layers.%s.%s must declare at least one valid CV
 	exemption_advisory_count(item.ex) == 0
 }
 
+deny contains sprintf("exemption layers.%s.%s lacks verified PUBLISHED primary advisory status for %s", [item.layer, item.key, id]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	cves := object.get(item.ex, "cves_fixed", [])
+	is_array(cves)
+	some id in cves
+	valid_cve(id)
+	not valid_cve_advisory_record(id)
+}
+
+deny contains sprintf("exemption layers.%s.%s lacks verified PUBLISHED primary advisory status for %s", [item.layer, item.key, id]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	ghsas := object.get(item.ex, "ghsas_fixed", [])
+	is_array(ghsas)
+	some id in ghsas
+	valid_ghsa(id)
+	not valid_ghsa_advisory_record(item.tool, id)
+}
+
 deny contains sprintf("exemption layers.%s.%s requires non-placeholder verified_applicability rationale", [item.layer, item.key]) if {
 	some item in l0_l7_exemptions
 	is_object(item.ex)
 	not valid_applicability(object.get(item.ex, "verified_applicability", null))
 }
 
-# --- uv.lock complete coverage & cooldown checks ---
+deny contains sprintf("exemption layers.%s.%s requires concrete affected_surface referencing a tracked repository surface", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not valid_affected_surface(object.get(item.ex, "affected_surface", null))
+}
+
+deny contains sprintf("exemption layers.%s.%s requires primary advisory_url matching a declared CVE/GHSA", [item.layer, item.key]) if {
+	some item in l0_l7_exemptions
+	is_object(item.ex)
+	not valid_advisory_url(item.tool, item.ex)
+}
+
+# --- uv.lock complete inventory, dependency-graph closure, PEP 427/625 identity & cooldown checks (P1-04 & P1-05) ---
 
 is_virtual_root(pkg) if {
 	is_object(pkg)
@@ -1042,6 +1304,19 @@ valid_uv_package_header(pkg) if {
 	is_object(object.get(pkg, "source", null))
 }
 
+virtual_roots := [pkg |
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	is_virtual_root(pkg)
+]
+
+deny contains sprintf("uv.lock must contain exactly 1 virtual root package (sota-harness), got %v", [count(virtual_roots)]) if {
+	is_array(input.uv.package)
+	count(input.uv.package) > 0
+	count(virtual_roots) != 1
+}
+
 deny contains sprintf("uv.lock package %s %s uses unsupported source: %v", [pkg.name, pkg.version, pkg.source]) if {
 	is_array(input.uv.package)
 	some pkg in input.uv.package
@@ -1057,10 +1332,151 @@ registry_packages contains pkg if {
 	is_registry_package(pkg)
 }
 
+uv_package_names contains pkg.name if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+}
+
+uv_package_versions contains {"name": pkg.name, "version": pkg.version} if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+}
+
 deny contains "uv.lock has no PyPI registry package" if {
 	is_array(input.uv.package)
 	count(input.uv.package) > 0
 	count(registry_packages) == 0
+}
+
+# Every manifest-pinned Python package from L3_L4, L5, L7, L8, L9 must exist in uv.lock with matching version.
+deny contains sprintf("missing required manifest Python pin: layers.%s.pins.%s", [spec.layer, spec.manifest_key]) if {
+	some _, spec in manifest_python_pin_specs
+	is_object(input.manifest.layers[spec.layer].pins)
+	pin := object.get(input.manifest.layers[spec.layer].pins, spec.manifest_key, null)
+	not non_empty_string(pin)
+}
+
+non_empty_string(s) if {
+	is_string(s)
+	trim_space(s) != ""
+}
+
+manifest_python_pkg_matches(pkg_name, pin) if {
+	some pkg in registry_packages
+	pkg.name == pkg_name
+	pkg.version == pin
+}
+
+deny contains sprintf("manifest-pinned Python package %s %s (layers.%s.pins.%s) missing from uv.lock", [pkg_name, pin, spec.layer, spec.manifest_key]) if {
+	some pkg_name, spec in manifest_python_pin_specs
+	is_object(input.manifest.layers[spec.layer].pins)
+	pin := object.get(input.manifest.layers[spec.layer].pins, spec.manifest_key, null)
+	non_empty_string(pin)
+	not manifest_python_pkg_matches(pkg_name, pin)
+}
+
+# Dependency-graph closure: every dependency declared by the virtual root or any package must exist in uv.lock.
+pkg_dep_edges(pkg) := edges if {
+	direct := [d |
+		is_array(object.get(pkg, "dependencies", null))
+		some d in pkg.dependencies
+	]
+	opt := [d |
+		is_object(object.get(pkg, "optional-dependencies", null))
+		some _, grp in pkg["optional-dependencies"]
+		is_array(grp)
+		some d in grp
+	]
+	dev := [d |
+		is_object(object.get(pkg, "dev-dependencies", null))
+		some _, grp in pkg["dev-dependencies"]
+		is_array(grp)
+		some d in grp
+	]
+	edges := array.concat(array.concat(direct, opt), dev)
+}
+
+deny contains sprintf("uv.lock package %s %s has malformed dependencies field", [pkg.name, pkg.version]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	"dependencies" in object.keys(pkg)
+	not is_array(pkg.dependencies)
+}
+
+deny contains sprintf("uv.lock package %s %s has malformed optional-dependencies or dev-dependencies field", [pkg.name, pkg.version]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	some field in {"optional-dependencies", "dev-dependencies"}
+	field in object.keys(pkg)
+	not valid_dep_group_map(pkg[field])
+}
+
+valid_dep_group_map(m) if {
+	is_object(m)
+	every _, grp in m {
+		is_array(grp)
+	}
+}
+
+deny contains sprintf("uv.lock package %s %s has malformed dependency edge: %v", [pkg.name, pkg.version, dep]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	some dep in pkg_dep_edges(pkg)
+	not valid_dep_edge(dep)
+}
+
+valid_dep_edge(dep) if {
+	is_object(dep)
+	non_empty_string(object.get(dep, "name", null))
+}
+
+deny contains sprintf("uv.lock package %s %s references unresolved dependency %s", [pkg.name, pkg.version, dep.name]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	some dep in pkg_dep_edges(pkg)
+	valid_dep_edge(dep)
+	not dep.name in uv_package_names
+}
+
+deny contains sprintf("uv.lock package %s %s references unresolved dependency %s==%s", [pkg.name, pkg.version, dep.name, dep.version]) if {
+	is_array(input.uv.package)
+	some pkg in input.uv.package
+	valid_uv_package_header(pkg)
+	some dep in pkg_dep_edges(pkg)
+	valid_dep_edge(dep)
+	non_empty_string(object.get(dep, "version", null))
+	not {"name": dep.name, "version": dep.version} in uv_package_versions
+}
+
+deny contains sprintf("uv.lock virtual root metadata.requires-dev references unresolved dependency %s", [dep.name]) if {
+	count(virtual_roots) == 1
+	meta := object.get(virtual_roots[0], "metadata", {})
+	is_object(meta)
+	req_dev := object.get(meta, "requires-dev", {})
+	is_object(req_dev)
+	some _, grp in req_dev
+	is_array(grp)
+	some dep in grp
+	valid_dep_edge(dep)
+	not dep.name in uv_package_names
+}
+
+root_dep_names contains dep.name if {
+	count(virtual_roots) == 1
+	some dep in pkg_dep_edges(virtual_roots[0])
+	valid_dep_edge(dep)
+}
+
+deny contains sprintf("uv.lock virtual root sota-harness does not reference manifest-pinned Python package %s", [pkg_name]) if {
+	count(virtual_roots) == 1
+	some pkg_name, _ in manifest_python_pin_specs
+	not pkg_name in root_dep_names
 }
 
 deny contains sprintf("uv.lock registry package %s %s has non-array wheels field", [pkg.name, pkg.version]) if {
@@ -1082,11 +1498,11 @@ deny contains sprintf("uv.lock registry package %s %s has non-object sdist field
 	not is_object(pkg.sdist)
 }
 
-pkg_wheels(pkg) := [w | some w in pkg.wheels; is_object(w)] if {
+pkg_wheels(pkg) := [{"kind": "wheel", "obj": w} | some w in pkg.wheels; is_object(w)] if {
 	is_array(object.get(pkg, "wheels", null))
 } else := []
 
-pkg_sdists(pkg) := [pkg.sdist] if {
+pkg_sdists(pkg) := [{"kind": "sdist", "obj": pkg.sdist}] if {
 	is_object(object.get(pkg, "sdist", null))
 } else := []
 
@@ -1100,13 +1516,14 @@ deny contains sprintf("uv.lock registry package %s %s has neither wheels nor sdi
 python_files contains {
 	"name": pkg.name,
 	"version": pkg.version,
+	"kind": entry.kind,
 	"idx": idx,
-	"url": object.get(f, "url", null),
-	"hash": object.get(f, "hash", null),
-	"time": object.get(f, "upload-time", null),
+	"url": object.get(entry.obj, "url", null),
+	"hash": object.get(entry.obj, "hash", null),
+	"time": object.get(entry.obj, "upload-time", null),
 } if {
 	some pkg in registry_packages
-	some idx, f in pkg_artifact_objects(pkg)
+	some idx, entry in pkg_artifact_objects(pkg)
 }
 
 deny contains "uv.lock has no registry file" if {
@@ -1120,22 +1537,38 @@ valid_pypi_file_url(url) if {
 	not contains(url, "..")
 }
 
-deny contains sprintf("%s %s: uv.lock artifact URL is not a canonical PyPI files.pythonhosted.org URL: %v", [f.name, f.version, f.url]) if {
+deny contains sprintf("%s %s (%s): uv.lock artifact URL is not a canonical PyPI files.pythonhosted.org URL: %v", [f.name, f.version, f.kind, f.url]) if {
 	some f in python_files
 	not valid_pypi_file_url(f.url)
 }
 
-deny contains sprintf("%s %s: uv.lock artifact has missing or invalid sha256 hash", [f.name, f.version]) if {
+deny contains sprintf("%s %s: wheel URL filename %s does not match PEP 427 package/version identity", [f.name, f.version, file]) if {
+	some f in python_files
+	f.kind == "wheel"
+	valid_pypi_file_url(f.url)
+	file := url_filename(f.url)
+	not valid_wheel_filename(f.name, f.version, file)
+}
+
+deny contains sprintf("%s %s: sdist URL filename %s does not match PEP 625 package/version identity", [f.name, f.version, file]) if {
+	some f in python_files
+	f.kind == "sdist"
+	valid_pypi_file_url(f.url)
+	file := url_filename(f.url)
+	not valid_sdist_filename(f.name, f.version, file)
+}
+
+deny contains sprintf("%s %s (%s): uv.lock artifact has missing or invalid sha256 hash", [f.name, f.version, f.kind]) if {
 	some f in python_files
 	not valid_sha256_checksum(f.hash)
 }
 
-deny contains sprintf("%s %s: uv.lock artifact has missing or invalid upload-time: %v", [f.name, f.version, f.time]) if {
+deny contains sprintf("%s %s (%s): uv.lock artifact has missing or invalid upload-time: %v", [f.name, f.version, f.kind, f.time]) if {
 	some f in python_files
 	not valid_utc_timestamp(f.time)
 }
 
-deny contains sprintf("%s %s: uploaded %s, inside the 7-day window", [f.name, f.version, f.time]) if {
+deny contains sprintf("%s %s (%s): uploaded %s, inside the 7-day window", [f.name, f.version, f.kind, f.time]) if {
 	some f in python_files
 	valid_utc_timestamp(f.time)
 	now_ns < time.parse_rfc3339_ns(f.time) + window_ns
@@ -1147,6 +1580,7 @@ summary := {
 	"dated_releases": count(dated_releases),
 	"locked_artifacts": count(locked_artifacts),
 	"verified_artifacts": count(verified_artifacts),
+	"virtual_roots": count(virtual_roots),
 	"registry_packages": count(registry_packages),
 	"python_files": count(python_files),
 	"deny": count(deny),
