@@ -48,9 +48,52 @@ required_true_booleans := {
 
 required_nonneg_int_fields := {"p0", "p1", "fix_rounds"}
 
+replacement_required_int_fields := {
+	"inherited_fix_rounds",
+	"inherited_open_p0",
+	"inherited_open_p1",
+}
+
+replacement_only_fields := {
+	"inherited_fix_rounds",
+	"inherited_open_p0",
+	"inherited_open_p1",
+	"design_removed_verified_by_first_reviewer",
+}
+
+# Closed top-level receipt schema: unknown keys are explicitly denied so typos or unreviewed
+# attributes cannot slip through silently.
+allowed_input_keys := {
+	"head",
+	"sensor_head",
+	"reviewed_head",
+	"base",
+	"reviewed_base",
+	"authors",
+	"reviewer",
+	"reviewer_effort",
+	"read_only",
+	"cold_start",
+	"blind",
+	"linux_ci_passed",
+	"macos_ci_passed",
+	"local_sensors_passed",
+	"fix_rounds",
+	"p0",
+	"p1",
+	"verdict_comment",
+	"same_family_waiver_permitted",
+	"replaces_pr",
+	"inherited_fix_rounds",
+	"inherited_open_p0",
+	"inherited_open_p1",
+	"design_removed_verified_by_first_reviewer",
+}
+
 sha40_re := `^[0-9a-f]{40}$`
 
-verdict_header_re := `^Reviewer: ([A-Za-z]+) ([a-z0-9][a-z0-9._-]*) ([a-z]+) \| Author: ([^|]+) \| Head: ([0-9a-f]{40}) \| P0=(0|[1-9][0-9]*) P1=(0|[1-9][0-9]*)(?: P2=(?:0|[1-9][0-9]*))?$`
+# Exact REVIEW.md:13 first-line contract ending at P0=<n> P1=<n>; P2 details belong on later lines.
+verdict_header_re := `^Reviewer: ([A-Za-z]+) ([a-z0-9][a-z0-9._-]*) ([a-z]+) \| Author: ([^|]+) \| Head: ([0-9a-f]{40}) \| P0=(0|[1-9][0-9]*) P1=(0|[1-9][0-9]*)$`
 
 verdict_author_entry_re := `^([A-Za-z]+) ([a-z0-9][a-z0-9._-]*)$`
 
@@ -66,6 +109,9 @@ valid_sha_field(field) if {
 # Keyed by field name rather than numeric value because OPA memoizes function calls by numeric
 # equality (0 == 0.0), which would mask float spellings when another field holds the same integer.
 # json.marshal preserves the exact JSON numeric token ("0" vs "0.0" vs "1e0" vs "-0").
+# Note: OPA `eval --stdin-input` falls back to YAML decoding on non-JSON input (which normalizes
+# floats like `1.0` and silently drops earlier duplicate JSON keys); CLI callers must pre-validate
+# strict duplicate-key-free RFC 8259 JSON via `jq` as documented in ADR-0008.
 strict_nonneg_int_field(field) if {
 	is_object(input)
 	val := input[field]
@@ -80,15 +126,46 @@ strict_pos_int_field(field) if {
 	input[field] >= 1
 }
 
+# Presence-based check (never `!= null`), so explicit `"replaces_pr": null` is rejected rather
+# than treated as a non-replacement PR.
 is_replacement_pr if {
 	is_object(input)
 	"replaces_pr" in object.keys(input)
-	input.replaces_pr != null
 }
 
 design_removed_verified if {
 	is_replacement_pr
 	object.get(input, "design_removed_verified_by_first_reviewer", false) == true
+}
+
+replacement_pr_valid if {
+	is_object(input)
+	not is_replacement_pr
+	every field in replacement_only_fields {
+		not field in object.keys(input)
+	}
+}
+
+replacement_pr_valid if {
+	is_replacement_pr
+	strict_pos_int_field("replaces_pr")
+	strict_nonneg_int_field("inherited_fix_rounds")
+	strict_nonneg_int_field("inherited_open_p0")
+	strict_nonneg_int_field("inherited_open_p1")
+	design_removed_verified
+}
+
+replacement_pr_valid if {
+	is_replacement_pr
+	strict_pos_int_field("replaces_pr")
+	strict_nonneg_int_field("inherited_fix_rounds")
+	strict_nonneg_int_field("inherited_open_p0")
+	strict_nonneg_int_field("inherited_open_p1")
+	not design_removed_verified
+	object.get(input, "design_removed_verified_by_first_reviewer", false) == false
+	input.inherited_open_p0 == 0
+	input.inherited_open_p1 == 0
+	input.inherited_fix_rounds < max_fix_rounds
 }
 
 effective_fix_rounds := input.fix_rounds if {
@@ -100,6 +177,8 @@ effective_fix_rounds := input.fix_rounds if {
 	is_replacement_pr
 	strict_pos_int_field("replaces_pr")
 	strict_nonneg_int_field("inherited_fix_rounds")
+	strict_nonneg_int_field("inherited_open_p0")
+	strict_nonneg_int_field("inherited_open_p1")
 	strict_nonneg_int_field("fix_rounds")
 	design_removed_verified
 }
@@ -108,6 +187,8 @@ effective_fix_rounds := input.inherited_fix_rounds + input.fix_rounds if {
 	is_replacement_pr
 	strict_pos_int_field("replaces_pr")
 	strict_nonneg_int_field("inherited_fix_rounds")
+	strict_nonneg_int_field("inherited_open_p0")
+	strict_nonneg_int_field("inherited_open_p1")
 	strict_nonneg_int_field("fix_rounds")
 	not design_removed_verified
 	input.inherited_fix_rounds < max_fix_rounds
@@ -147,6 +228,7 @@ verdict_header_author_models := {model |
 
 allow if {
 	is_object(input)
+	count(object.keys(input) - allowed_input_keys) == 0
 	valid_sha_field("head")
 	valid_sha_field("sensor_head")
 	valid_sha_field("reviewed_head")
@@ -175,6 +257,7 @@ allow if {
 	strict_nonneg_int_field("fix_rounds")
 	input.p0 == 0
 	input.p1 == 0
+	replacement_pr_valid
 	effective_fix_rounds <= max_fix_rounds
 	count(deny) == 0
 }
@@ -182,6 +265,13 @@ allow if {
 deny contains msg if {
 	not is_object(input)
 	msg := "review receipt input must be a JSON object"
+}
+
+deny contains msg if {
+	is_object(input)
+	some key in object.keys(input)
+	not key in allowed_input_keys
+	msg := sprintf("unknown top-level receipt field forbidden: %q", [key])
 }
 
 deny contains msg if {
@@ -354,6 +444,14 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	is_object(input)
+	not is_replacement_pr
+	some field in replacement_only_fields
+	field in object.keys(input)
+	msg := sprintf("replacement-PR field %q is forbidden unless replaces_pr is set", [field])
+}
+
+deny contains msg if {
 	is_replacement_pr
 	not strict_pos_int_field("replaces_pr")
 	msg := sprintf("field replaces_pr must be a strict positive JSON integer PR number, got %s", [json.marshal(input.replaces_pr)])
@@ -361,46 +459,40 @@ deny contains msg if {
 
 deny contains msg if {
 	is_replacement_pr
-	not "inherited_fix_rounds" in object.keys(input)
-	msg := "replacement PR (replaces_pr set) requires strict non-negative integer field: inherited_fix_rounds"
+	some field in replacement_required_int_fields
+	not field in object.keys(input)
+	msg := sprintf("replacement PR (replaces_pr set) requires strict non-negative integer field: %s", [field])
 }
 
 deny contains msg if {
 	is_replacement_pr
-	"inherited_fix_rounds" in object.keys(input)
-	not strict_nonneg_int_field("inherited_fix_rounds")
-	msg := sprintf("field inherited_fix_rounds must be a strict non-negative JSON integer, got %s", [json.marshal(input.inherited_fix_rounds)])
+	some field in replacement_required_int_fields
+	field in object.keys(input)
+	not strict_nonneg_int_field(field)
+	msg := sprintf("field %s must be a strict non-negative JSON integer (no floats, negatives, or non-numbers), got %s", [field, json.marshal(input[field])])
 }
 
 deny contains msg if {
-	is_object(input)
-	not is_replacement_pr
-	"inherited_fix_rounds" in object.keys(input)
-	input.inherited_fix_rounds != null
-	not strict_nonneg_int_field("inherited_fix_rounds")
-	msg := sprintf("field inherited_fix_rounds must be a strict non-negative JSON integer, got %s", [json.marshal(input.inherited_fix_rounds)])
-}
-
-deny contains msg if {
-	is_object(input)
-	not is_replacement_pr
-	strict_nonneg_int_field("inherited_fix_rounds")
-	input.inherited_fix_rounds != 0
-	msg := sprintf("non-zero inherited_fix_rounds (%d) requires replaces_pr to be set", [input.inherited_fix_rounds])
-}
-
-deny contains msg if {
-	is_object(input)
+	is_replacement_pr
 	"design_removed_verified_by_first_reviewer" in object.keys(input)
 	not is_boolean(input.design_removed_verified_by_first_reviewer)
 	msg := sprintf("field design_removed_verified_by_first_reviewer must be a boolean, got %s", [json.marshal(input.design_removed_verified_by_first_reviewer)])
 }
 
 deny contains msg if {
-	is_object(input)
-	not is_replacement_pr
-	object.get(input, "design_removed_verified_by_first_reviewer", false) == true
-	msg := "design_removed_verified_by_first_reviewer cannot be true unless replaces_pr is set"
+	is_replacement_pr
+	strict_nonneg_int_field("inherited_open_p0")
+	not design_removed_verified
+	input.inherited_open_p0 != 0
+	msg := sprintf("replacement PR inherits %d unresolved P0 finding(s); must be 0 unless design_removed_verified_by_first_reviewer is true", [input.inherited_open_p0])
+}
+
+deny contains msg if {
+	is_replacement_pr
+	strict_nonneg_int_field("inherited_open_p1")
+	not design_removed_verified
+	input.inherited_open_p1 != 0
+	msg := sprintf("replacement PR inherits %d unresolved P1 finding(s); must be 0 unless design_removed_verified_by_first_reviewer is true", [input.inherited_open_p1])
 }
 
 deny contains msg if {

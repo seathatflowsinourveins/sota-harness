@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+import textwrap
 import tomllib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +16,7 @@ import pytest
 from test_harness_contracts import REPO_ROOT, _load_yaml_mapping
 
 REVIEW_POLICY = REPO_ROOT / "policy" / "sota_review.rego"
+ADR_0008 = REPO_ROOT / "docs" / "adrs" / "ADR-0008-L8-adversarial-review-and-eval-loops.md"
 MANIFEST = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
 FLEET = tomllib.loads(
     (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
@@ -84,6 +88,15 @@ def _valid_receipt(**overrides: Any) -> dict[str, Any]:
     return base | overrides
 
 
+def _documented_cli_pipeline() -> str:
+    adr_text = ADR_0008.read_text(encoding="utf-8")
+    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```$", adr_text, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, f"Expected 1 documented bash pipeline in ADR-0008, got {len(blocks)}"
+    cmd = textwrap.dedent(blocks[0][1]).strip()
+    assert "jq -se" in cmd and "jq -ne --stream" in cmd and "policy/sota_review.rego" in cmd
+    return cmd
+
+
 def test_review_policy_matches_manifest_and_fleet_invariants() -> None:
     verdict = _eval_review(_valid_receipt())
     fm = MANIFEST["frontier_models"]
@@ -126,7 +139,7 @@ def test_review_policy_matches_manifest_and_fleet_invariants() -> None:
             "verdict_comment": (
                 "Reviewer: Google gemini-4-neon xhigh | "
                 "Author: Anthropic claude-opus-5-6, OpenAI gpt-6.3-astra | "
-                f"Head: {HEAD_SHA} | P0=0 P1=0 P2=1\n\nAll gates green."
+                f"Head: {HEAD_SHA} | P0=0 P1=0\n\nP2=1: minor nit."
             ),
         },
         {
@@ -141,12 +154,16 @@ def test_review_policy_matches_manifest_and_fleet_invariants() -> None:
         {
             "replaces_pr": 155,
             "inherited_fix_rounds": 1,
+            "inherited_open_p0": 0,
+            "inherited_open_p1": 0,
             "fix_rounds": 1,
             "design_removed_verified_by_first_reviewer": False,
         },
         {
             "replaces_pr": 155,
             "inherited_fix_rounds": 2,
+            "inherited_open_p0": 1,
+            "inherited_open_p1": 2,
             "fix_rounds": 2,
             "design_removed_verified_by_first_reviewer": True,
         },
@@ -161,6 +178,7 @@ def test_review_policy_allows_valid_receipts(overrides: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("overrides", "expected_fragment"),
     [
+        ({"unknown_field": "x"}, 'unknown top-level receipt field forbidden: "unknown_field"'),
         ({"reviewed_base": OTHER_SHA}, "stale base rejected"),
         ({"sensor_head": OTHER_SHA}, "must equal sensor_head SHA"),
         ({"reviewed_head": OTHER_SHA}, "must equal reviewed_head SHA"),
@@ -204,8 +222,18 @@ def test_review_policy_allows_valid_receipts(overrides: dict[str, Any]) -> None:
             "opposite-family review required",
         ),
         ({"same_family_waiver_permitted": True}, "same_family_waiver_permitted must be false"),
+        ({"same_family_waiver_permitted": None}, "same_family_waiver_permitted must be false"),
         ({"verdict_comment": ""}, "verdict_comment must be a non-empty PR comment"),
         ({"verdict_comment": "LGTM"}, "verdict_comment must start with REVIEW.md header"),
+        (
+            {
+                "verdict_comment": (
+                    f"Reviewer: OpenAI gpt-6.3-astra high | Author: Anthropic claude-opus-5-6 | "
+                    f"Head: {HEAD_SHA} | P0=0 P1=0 P2=1"
+                )
+            },
+            "verdict_comment must start with REVIEW.md header",
+        ),
         (
             {
                 "verdict_comment": (
@@ -238,8 +266,34 @@ def test_review_policy_allows_valid_receipts(overrides: dict[str, Any]) -> None:
         ({"fix_rounds": 3}, "exceeds max_fix_rounds (2) circuit breaker"),
         (
             {
+                "replaces_pr": 42,
+                "inherited_fix_rounds": 1,
+                "inherited_open_p0": 1,
+                "inherited_open_p1": 0,
+                "design_removed_verified_by_first_reviewer": False,
+            },
+            "inherits 1 unresolved P0 finding(s)",
+        ),
+        (
+            {
+                "replaces_pr": 42,
+                "inherited_fix_rounds": 1,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": 1,
+                "design_removed_verified_by_first_reviewer": False,
+            },
+            "inherits 1 unresolved P1 finding(s)",
+        ),
+        (
+            {"replaces_pr": 42, "inherited_fix_rounds": 1},
+            "requires strict non-negative integer field: inherited_open_p0",
+        ),
+        (
+            {
                 "replaces_pr": 155,
                 "inherited_fix_rounds": 2,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": 0,
                 "fix_rounds": 0,
                 "design_removed_verified_by_first_reviewer": False,
             },
@@ -249,6 +303,8 @@ def test_review_policy_allows_valid_receipts(overrides: dict[str, Any]) -> None:
             {
                 "replaces_pr": 155,
                 "inherited_fix_rounds": 1,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": 0,
                 "fix_rounds": 2,
                 "design_removed_verified_by_first_reviewer": False,
             },
@@ -258,10 +314,55 @@ def test_review_policy_allows_valid_receipts(overrides: dict[str, Any]) -> None:
             {
                 "replaces_pr": 155,
                 "inherited_fix_rounds": 2,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": 0,
                 "fix_rounds": 3,
                 "design_removed_verified_by_first_reviewer": True,
             },
             "after design-removal reset exceeds max_fix_rounds",
+        ),
+        (
+            {"replaces_pr": None},
+            "field replaces_pr must be a strict positive JSON integer PR number, got null",
+        ),
+        (
+            {"inherited_fix_rounds": None},
+            'replacement-PR field "inherited_fix_rounds" is forbidden unless replaces_pr is set',
+        ),
+        (
+            {"inherited_open_p0": None},
+            'replacement-PR field "inherited_open_p0" is forbidden unless replaces_pr is set',
+        ),
+        (
+            {"inherited_open_p1": None},
+            'replacement-PR field "inherited_open_p1" is forbidden unless replaces_pr is set',
+        ),
+        (
+            {"design_removed_verified_by_first_reviewer": None},
+            'replacement-PR field "design_removed_verified_by_first_reviewer" is forbidden',
+        ),
+        (
+            {"inherited_fix_rounds": 0},
+            'replacement-PR field "inherited_fix_rounds" is forbidden unless replaces_pr is set',
+        ),
+        (
+            {
+                "replaces_pr": 42,
+                "inherited_fix_rounds": 1,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": None,
+            },
+            "field inherited_open_p1 must be a strict non-negative JSON integer",
+        ),
+        (
+            {
+                "replaces_pr": 42,
+                "inherited_fix_rounds": 1,
+                "inherited_open_p0": 0,
+                "inherited_open_p1": 0,
+                "design_removed_verified_by_first_reviewer": None,
+            },
+            "field design_removed_verified_by_first_reviewer must be a boolean, got null",
         ),
     ],
 )
@@ -299,6 +400,57 @@ def test_review_policy_rejects_raw_json_floats_and_non_canonical_numbers(
         f"field {field} must be a strict non-negative JSON integer" in msg and raw_token in msg
         for msg in verdict["deny"]
     ), verdict["deny"]
+
+
+def test_documented_strict_json_cli_pipeline_blocks_yaml_and_duplicate_keys(
+    tmp_path: Path,
+) -> None:
+    assert shutil.which("jq") is not None, "jq binary is required for the documented CLI pipeline"
+    _opa_binary()
+    pipeline = _documented_cli_pipeline()
+    (tmp_path / "policy").mkdir()
+    shutil.copyfile(REVIEW_POLICY, tmp_path / "policy" / "sota_review.rego")
+
+    def run_pipeline(raw_receipt: str) -> subprocess.CompletedProcess[str]:
+        (tmp_path / "receipt.json").write_text(raw_receipt, encoding="utf-8")
+        return subprocess.run(
+            ["/bin/bash", "-euo", "pipefail", "-c", pipeline],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    valid_json = json.dumps(_valid_receipt())
+    assert run_pipeline(valid_json).returncode == 0
+
+    # Duplicate JSON key bypass (`"p1": 1` shadowed by `"p1": 0`) must fail in jq pre-check.
+    dup_key_json = valid_json.replace('"p1": 0', '"p1": 1, "p1": 0', 1)
+    assert '"p1": 1, "p1": 0' in dup_key_json
+    assert run_pipeline(dup_key_json).returncode != 0
+
+    # YAML fallback bypass (`fix_rounds: 1.0` + `# receipt` comment) must fail in jq pre-check.
+    yaml_fallback = valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1) + " # receipt\n"
+    assert run_pipeline(yaml_fallback).returncode != 0
+
+    # Concatenated two JSON objects must fail in jq pre-check.
+    assert run_pipeline(valid_json + "\n" + valid_json).returncode != 0
+
+    # Strict JSON with integer-valued float passes jq but fails OPA strict-int validation.
+    strict_float = valid_json.replace('"fix_rounds": 0', '"fix_rounds": 1.0', 1)
+    assert run_pipeline(strict_float).returncode == 1
+
+    # Strict JSON with unresolved inherited P1 blocker fails OPA.
+    inherited_p1 = json.dumps(
+        _valid_receipt(
+            replaces_pr=42,
+            inherited_fix_rounds=1,
+            inherited_open_p0=0,
+            inherited_open_p1=1,
+            design_removed_verified_by_first_reviewer=False,
+        )
+    )
+    assert run_pipeline(inherited_p1).returncode == 1
 
 
 def test_review_policy_cli_fail_flag_distinguishes_allow_from_deny() -> None:
