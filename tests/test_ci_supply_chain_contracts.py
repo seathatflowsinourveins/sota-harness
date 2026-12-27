@@ -82,12 +82,28 @@ def test_every_use_is_pinned_to_a_sha_with_its_version(name: str) -> None:
     assert uses and [use for use in uses if not PINNED_USE.fullmatch(use)] == []
 
 
+def _is_retired_lychee_action(use: str) -> bool:
+    return use.lstrip("\"'").lower().startswith("lycheeverse/lychee-action@")
+
+
 @pytest.mark.parametrize("name", WORKFLOWS)
 def test_no_workflow_uses_unverified_lychee_action(name: str) -> None:
     uses = _uses(WORKFLOWS[name])
-    assert not any(use.lstrip("\"'").startswith("lycheeverse/lychee-action@") for use in uses), (
+    assert not any(_is_retired_lychee_action(use) for use in uses), (
         f"{name} must use mise.lock checksum-verified lychee instead of lychee-action (ADR-0009)"
     )
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        f"lycheeverse/lychee-action@{SHA} # v2.9.0",
+        f"LycheeVerse/lychee-action@{SHA} # v2.9.0",
+        f'"LYCHEEVERSE/LYCHEE-ACTION@{SHA}" # v2.9.0',
+    ],
+)
+def test_retired_lychee_action_check_is_case_insensitive(use: str) -> None:
+    assert _is_retired_lychee_action(use)
 
 
 @pytest.mark.parametrize(
