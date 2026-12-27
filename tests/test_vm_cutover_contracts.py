@@ -12,7 +12,7 @@ import copy
 import hashlib
 import re
 import tomllib
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -141,7 +141,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the three L10_L11 manifest tables
 # with their comments, needs a review of the whole text. Only then change this digest. The failed
 # test prints the new one.
-REVIEWED_SHA256 = "2233574e8eb7e3ff33409a9484fd09caef16eb7674a7cff8c2359c59d4bad0e1"
+REVIEWED_SHA256 = "b695c31e0ee586f5e79f4d26aa955868f39066997c46465ecba371f250b5efb4"
 
 
 def _decision(adr: str) -> str:
@@ -459,17 +459,22 @@ def _reviewed_digest(adr_0010: str, adr_0003: str, manifest: str) -> str:
     return hashlib.sha256("\0".join((adr_0010, adr_0003, found[0])).encode()).hexdigest()
 
 
-def _check_sovereign_viz_candidates(viz: dict[str, Any], adr: str) -> None:
+def _check_sovereign_viz_candidates(
+    viz: dict[str, Any], adr: str, evidence_updated_at: str = MANIFEST["evidence_updated_at"]
+) -> None:
     assert viz == EXPECTED_SOVEREIGN_VIZ_CANDIDATES
     assert viz["pg_duckdb"]["embeds_duckdb"] == viz["duckdb"]["version"]
-    updated = date.fromisoformat(MANIFEST["evidence_updated_at"])
+    updated = date.fromisoformat(evidence_updated_at)
+    assert evidence_updated_at == updated.isoformat(), "Not in the form YYYY-MM-DD"
+    # evidence_updated_at is date-only, so conservatively treat it as 00:00:00Z on that day;
+    # any non-midnight published_utc therefore requires the next full UTC calendar day.
+    checked_at = datetime(updated.year, updated.month, updated.day, tzinfo=UTC)
     cooldown = timedelta(days=MANIFEST["lockfile_cooldown_days"])
     for name, entry in viz.items():
         published_raw = entry["published_utc"]
         assert re.fullmatch(r"[0-9-]{10}T[0-9:]{8}Z", published_raw), f"{name} not UTC"
-        assert datetime.fromisoformat(published_raw).date() + cooldown <= updated, (
-            f"{name} has not cooled"
-        )
+        published_dt = datetime.fromisoformat(published_raw)
+        assert published_dt + cooldown <= checked_at, f"{name} has not cooled"
     _assert_has(
         adr,
         "Cooled Sovereign Visualization Candidates & Lockstep Bans (2026-12-26):",
@@ -515,8 +520,12 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "containerd upgrade:",
         "Interim `containerd.io` `2.4.3` bundles `runc` `v1.5.3`, so no conflicting `runc` `1.6.1` "
         "floor is pinned while `2.4.3` remains active",
-        "`runc` `>= 1.5.4` fixes `CVE-2026-135844` (`GHSA-ffh6-8jcg-cjmw`",
-        "verify the actual bundled `runc` version (`>= 1.5.4`)",
+        "patched `1.5.x` release (`1.5.4 <= v < 1.6.0`) or a patched `1.6.x+` release (`>= 1.6.1`)",
+        "`CVE-2026-135844` (`GHSA-ffh6-8jcg-cjmw`, medium — unbounded reads parsing `/etc/passwd` "
+        "when `HOME` is unset) was fixed in both `1.5.4` and `1.6.0`, whereas `1.6.0` remains "
+        "affected by `CVE-2026-151720` (`GHSA-xvf6-j2xc-68w3`, high — `tmpcopyup`, fixed in "
+        "`1.5.4` and `1.6.1`)",
+        "verify the actual bundled `runc` version satisfies `1.5.4 <= v < 1.6.0` or `>= 1.6.1`",
     )
     _assert_has(
         adr,
@@ -528,21 +537,34 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "outbound host-gateway deny to `192.168.77.1` at weight `200`",
         "conditional inbound stateful SSH allow at weight `250`",
         "`3` named Windows Defender Firewall block rules enabled with `Action=Block`",
+        "`Block-SOTA-VM-Broker-Ports-In` (`Direction=Inbound`, `Protocol=TCP`, `LocalPort` = "
+        "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`",
+        "`Block-SOTA-VM-Broker-Ports-Out` (`Direction=Outbound`, `Protocol=TCP`, "
+        "`LocalPort=Any`, `RemotePort` = `{4001, 4002, 7496, 7497, 8796, 8798, 9223}`",
+        "`Block-SOTA-VM-To-Host-Gateway` (`Direction=Inbound`, `Protocol=TCP`, `LocalPort=Any`, "
+        "`RemotePort=Any`, `LocalAddress=192.168.77.1`",
+        '`InterfaceAlias="vEthernet (SOTA-Internal)"`',
         "exact anchored endpoint check (`192.168.77.2:22` exact, rejecting prefix collisions such "
         "as longer port suffixes like `:2222`)",
+        "run **both** global `sshd -T` and connection-specific "
+        "`sshd -T -C user=sota,addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
+        "exact `listenaddress 192.168.77.2:22` with zero additional `listenaddress` lines",
         "`passwordauthentication no` (explicitly rejecting `passwordauthentication yes`)",
         "fail closed if any `localforward`, `remoteforward`, or `dynamicforward` line is present",
         "short port mappings (such as `3000:3000`) on user-defined bridge networks do not inherit "
         "Docker daemon `ip`",
-        "`#clear Unattended-Upgrade::Allowed-Origins;`",
-        "`apt-config dump Unattended-Upgrade::Allowed-Origins`",
+        "`#clear Unattended-Upgrade::Allowed-Origins;` and "
+        "`#clear Unattended-Upgrade::Origins-Pattern;`",
+        "`apt-config dump Unattended-Upgrade::Allowed-Origins` and "
+        "`apt-config dump Unattended-Upgrade::Origins-Pattern`",
         "never letting bare `wc -l` succeed on `0`",
         "never using `grep -qv`, which succeeds on mixed output",
         '`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`',
         "`otel-collector` defines no Docker `healthcheck` in `configs/observability/compose.yaml`",
-        "Trivy exits `0` by default even when findings exist and returns any configured nonzero "
-        "`--exit-code` on findings (`--exit-code 1` is this repository's convention for failing "
-        "gates)",
+        "Trivy exits `0` by default even when findings exist and returns a configured valid "
+        "portable nonzero `--exit-code` in `1`–`125` on findings (`--exit-code 1` is this "
+        "repository's convention for failing gates; values such as `256` wrap to `0` under "
+        "POSIX/Go `os.Exit`)",
     )
     evidence = adr.partition("\n## Primary-Source Evidence\n")[2]
     for fact in (
@@ -553,8 +575,13 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "`@evidence-dev/evidence@40.1.8`, `MIT`, `2026-02-06T16:08:58Z`, not `universal-sql@3.0.1`",
         "Release `published_at` is `2026-12-19T09:09:59Z`; the archive "
         "`ollama-linux-amd64.tar.zst` has `updated_at` `2026-12-19T20:51:16Z`",
-        "returns any configured nonzero `--exit-code` on findings (`--exit-code 1` is this "
-        "repository's convention for failing gates)",
+        "returns a configured valid portable nonzero `--exit-code` in `1`–`125` on findings "
+        "(`--exit-code 1` is this repository's convention for failing gates; values such as "
+        "`256` wrap to `0` under POSIX/Go `os.Exit`)",
+        "`#clear Unattended-Upgrade::Allowed-Origins;` and "
+        "`#clear Unattended-Upgrade::Origins-Pattern;`",
+        "requires `1.5.4 <= v < 1.6.0` or `>= 1.6.1` (`CVE-2026-135844` was fixed in `1.5.4` "
+        "and `1.6.0`, whereas `1.6.0` remains affected by `CVE-2026-151720`",
     ):
         assert fact in evidence, f"ADR-0010 evidence lacks: {fact}"
 
@@ -779,18 +806,51 @@ def test_a_changed_sovereign_viz_candidate_is_refused(candidate: str, key: str, 
         _check_sovereign_viz_candidates(viz, ADR)
 
 
+def test_sovereign_viz_cooldown_requires_next_utc_day_for_non_midnight_release() -> None:
+    viz = L10_L11["sovereign_viz_candidates"]
+    # Perspective was published 2026-12-16T13:55:39Z; date-only 2026-12-23 cannot prove cooldown.
+    with pytest.raises(AssertionError, match="perspective has not cooled"):
+        _check_sovereign_viz_candidates(viz, ADR, evidence_updated_at="2026-12-23")
+    with pytest.raises(AssertionError, match="Not in the form YYYY-MM-DD"):
+        _check_sovereign_viz_candidates(viz, ADR, evidence_updated_at="20261226")
+    _check_sovereign_viz_candidates(viz, ADR, evidence_updated_at="2026-12-24")
+    _check_sovereign_viz_candidates(viz, ADR, evidence_updated_at="2026-12-26")
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
         ("never relies on mere rule counts", "relies on rule counts"),
+        (
+            "`Direction=Inbound`, `Protocol=TCP`, `LocalPort` = "
+            "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`",
+            "`Direction=Inbound`, `Protocol=TCP`, `LocalPort=Any`, `RemotePort` = "
+            "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`",
+        ),
+        (
+            "`Direction=Outbound`, `Protocol=TCP`, `LocalPort=Any`, `RemotePort` = "
+            "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`",
+            "`Direction=Outbound`, `Protocol=TCP`, `LocalPort` = "
+            "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`",
+        ),
         ("longer port suffixes like `:2222`", "longer port suffixes"),
+        ("exact `listenaddress 192.168.77.2:22`", "exact `listenaddress 192.168.77.2`"),
+        (
+            "`sshd -T -C user=sota,addr=192.168.77.1,laddr=192.168.77.2,lport=22`",
+            "`sshd -T`",
+        ),
         ("explicitly rejecting `passwordauthentication yes`", "matching key names"),
         ("do not inherit Docker daemon `ip`", "inherit Docker daemon `ip`"),
-        ("`#clear Unattended-Upgrade::Allowed-Origins;`", "reopen Allowed-Origins"),
+        (
+            "`#clear Unattended-Upgrade::Allowed-Origins;` and "
+            "`#clear Unattended-Upgrade::Origins-Pattern;`",
+            "`#clear Unattended-Upgrade::Allowed-Origins;`",
+        ),
         ("never using `grep -qv`", "using `grep -qv`"),
         ('`Health == "healthy"` on `grafana`, `postgres`, and `mlflow`', "four running containers"),
-        ("returns any configured nonzero `--exit-code`", "always exits `1`"),
-        ("`runc` `>= 1.5.4` fixes `CVE-2026-135844`", "`runc` `1.6.1` floor"),
+        ("valid portable nonzero `--exit-code` in `1`–`125`", "any nonzero `--exit-code`"),
+        ("`1.5.4 <= v < 1.6.0`", "`>= 1.5.4`"),
+        ("whereas `1.6.0` remains affected by `CVE-2026-151720`", "and `1.6.0` fixes both"),
         ("not uniformly `GPL-2.0-only`.", "uniformly `GPL-2.0-only`."),
     ],
 )
