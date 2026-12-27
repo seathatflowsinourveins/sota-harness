@@ -1,4 +1,4 @@
-# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-26T00:22:42Z, when fnox 1.54.0 completed its 7d cooldown).
+# Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-27T03:39:28Z, when just 1.60.0 completed its 7d cooldown).
 [settings]
 locked = true
 lockfile_platforms = ["linux-x64", "macos-arm64"]
@@ -22,4 +22,4 @@ trivy = "0.77.0"
 syft = "1.58.0"
 yq = "4.55.1"
 "github:quint-co/quint" = "0.35.0"
-just = "1.59.0"
+just = "1.60.0"
