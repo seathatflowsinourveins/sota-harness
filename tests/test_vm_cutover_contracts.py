@@ -126,9 +126,11 @@ BROKER_WEIGHTS, SSH_WEIGHT, GATEWAY_WEIGHT = range(300, 307), 250, 200
 SSH_CLIENT_PORTS = range(49152, 65536)
 ACL_RULES = [
     f"- **Weights `{BROKER_WEIGHTS[0]}` to `{BROKER_WEIGHTS[-1]}`, deny:** the "
-    f"`{2 * len(BROKER_PORTS)}` rules for the seven forbidden broker ports, one outbound and one "
-    "inbound for each port, both with the same weight. They name no address, so they hold for "
-    "every IPv4 and IPv6 address.",
+    f"`{2 * len(BROKER_PORTS)}` rules for the seven forbidden broker ports, one outbound "
+    "(`Protocol=TCP`, `RemotePort` = broker port, `LocalPort=Any`) and one inbound "
+    "(`Protocol=TCP`, `LocalPort` = broker port, `RemotePort=Any`) for each port relative "
+    "to the VM, both with the same weight. They name no address, so they hold for every IPv4 "
+    "and IPv6 address.",
     f"- **Weight `{SSH_WEIGHT}`, allow:** the SSH rule, the only allow rule. It lets the replies "
     "of the virtual machine pass the gateway rule. It is inbound and stateful "
     f"(`-Stateful $True`), for TCP from `{HOST_IP}`, remote ports "
@@ -141,7 +143,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the three L10_L11 manifest tables
 # with their comments, needs a review of the whole text. Only then change this digest. The failed
 # test prints the new one.
-REVIEWED_SHA256 = "8b525009f4f852523cbc62f47fefdef06c7c29c347448f837669a0a069900b91"
+REVIEWED_SHA256 = "feab7b68d56996da4627a7fc938bf7a95e4aa8f75ff098e2ff77e636f5d30e0c"
 
 
 def _decision(adr: str) -> str:
@@ -536,16 +538,18 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "containerd upgrade:",
         "Interim `containerd.io` `2.4.3` bundles `runc` `v1.5.3`, so no conflicting `runc` `1.6.1` "
         "floor is pinned while `2.4.3` remains active",
-        "a **stable** release (zero prerelease suffix) matching either patched `1.5.x` "
+        "a **stable** release (bare `MAJOR.MINOR.PATCH`, rejecting both prerelease `-` and "
+        "SemVer build-metadata `+` suffixes) matching either patched `1.5.x` "
         "(`major == 1`, `minor == 5`, `patch >= 4`) or stable `>= 1.6.1` "
         "(`(major, minor, patch) >= (1, 6, 1)`)",
         "`CVE-2026-135844` (`GHSA-ffh6-8jcg-cjmw`, medium — unbounded reads parsing `/etc/passwd` "
         "when `HOME` is unset) was fixed in both `1.5.4` and `1.6.0`, whereas `1.6.0-rc.1` through "
         "`1.6.0` remain affected by `CVE-2026-151720` (`GHSA-xvf6-j2xc-68w3`, high — `tmpcopyup`, "
-        "fixed in stable `1.5.4` and `1.6.1`), and all prereleases (such as `1.6.0-rc.1` and "
-        "`1.6.1-rc.1`) are excluded",
+        "fixed in stable `1.5.4` and `1.6.1`), and all prerelease and build-metadata suffixes "
+        "(such as `1.6.0-rc.1`, `1.6.1-rc.1`, and `1.5.4+build.1`) are excluded",
         "verify the actual bundled `runc` version satisfies this stable branch-aware predicate "
-        "(stable `1.5.x` with `patch >= 4`, or stable `>= 1.6.1`, zero prerelease suffix)",
+        "(bare `MAJOR.MINOR.PATCH`, stable `1.5.x` with `patch >= 4`, or stable `>= 1.6.1`, "
+        "zero prerelease or build-metadata suffix)",
     )
     _assert_has(
         adr,
@@ -553,10 +557,18 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "never omits independent out-of-band owner confirmation or an approved `L11` maintenance "
         "window",
         "never relies on mere rule counts",
-        "`14` broker-port denies at weights `300`–`306`",
+        "`14` broker-port denies at weights `300`–`306` with exact direction-specific protocol "
+        "and port fields relative to the VM (`Direction=Inbound`, `Protocol=TCP`, "
+        "`LocalPort=<broker_port>`, `RemotePort=Any`; `Direction=Outbound`, `Protocol=TCP`, "
+        "`LocalPort=Any`, `RemotePort=<broker_port>` across all `7` forbidden ports — rejecting "
+        "transposed `LocalPort`/`RemotePort` assignments)",
         "outbound host-gateway deny to `192.168.77.1` at weight `200`",
         "conditional inbound stateful SSH allow at weight `250`",
-        "`3` named Windows Defender Firewall block rules enabled with `Action=Block`",
+        "`3` named Windows Defender Firewall block rules enabled in `-PolicyStore ActiveStore` "
+        "with `Action=Block`, applicable to the active profile bound to "
+        "`vEthernet (SOTA-Internal)` (`Get-NetConnectionProfile`), profile `Enabled=True`, and "
+        "enforcement confirmed via `PrimaryStatus == OK` (explicitly rejecting `InactiveProfile` "
+        "and `LocalFirewallRulesDisallowed`)",
         "`Block-SOTA-VM-Broker-Ports-In` (`Direction=Inbound`, `Protocol=TCP`, `LocalPort` = "
         "`{4001, 4002, 7496, 7497, 8796, 8798, 9223}`, `RemotePort=Any`, `LocalAddress=Any`, "
         "`RemoteAddress=192.168.77.0/24` or `192.168.77.2`, "
@@ -584,6 +596,10 @@ def _check_hardened_guest_verification(adr: str) -> None:
         "`allowstreamlocalforwarding no`",
         "`allowagentforwarding no`",
         "`x11forwarding no`",
+        "inspect the active `sshd_config` and all included drop-in files (`Include`, including "
+        "`sshd_config.d/*.conf`) to confirm zero conditional `Match`, `AllowUsers`, "
+        "`AllowGroups`, or `PasswordAuthentication yes` clauses can admit any account other than "
+        "`sota@192.168.77.1` or weaken key-only authentication",
         "fail closed if any `localforward`, `remoteforward`, or `dynamicforward` line is present",
         "`forwardagent no`, `forwardx11 no`, and `tunnel false`",
         "short port mappings (such as `3000:3000`) on user-defined bridge networks do not inherit "
@@ -925,6 +941,17 @@ def test_runc_branch_aware_stable_remediation_predicate(version: str, expected: 
             "and `1.6.0` fixes both",
         ),
         ("not uniformly `GPL-2.0-only`.", "uniformly `GPL-2.0-only`."),
+        ("rejecting transposed `LocalPort`/`RemotePort` assignments", "ignoring port fields"),
+        (
+            "enabled in `-PolicyStore ActiveStore` with `Action=Block`",
+            "enabled with `Action=Block`",
+        ),
+        (
+            "explicitly rejecting `InactiveProfile` and `LocalFirewallRulesDisallowed`",
+            "ignoring profile state",
+        ),
+        ("all included drop-in files (`Include`, including `sshd_config.d/*.conf`)", "main config"),
+        ("zero conditional `Match`, `AllowUsers`, `AllowGroups`", "only `sota` `Match`"),
     ],
 )
 def test_a_weakened_hardened_guest_verification_is_refused(old: str, new: str) -> None:
