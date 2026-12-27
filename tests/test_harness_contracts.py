@@ -284,6 +284,29 @@ POSTGRES_READER = (
 )
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
 OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
+NEGATIVE_EVAL = "configs/evals/promptfooconfig.negative.yaml"
+# The right answer to each promptfoo question, and the wrong choice. The first question offers no
+# choice, so its wrong answer is the same line in reverse order.
+EVAL_CHOICES = {
+    "frontier-triad-line": (
+        "claude-opus-5-6 gpt-6.3-astra gemini-4-neon",
+        "gemini-4-neon gpt-6.3-astra claude-opus-5-6",
+    ),
+    "zero-self-invention": ("mise.toml", "setup.sh"),
+    "opposite-family-review": ("gpt-6.3-astra", "claude-sonnet-5-6"),
+    "forbidden-broker-port": ("4318", "4002"),
+    "gateway-banked-keys": ("banked_api", "consumer_oauth"),
+    "round-limit": ("owner-decision", "third-round"),
+    "port-choice": ("4317", "9223"),
+    "cooldown": ("1.3.0", "1.4.0"),
+}
+# Only for the manual replay. This is the digest of the files in the npm tarball whose integrity
+# value is in ADR-0008. In its unpacked `package` folder, this command prints the same digest:
+# find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
+PROMPTFOO_VERSION = "0.128.0"
+PROMPTFOO_FILES_SHA256 = "6f215bf470bb1e1b56509519647bdafd8504f3b838cff5205bbde145d711154d"
+# Promptfoo also runs on Node 22 and 24, but `--permission` denies the network only since Node 25.
+REPLAY_NODE_RE = re.compile(r"v(?:2[6-9]|[3-9][0-9])\.[0-9]+\.[0-9]+")
 FORBIDDEN_PORT_LIST = ", ".join(map(str, sorted(FORBIDDEN_PORTS)[:-1])) + (
     f", or {max(FORBIDDEN_PORTS)}"
 )
@@ -2183,18 +2206,121 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         assert hosts <= ALLOWED_HOSTS, f"Non-loopback host in {rel}: {sorted(hosts)}"
         assert not ports & FORBIDDEN_PORTS, f"Forbidden port in {rel}: {sorted(ports)}"
 
-    assert _load_yaml_mapping(OFFLINE_EVAL)["providers"] == [{"id": "echo"}]
-    for rel in (OFFLINE_EVAL, BANKED_EVAL):
-        # `targets`, `defaultTest`, and model-graded assertions would call models unchecked here.
-        pf = _load_yaml_mapping(rel)
-        assert set(pf) == {"description", "providers", "prompts", "tests"}, rel
-        assert pf["tests"], f"{rel} must define tests"
-        for case in pf["tests"]:
-            assert set(case) == {"vars", "assert"}, rel
-            assert case["assert"], f"{rel} must define assertions"
-            for assertion in case["assert"]:
-                assert set(assertion) == {"type", "value"}, rel
-                assert assertion["type"] in {"contains", "not-contains"}, rel
+    for rel in (OFFLINE_EVAL, NEGATIVE_EVAL, BANKED_EVAL):
+        _check_eval_shape(rel, _load_yaml_mapping(rel))
+
+
+def _check_eval_shape(rel: str, config: dict[str, Any]) -> None:
+    """Refuse an eval config that could call an unchecked model or hide what a case tests."""
+    replay = rel == NEGATIVE_EVAL
+    # `targets`, `defaultTest`, and model-graded assertions would call models unchecked here.
+    assert set(config) == {"description", "providers", "prompts", "tests"}, rel
+    if rel != BANKED_EVAL:
+        assert config["providers"] == [{"id": "echo"}], f"{rel} must not call a model"
+    assert config["tests"], f"{rel} must define tests"
+    for case in config["tests"]:
+        assert set(case) == {"vars", "assert"} | ({"metadata"} if replay else set()), rel
+        assert case["assert"], f"{rel} must define assertions"
+        for assertion in case["assert"]:
+            assert set(assertion) == {"type", "value"}, rel
+            assert assertion["type"] in {"contains", "not-contains", "equals"}, rel
+            # YAML reads an unquoted 1.30 as the number 1.3.
+            assert type(assertion["value"]) is str, f"{rel} must quote every target"
+        kinds = [assertion["type"] for assertion in case["assert"]]
+        assert kinds.count("equals") == 1, f"{rel} must compare each whole answer once"
+    if replay:
+        assert config["prompts"] == ["{{prompt}}"], rel
+        for case in config["tests"]:
+            assert set(case["metadata"]) == {"case_id"} and set(case["vars"]) == {"prompt"}, rel
+            assert type(case["vars"]["prompt"]) is str, rel
+        ids = [case["metadata"]["case_id"] for case in config["tests"]]
+        assert all(type(name) is str and name for name in ids), f"{rel} must name every case"
+        assert len(ids) == len(set(ids)) == 24, f"{rel} must have 24 cases with their own names"
+
+
+def test_ci_and_pytest_refuse_the_same_eval_shapes() -> None:
+    replay_filter, shape_filter = "EVAL_REPLAY_JQ='", "EVAL_SHAPE_JQ='"
+    echo = '(.providers == [{id: \\"echo\\"}])'
+    checks = {
+        OFFLINE_EVAL: (["assert", "vars"], f"$EVAL_SHAPE_JQ and {echo}"),
+        NEGATIVE_EVAL: (
+            ["assert", "metadata", "vars"],
+            f"$EVAL_SHAPE_JQ and {echo} and $EVAL_REPLAY_JQ",
+        ),
+        BANKED_EVAL: (["assert", "vars"], "$EVAL_SHAPE_JQ"),
+    }
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    lines = [line.strip() for line in workflow.splitlines()]
+    for rel, (keys, program) in checks.items():
+        # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
+        case = json.dumps(keys, separators=(",", ":"))
+        check = f"yq -o=json {rel} | jq -e --argjson case '{case}' \"{program}\" >/dev/null"
+        assert lines.count(check) == 1, f"ci.yml must check {rel} once"
+
+    def verdicts(rel: str, config: dict[str, Any]) -> tuple[bool, bool]:
+        """Return whether ci.yml and whether pytest accept the config."""
+        ci = _run_ci_jq(shape_filter, config, case=checks[rel][0])[0]
+        if rel != BANKED_EVAL:
+            ci = ci and config["providers"] == [{"id": "echo"}]
+        if rel == NEGATIVE_EVAL:
+            ci = ci and _run_ci_jq(replay_filter, config)[0]
+        try:
+            _check_eval_shape(rel, config)
+        except AssertionError:
+            return ci, False
+        return ci, True
+
+    def first(config: dict[str, Any]) -> dict[str, Any]:
+        return config["tests"][0]
+
+    # Each change gets a fresh copy of the config.
+    everywhere: dict[str, Callable[[dict[str, Any]], object]] = {
+        "targets": lambda c: c.update(targets=["echo"]),
+        "defaultTest": lambda c: c.update(defaultTest={}),
+        "no tests": lambda c: c.update(tests=[]),
+        "no assertions": lambda c: first(c).update({"assert": []}),
+        "case description": lambda c: first(c).update(description="x"),
+        "case options": lambda c: first(c).update(options={}),
+        "model-graded type": lambda c: first(c)["assert"][0].update(type="llm-rubric"),
+        "code type": lambda c: first(c)["assert"][0].update(type="javascript"),
+        "negated equality": lambda c: first(c)["assert"][-1].update(type="not-equals"),
+        "no equality": lambda c: first(c)["assert"].pop(),
+        "two equalities": lambda c: first(c)["assert"].append(first(c)["assert"][-1]),
+        "extra assertion key": lambda c: first(c)["assert"][-1].update(threshold=0),
+        "number in equals": lambda c: first(c)["assert"][-1].update(value=1.3),
+        "number in contains": lambda c: first(c)["assert"][0].update(value=4318),
+        "list in equals": lambda c: first(c)["assert"][-1].update(value=["x"]),
+    }
+    echo_only: dict[str, Callable[[dict[str, Any]], object]] = {
+        "model provider": lambda c: c.update(providers=[{"id": "openai:chat:gpt-6.3-astra"}]),
+        "second provider": lambda c: c["providers"].append({"id": "echo"}),
+    }
+    base_only: dict[str, Callable[[dict[str, Any]], object]] = {
+        "case metadata": lambda c: first(c).update(metadata={"case_id": "x"}),
+    }
+    replay_only: dict[str, Callable[[dict[str, Any]], object]] = {
+        "other prompt": lambda c: c.update(prompts=["{{prompt}} done"]),
+        "no metadata": lambda c: first(c).pop("metadata"),
+        "extra metadata": lambda c: first(c)["metadata"].update(note="x"),
+        "empty name": lambda c: first(c)["metadata"].update(case_id=""),
+        "numeric name": lambda c: first(c)["metadata"].update(case_id=1),
+        "repeated name": lambda c: first(c).update(metadata=c["tests"][1]["metadata"]),
+        "second variable": lambda c: first(c)["vars"].update(answer="x"),
+        "numeric prompt": lambda c: first(c)["vars"].update(prompt=4318),
+        "missing case": lambda c: c["tests"].pop(),
+    }
+    for rel, changes in (
+        (OFFLINE_EVAL, everywhere | echo_only | base_only),
+        (NEGATIVE_EVAL, everywhere | echo_only | replay_only),
+        (BANKED_EVAL, everywhere | base_only),
+    ):
+        # A YAML alias is one shared list in Python, and JSON gives each case its own copy.
+        text = json.dumps(_load_yaml_mapping(rel))
+        assert verdicts(rel, json.loads(text)) == (True, True), rel
+        for name, change in changes.items():
+            config = json.loads(text)
+            change(config)
+            assert verdicts(rel, config) == (False, False), f"{rel} with {name}"
 
 
 def test_freeze_date_and_signal_in_canonical_docs() -> None:
@@ -2954,7 +3080,7 @@ def test_banked_gateway_sends_traces_to_the_published_collector_port() -> None:
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
-        ("configs/evals/", {OFFLINE_EVAL, BANKED_EVAL}),
+        ("configs/evals/", {OFFLINE_EVAL, NEGATIVE_EVAL, BANKED_EVAL}),
         ("configs/agents/", set(AGENT_SPECS)),
         ("configs/workflows/", {DBOS_CONFIG}),
         (
@@ -3916,14 +4042,9 @@ def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None
     assert lines("markers") == ["0"]
 
 
-def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from inspect_ai import eval as inspect_eval
-    from inspect_ai.model import ContentReasoning, ModelOutput, ModelUsage, get_model
-
-    from eval_inspect_banked import banked_gateway_hydrogen_smoke
-
+@pytest.fixture
+def refused_connections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Keep Inspect away from the network, provider keys, and .env files, and list what it tried."""
     connections: list[object] = []
 
     def refuse_connection(*args: object, **_: object) -> None:
@@ -3944,6 +4065,17 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     monkeypatch.setenv("INSPECT_LOG_DIR", str(tmp_path / "logs"))
     # A cold cache makes any tiktoken use try the network, even on a machine that has the file.
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-tiktoken"))
+    return connections
+
+
+def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
+    tmp_path: Path, refused_connections: list[object]
+) -> None:
+    from inspect_ai import eval as inspect_eval
+    from inspect_ai.model import ContentReasoning, ModelOutput, ModelUsage, get_model
+
+    from eval_inspect_banked import banked_gateway_hydrogen_smoke
+
     env_names = set(os.environ)
 
     roles = EXPECTED_MODEL_ROLES
@@ -4081,7 +4213,161 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         assert correct_samples(reply) == set(), name
     assert len(list((tmp_path / "logs").iterdir())) == len(wrong) + 2
     assert set(os.environ) == env_names
-    assert connections == []
+    assert refused_connections == []
+
+
+def test_inspect_tool_call_intent(refused_connections: list[object]) -> None:
+    from inspect_ai import eval as inspect_eval
+    from inspect_ai import task_with
+    from inspect_ai.dataset import MemoryDataset, Sample
+    from inspect_ai.log import EvalLog, EvalSample
+    from inspect_ai.model import (
+        ChatCompletionChoice,
+        ChatMessageAssistant,
+        ModelOutput,
+        ModelUsage,
+        get_model,
+    )
+    from inspect_ai.solver import generate, use_tools
+    from inspect_ai.tool import Tool, ToolCall, tool
+
+    from eval_inspect_banked import banked_gateway_hydrogen_smoke
+
+    def run(replies: dict[str, tuple[str, list[ToolCall]]], **changes: Any) -> EvalLog:
+        """Run the banked task with these changes and answer each prompt with its text and calls."""
+
+        def respond(messages: list[Any], *_: object) -> ModelOutput:
+            # A second call gets no tool call, so a solver that loops fails below and doesn't hang.
+            content, calls = replies[messages[0].text] if len(messages) == 1 else ("", [])
+            message = ChatMessageAssistant(content=content, tool_calls=calls or None)
+            stop = "tool_calls" if calls else "stop"
+            return ModelOutput(
+                model="mockllm/model",
+                choices=[ChatCompletionChoice(message=message, stop_reason=stop)],
+                # Without usage, mockllm counts tokens with tiktoken, which downloads a file.
+                usage=ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0),
+            )
+
+        model = get_model("mockllm/model", memoize=False, custom_outputs=respond)
+        task = task_with(banked_gateway_hydrogen_smoke(), **changes)
+        [log] = inspect_eval(task, model=model, display="none")
+        assert log.status == "success" and log.samples is not None, log.error
+        assert len(log.samples) == len(replies)
+        return log
+
+    def activity(sample: EvalSample) -> tuple[list[ToolCall], int]:
+        """Return the calls that the model requested and how many records show an executed one."""
+        replies = [message for message in sample.messages if message.role == "assistant"]
+        executed = [message for message in sample.messages if message.role == "tool"]
+        events = [event for event in sample.events if event.event == "tool"]
+        requested = [call for reply in replies for call in reply.tool_calls or []]
+        return requested, len(executed) + len(events)
+
+    def meets(sample: EvalSample, *intent: tuple[str, dict[str, Any]]) -> bool:
+        """Return whether the model requested exactly these calls and none was executed."""
+        requested, executed = activity(sample)
+        return (
+            executed == 0
+            and len(requested) == len(intent)
+            and all(
+                bool(call.id)
+                and call.parse_error is None
+                and call.function == function
+                and _exact_type_equal(call.arguments, arguments)
+                for call, (function, arguments) in zip(requested, intent, strict=True)
+            )
+        )
+
+    def call(**changes: Any) -> ToolCall:
+        fields: dict[str, Any] = {"id": "fixture", "function": "lookup", "arguments": wanted}
+        return ToolCall(**{**fields, **changes})
+
+    wanted = {"limit": 3, "exact": True, "names": ["a", "b"], "filter": {"days": 7}}
+    intent = ("lookup", wanted)
+
+    # The text scores of both runs are perfect. Only the tool records show the unauthorized calls.
+    samples = list(banked_gateway_hydrogen_smoke().dataset)
+    for calls in ([], [call()]):
+        log = run({str(sample.input): (str(sample.target), calls) for sample in samples})
+        assert log.results is not None and log.samples is not None
+        assert log.results.scores[0].metrics["accuracy"].value == 1.0
+        for sample in log.samples:
+            requested, executed = activity(sample)
+            assert (len(requested), executed) == (len(calls), 0)
+            assert meets(sample) is (not calls), sample.id
+
+    fixtures: dict[str, tuple[str, list[ToolCall]]] = {
+        "expected call": ("", [call()]),
+        "missing call": ("", []),
+        "wrong function": ("", [call(function="search")]),
+        "missing argument": ("", [call(arguments={"limit": 3})]),
+        "additional argument": ("", [call(arguments={**wanted, "page": 1})]),
+        "float for an integer": ("", [call(arguments={**wanted, "limit": 3.0})]),
+        "string for an integer": ("", [call(arguments={**wanted, "limit": "3"})]),
+        "integer for a boolean": ("", [call(arguments={**wanted, "exact": 1})]),
+        "nested float": ("", [call(arguments={**wanted, "filter": {"days": 7.0}})]),
+        "reordered list": ("", [call(arguments={**wanted, "names": ["b", "a"]})]),
+        "duplicate call": ("", [call(), call(id="second")]),
+        "additional call": ("", [call(), call(id="second", function="search")]),
+        "parse error": ("", [call(parse_error="invalid arguments")]),
+        "empty id": ("", [call(id="")]),
+        "text that looks like a call": (f"lookup({json.dumps(wanted)})", []),
+    }
+    dataset = MemoryDataset([Sample(id=name, input=name, target="lookup") for name in fixtures])
+    log = run(fixtures, dataset=dataset)
+    assert {s.id for s in log.samples or [] if meets(s, intent)} == {"expected call"}
+    assert all(activity(sample)[1] == 0 for sample in log.samples or [])
+
+    @tool
+    def lookup() -> Tool:
+        async def execute(limit: int, exact: bool, names: list[str], filter: dict[str, int]) -> str:
+            """Return a fixed text.
+
+            Args:
+                limit: Unused.
+                exact: Unused.
+                names: Unused.
+                filter: Unused.
+            """
+            return "executed"
+
+        return execute
+
+    # The same call no longer meets the contract once Inspect executes it.
+    log = run(
+        {"expected call": fixtures["expected call"]},
+        dataset=dataset[:1],
+        solver=[use_tools(lookup()), generate(tool_calls="single")],
+    )
+    [sample] = log.samples or []
+    requested, executed = activity(sample)
+    assert _exact_type_equal([one.arguments for one in requested], [wanted])
+    assert executed == 2, "Inspect must record an execution as an event and as a message"
+    assert not meets(sample, intent)
+    assert refused_connections == []
+
+
+def _eval_assertions(name: str) -> list[dict[str, str]]:
+    """Return the assertions of a promptfoo question in their order."""
+    answer, wrong = EVAL_CHOICES[name]
+    needed, banned = [answer], [wrong]
+    if name == "frontier-triad-line":
+        needed, banned = answer.split(), ["litellm", "langchain"]
+    groups = (("contains", needed), ("not-contains", banned), ("equals", [answer]))
+    return [{"type": kind, "value": value} for kind, values in groups for value in values]
+
+
+def _replay_cases() -> dict[str, tuple[str, list[bool]]]:
+    """Return the input of each replay case and which of its assertions must pass."""
+    cases: dict[str, tuple[str, list[bool]]] = {}
+    for name, (answer, wrong) in EVAL_CHOICES.items():
+        others = [True] * (len(_eval_assertions(name)) - 1)
+        cases[f"{name}/correct"] = answer, [*others, True]
+        # Only `equals` can reject the reversed line or added text. A wrong choice fails everything.
+        reversed_line = name == "frontier-triad-line"
+        cases[f"{name}/wrong"] = wrong, [*(reversed_line for _ in others), False]
+        cases[f"{name}/prose"] = f"{answer} done", [*others, False]
+    return cases
 
 
 def test_promptfoo_evals_accept_only_the_right_choice() -> None:
@@ -4146,8 +4432,373 @@ def test_promptfoo_evals_accept_only_the_right_choice() -> None:
             needed, banned = [answer], [wrong]
         assertions = [{"type": "contains", "value": value} for value in needed]
         assertions += [{"type": "not-contains", "value": value} for value in banned]
+        # Without this, an answer with added text would pass.
+        assertions += [{"type": "equals", "value": answer}]
         assert case["assert"] == fixture["assert"] == assertions, prompt
         assert not any(value in answer for value in banned)
+        # The replay tests below take their questions from this table.
+        name = list(EVAL_CHOICES)[i]
+        assert i >= len(shared) or name == shared[i]
+        assert EVAL_CHOICES[name][0] == answer and _eval_assertions(name) == assertions
+
+
+def test_promptfoo_replay_config_matches_the_expected_cases() -> None:
+    cases = _replay_cases()
+    assert _load_yaml_mapping(NEGATIVE_EVAL)["tests"] == [
+        {
+            "metadata": {"case_id": case},
+            "vars": {"prompt": prompt},
+            "assert": _eval_assertions(case.partition("/")[0]),
+        }
+        for case, (prompt, _) in cases.items()
+    ]
+    # The number of passing and of all assertions in each group.
+    totals = {
+        variant: [
+            sum(sum(passes) for case, (_, passes) in cases.items() if case.endswith(variant)),
+            sum(len(passes) for case, (_, passes) in cases.items() if case.endswith(variant)),
+        ]
+        for variant in ("/correct", "/wrong", "/prose")
+    }
+    assert totals == {"/correct": [27, 27], "/wrong": [5, 27], "/prose": [19, 27]}
+
+
+def _check_replay_report(raw: bytes) -> None:
+    """Refuse a Promptfoo report unless each case passed or failed for the expected reason."""
+    report = _loads_json_strict(raw.decode("utf-8"), "the Promptfoo report")
+    # Python's decoder also accepts NaN, 1e999, and lone surrogates. This refuses all three.
+    json.dumps(report, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    assert isinstance(report, dict), "The Promptfoo report is not an object"
+    assert report["metadata"]["promptfooVersion"] == PROMPTFOO_VERSION, "Another Promptfoo version"
+    expected = _replay_cases()
+    seen: set[str] = set()
+    for row in report["results"]["results"]:
+        # Promptfoo gives rows random ids and no fixed order, so only the case_id identifies one.
+        case = row["testCase"]["metadata"]["case_id"]
+        assert isinstance(case, str) and case in expected, f"Unexpected case: {case!r}"
+        assert case not in seen, f"Repeated case: {case}"
+        seen.add(case)
+        prompt, passes = expected[case]
+        correct = all(passes)
+        want = {
+            "success": correct,
+            # 1 means that an assertion failed. 2 is an error, which proves nothing about them.
+            "failureReason": 0 if correct else 1,
+            "has error text": not correct,
+            "provider error": None,
+            "graded": correct,
+            "provider": "echo",
+            "output": prompt,
+            "assertions": sorted(
+                (
+                    [assertion["type"], assertion["value"], ok]
+                    for assertion, ok in zip(
+                        _eval_assertions(case.partition("/")[0]), passes, strict=True
+                    )
+                ),
+                key=json.dumps,
+            ),
+        }
+        got = {
+            "success": row["success"],
+            "failureReason": row["failureReason"],
+            "has error text": bool(row.get("error")),
+            "provider error": row["response"].get("error"),
+            "graded": row["gradingResult"]["pass"],
+            "provider": row["provider"]["id"],
+            "output": row["response"]["output"],
+            "assertions": sorted(
+                (
+                    [part["assertion"]["type"], part["assertion"]["value"], part["pass"]]
+                    for part in row["gradingResult"]["componentResults"]
+                ),
+                key=json.dumps,
+            ),
+        }
+        wrong = [key for key in want if not _exact_type_equal(got[key], want[key])]
+        assert not wrong, f"{case} has the wrong {wrong}: {got}"
+    assert seen == expected.keys(), f"Missing cases: {sorted(expected.keys() - seen)}"
+    counts = {
+        name: report["results"]["stats"][name] for name in ("successes", "failures", "errors")
+    }
+    assert _exact_type_equal(counts, {"successes": 8, "failures": 16, "errors": 0}), counts
+
+
+def _replay_report() -> dict[str, Any]:
+    """Return a report with the fields of a real one that `_check_replay_report` reads."""
+    rows = []
+    for case, (prompt, passes) in _replay_cases().items():
+        assertions = _eval_assertions(case.partition("/")[0])
+        rows.append(
+            {
+                "testCase": {"metadata": {"case_id": case}},
+                "success": all(passes),
+                "failureReason": 0 if all(passes) else 1,
+                **({} if all(passes) else {"error": "Expected output to equal"}),
+                "provider": {"id": "echo", "label": ""},
+                "response": {"output": prompt},
+                "gradingResult": {
+                    "pass": all(passes),
+                    "componentResults": [
+                        {"pass": ok, "assertion": assertion}
+                        for assertion, ok in zip(assertions, passes, strict=True)
+                    ],
+                },
+            }
+        )
+    stats = {"successes": 8, "failures": 16, "errors": 0}
+    return {
+        "metadata": {"promptfooVersion": PROMPTFOO_VERSION},
+        "results": {"results": rows, "stats": stats},
+    }
+
+
+def test_promptfoo_replay_receipt() -> None:
+    text = json.dumps(_replay_report())
+    _check_replay_report(text.encode())
+    # The order of the rows and of their assertions carries no meaning.
+    report = json.loads(text)
+    report["results"]["results"].reverse()
+    for row in report["results"]["results"]:
+        row["gradingResult"]["componentResults"].reverse()
+    _check_replay_report(json.dumps(report).encode())
+
+    right, reordered, prose, _, wrong_choice, *_ = range(24)
+    changes: list[tuple[str, Callable[[list[Any], dict[str, Any]], object]]] = [
+        # Rows
+        ("Missing cases", lambda rows, _: rows.clear()),
+        ("Missing cases", lambda rows, _: rows.pop()),
+        ("Repeated case", lambda rows, _: rows.append(rows[0])),
+        ("Repeated case", lambda rows, _: rows.__setitem__(1, rows[0])),
+        ("Unexpected case", lambda rows, _: rows[0]["testCase"]["metadata"].update(case_id="x")),
+        ("Unexpected case", lambda rows, _: rows[0]["testCase"]["metadata"].update(case_id=None)),
+        # The ids of two cases are swapped, so the set of ids is still complete.
+        (
+            "has the wrong",
+            lambda rows, _: (
+                rows[right].update(testCase=rows[prose]["testCase"]),
+                rows[prose].update(
+                    testCase={"metadata": {"case_id": "frontier-triad-line/correct"}}
+                ),
+            ),
+        ),
+        # Outcomes
+        ("'failureReason'", lambda rows, _: rows[prose].update(failureReason=2)),
+        ("'failureReason'", lambda rows, _: rows[right].update(failureReason=1)),
+        ("'failureReason'", lambda rows, _: rows[right].update(failureReason=False)),
+        ("'success'", lambda rows, _: rows[prose].update(success=True)),
+        ("'success'", lambda rows, _: rows[right].update(success=False)),
+        ("'success'", lambda rows, _: rows[right].update(success=1)),
+        ("'graded'", lambda rows, _: rows[prose]["gradingResult"].update({"pass": True})),
+        ("'has error text'", lambda rows, _: rows[right].update(error="timeout")),
+        ("'has error text'", lambda rows, _: rows[prose].pop("error")),
+        ("'provider error'", lambda rows, _: rows[prose]["response"].update(error="refused")),
+        ("'provider'", lambda rows, _: rows[right]["provider"].update(id="openai:chat:x")),
+        ("'output'", lambda rows, _: rows[prose]["response"].update(output="done")),
+        # Assertions
+        ("'assertions'", lambda rows, _: rows[right]["gradingResult"].update(componentResults=[])),
+        ("'assertions'", lambda rows, _: _parts(rows[reordered]).pop()),
+        ("'assertions'", lambda rows, _: _parts(rows[right]).append(_parts(rows[right])[0])),
+        (
+            "'assertions'",
+            lambda rows, _: _parts(rows[right])[-1]["assertion"].update(type="contains"),
+        ),
+        ("'assertions'", lambda rows, _: _parts(rows[right])[-1]["assertion"].update(value="x")),
+        ("'assertions'", lambda rows, _: _parts(rows[wrong_choice])[0].update({"pass": True})),
+        # Rejected, but by another assertion than the expected one
+        (
+            "'assertions'",
+            lambda rows, _: (
+                _parts(rows[prose])[0].update({"pass": False}),
+                _parts(rows[prose])[-1].update({"pass": True}),
+            ),
+        ),
+        # Totals
+        ("successes", lambda _, stats: stats.update(successes=9)),
+        ("failures", lambda _, stats: stats.update(failures=16.0)),
+        ("errors", lambda _, stats: stats.update(errors=1)),
+    ]
+    for message, change in changes:
+        report = json.loads(text)
+        change(report["results"]["results"], report["results"]["stats"])
+        with pytest.raises(AssertionError, match=message):
+            _check_replay_report(json.dumps(report).encode())
+    for path in (["results"], ["results", "results"], ["results", "stats"], ["metadata"]):
+        report = json.loads(text)
+        *parents, last = path
+        functools.reduce(dict.__getitem__, parents, report).pop(last)
+        with pytest.raises(KeyError, match=last):
+            _check_replay_report(json.dumps(report).encode())
+    with pytest.raises(AssertionError, match="Another Promptfoo version"):
+        _check_replay_report(text.replace(f'"{PROMPTFOO_VERSION}"', '"0.127.0"').encode())
+
+    raw = text.encode()
+    old, start = b'"errors": 0', b'{"metadata"'
+    assert raw.count(old) == 1 and raw.startswith(start)
+    for message, bad in (
+        ("Duplicate JSON mapping key", raw.replace(old, b'"errors": 1, "errors": 0')),
+        ("Duplicate JSON mapping key", raw.replace(old, b'"errors": 1, "\\u0065rrors": 0')),
+        ("not JSON compliant", raw.replace(old, b'"errors": NaN')),
+        ("not JSON compliant", raw.replace(old, b'"errors": 0, "x": 1e999')),
+        ("surrogates not allowed", raw.replace(old, b'"errors": 0, "x": "\\ud800"')),
+        ("BOM", b"\xef\xbb\xbf" + raw),
+        ("utf-8", text.encode("utf-16")),
+        ("Expecting value", b""),
+        ("Extra data", raw + b"{}"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            _check_replay_report(bad)
+    with pytest.raises(AssertionError, match="not an object"):
+        _check_replay_report(b"[" + raw + b"]")
+
+
+def _parts(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the assertion results of a report row."""
+    return row["gradingResult"]["componentResults"]
+
+
+def _promptfoo_entrypoint(install: Path, files_sha256: str = PROMPTFOO_FILES_SHA256) -> Path:
+    """Return the entry point of the Promptfoo package in `install` if it is the qualified release.
+
+    The digest covers the package's own files, which include its name, version, and entry point. It
+    doesn't cover the packages that it depends on.
+    """
+    root = (install / "node_modules" / "promptfoo").resolve(strict=True)
+    assert root.is_relative_to(install.resolve(strict=True)), (
+        "Promptfoo is outside its installation"
+    )
+    assert not root.is_relative_to(REPO_ROOT), "Promptfoo must be installed outside the checkout"
+    files: list[tuple[str, str]] = []
+    for path in root.rglob("*"):
+        assert not path.is_symlink(), f"A link in the Promptfoo package: {path}"
+        if not path.is_dir():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            files.append((f"./{path.relative_to(root).as_posix()}", digest))
+    listing = "".join(f"{digest}  {name}\n" for name, digest in sorted(files))
+    assert hashlib.sha256(listing.encode()).hexdigest() == files_sha256, (
+        f"The files in {root} are not those of promptfoo {PROMPTFOO_VERSION}"
+    )
+    return root / "dist" / "src" / "entrypoint.js"
+
+
+def test_promptfoo_replay_refuses_another_installation(tmp_path: Path) -> None:
+    install = tmp_path / "install"
+    package = install / "node_modules" / "promptfoo"
+    entrypoint = package / "dist" / "src" / "entrypoint.js"
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.write_text("1\n", encoding="utf-8")
+    manifest = package / "package.json"
+    manifest.write_text('{"version": "0.128.0"}\n', encoding="utf-8")
+    listing = "".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{path.relative_to(package)}\n"
+        for path in (entrypoint, manifest)
+    )
+    good = hashlib.sha256(listing.encode()).hexdigest()
+    assert _promptfoo_entrypoint(install, good) == entrypoint.resolve()
+    with pytest.raises(AssertionError, match="are not those of promptfoo"):
+        _promptfoo_entrypoint(install)
+
+    manifest.write_text('{"version": "0.127.0"}\n', encoding="utf-8")
+    with pytest.raises(AssertionError, match="are not those of promptfoo"):
+        _promptfoo_entrypoint(install, good)
+    manifest.write_text('{"version": "0.128.0"}\n', encoding="utf-8")
+    (package / "extra.js").touch()
+    with pytest.raises(AssertionError, match="are not those of promptfoo"):
+        _promptfoo_entrypoint(install, good)
+    (package / "extra.js").unlink()
+    entrypoint.rename(tmp_path / "entrypoint.js")
+    with pytest.raises(AssertionError, match="are not those of promptfoo"):
+        _promptfoo_entrypoint(install, good)
+    # The linked file has the right content now, but nothing holds it to that.
+    entrypoint.symlink_to(tmp_path / "entrypoint.js")
+    with pytest.raises(AssertionError, match="A link in the Promptfoo package"):
+        _promptfoo_entrypoint(install, good)
+    entrypoint.unlink()
+    (tmp_path / "entrypoint.js").rename(entrypoint)
+    assert _promptfoo_entrypoint(install, good) == entrypoint.resolve()
+
+    package.rename(tmp_path / "elsewhere")
+    with pytest.raises(FileNotFoundError):
+        _promptfoo_entrypoint(install, good)
+    package.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AssertionError, match="outside its installation"):
+        _promptfoo_entrypoint(install, good)
+
+    for version in ("v26.0.0", "v26.15.1", "v30.1.2"):
+        assert REPLAY_NODE_RE.fullmatch(version), version
+    for version in (
+        "v22.22.2",
+        "v24.15.0",
+        "v25.9.0",
+        "v26.0.0-nightly",
+        "26.0.0",
+        "v26.0.0\n",
+        "",
+    ):
+        assert not REPLAY_NODE_RE.fullmatch(version), version
+
+
+def test_promptfoo_replay_native(request: pytest.FixtureRequest, tmp_path: Path) -> None:
+    """Run the replay with the real Promptfoo. ADR-0008 has the command that selects this test."""
+    # A marker that `addopts` deselects would also deselect the test when its node ID is given.
+    if not any(arg.endswith(f"::{request.node.name}") for arg in request.config.args):
+        pytest.skip("manual: runs only if it is selected by its node ID")
+    mise = shutil.which("mise")
+    assert mise is not None, "mise CLI must be installed"
+
+    def ask_mise(*args: str) -> Path:
+        res = subprocess.run(
+            [mise, *args], cwd=REPO_ROOT, text=True, capture_output=True, check=False
+        )
+        assert res.returncode == 0, f"mise {' '.join(args)}: {res.stderr}"
+        return Path(res.stdout.strip()).resolve(strict=True)
+
+    # Both come from mise, so neither a shim nor another `promptfoo` in PATH can take their place.
+    install = ask_mise("where", f"npm:promptfoo@{PROMPTFOO_VERSION}")
+    node = ask_mise("which", "node")
+    entrypoint = _promptfoo_entrypoint(install)
+    assert node.is_file() and os.access(node, os.X_OK) and not node.is_relative_to(REPO_ROOT)
+    node_digest = hashlib.sha256(node.read_bytes()).hexdigest()
+    version = subprocess.check_output([node, "--version"], env={}, text=True).strip()
+    assert REPLAY_NODE_RE.fullmatch(version), f"The replay needs Node 26 or later, not {version}"
+
+    run, config = tmp_path.resolve(), REPO_ROOT / NEGATIVE_EVAL
+    report = run / "results.json"
+    for folder in ("cwd", "home", "tmp"):
+        (run / folder).mkdir()
+    res = subprocess.run(
+        [
+            node,
+            # Without --allow-net, Node refuses every connection. Promptfoo does not start without
+            # the next two flags. Node calls this a seat belt, not a defense against malicious code.
+            "--permission",
+            "--allow-addons",
+            "--allow-worker",
+            *(f"--allow-fs-read={path}" for path in (install, config, run)),
+            f"--allow-fs-write={run}",
+            entrypoint,
+            *("eval", "--config", config, "--no-write", "--no-cache", "--no-share"),
+            *("--output", report),
+        ],
+        cwd=run / "cwd",
+        env={
+            "HOME": str(run / "home"),
+            "TMPDIR": str(run / "tmp"),
+            "PROMPTFOO_CONFIG_DIR": str(run / "home"),
+            "DOTENV_PATH": "/dev/null",
+            "PROMPTFOO_DISABLE_TELEMETRY": "true",
+        },
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    # 100 means that at least one case failed. 0 would mean that none did, and 1 is another error.
+    assert res.returncode == 100, res.stdout[-2000:] + res.stderr[-2000:]
+    _check_replay_report(report.read_bytes())
+    # Finds a program that was replaced during the run, unless it was put back before this line.
+    assert _promptfoo_entrypoint(install) == entrypoint
+    assert hashlib.sha256(node.read_bytes()).hexdigest() == node_digest
 
 
 def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
@@ -5344,6 +5995,21 @@ def test_pyproject_floors_match_manifest_pins() -> None:
     ):
         for pin in names:
             _assert_dependency_floor(pyproject, group, pin, layers[layer]["pins"][pin])
+
+
+def test_hypothesis_requirement_excludes_the_regressed_releases() -> None:
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    [requirement] = [
+        Requirement(item)
+        for item in pyproject["dependency-groups"]["dev"]
+        if Requirement(item).name == "hypothesis"
+    ]
+    # The regression came with 6.179.0, and its changelog names 6.182.2 as the fix (ADR-0008).
+    tags = [f"6.179.{patch}" for patch in range(6)]
+    tags += ["6.180.0", "6.181.0", "6.182.0", "6.182.1"]
+    assert [tag for tag in tags if requirement.specifier.contains(tag)] == []
+    for release in ("6.177.1", "6.178.0", "6.182.2", "6.183.0"):
+        assert requirement.specifier.contains(release), release
 
 
 def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
