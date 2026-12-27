@@ -2273,12 +2273,17 @@ def test_ci_and_pytest_refuse_the_same_eval_shapes() -> None:
     def first(config: dict[str, Any]) -> dict[str, Any]:
         return config["tests"][0]
 
+    def as_dict(items: list[Any]) -> dict[str, Any]:
+        return {str(i): item for i, item in enumerate(items)}
+
     # Each change gets a fresh copy of the config.
     everywhere: dict[str, Callable[[dict[str, Any]], object]] = {
         "targets": lambda c: c.update(targets=["echo"]),
         "defaultTest": lambda c: c.update(defaultTest={}),
         "no tests": lambda c: c.update(tests=[]),
+        "tests as a dict": lambda c: c.update(tests=as_dict(c["tests"])),
         "no assertions": lambda c: first(c).update({"assert": []}),
+        "assert as a dict": lambda c: first(c).update({"assert": as_dict(first(c)["assert"])}),
         "case description": lambda c: first(c).update(description="x"),
         "case options": lambda c: first(c).update(options={}),
         "model-graded type": lambda c: first(c)["assert"][0].update(type="llm-rubric"),
@@ -4480,6 +4485,7 @@ def _check_replay_report(raw: bytes) -> None:
         seen.add(case)
         prompt, passes = expected[case]
         correct = all(passes)
+        error = row.get("error")
         want = {
             "success": correct,
             # 1 means that an assertion failed. 2 is an error, which proves nothing about them.
@@ -4502,7 +4508,9 @@ def _check_replay_report(raw: bytes) -> None:
         got = {
             "success": row["success"],
             "failureReason": row["failureReason"],
-            "has error text": bool(row.get("error")),
+            "has error text": (
+                error is not None if correct else isinstance(error, str) and bool(error)
+            ),
             "provider error": row["response"].get("error"),
             "graded": row["gradingResult"]["pass"],
             "provider": row["provider"]["id"],
@@ -4564,6 +4572,10 @@ def test_promptfoo_replay_receipt() -> None:
     _check_replay_report(json.dumps(report).encode())
 
     right, reordered, prose, _, wrong_choice, *_ = range(24)
+    report = json.loads(text)
+    report["results"]["results"][right]["error"] = None
+    _check_replay_report(json.dumps(report).encode())
+
     changes: list[tuple[str, Callable[[list[Any], dict[str, Any]], object]]] = [
         # Rows
         ("Missing cases", lambda rows, _: rows.clear()),
@@ -4591,7 +4603,11 @@ def test_promptfoo_replay_receipt() -> None:
         ("'success'", lambda rows, _: rows[right].update(success=1)),
         ("'graded'", lambda rows, _: rows[prose]["gradingResult"].update({"pass": True})),
         ("'has error text'", lambda rows, _: rows[right].update(error="timeout")),
+        ("'has error text'", lambda rows, _: rows[right].update(error="")),
+        ("'has error text'", lambda rows, _: rows[right].update(error=False)),
         ("'has error text'", lambda rows, _: rows[prose].pop("error")),
+        ("'has error text'", lambda rows, _: rows[prose].update(error="")),
+        ("'has error text'", lambda rows, _: rows[prose].update(error=1)),
         ("'provider error'", lambda rows, _: rows[prose]["response"].update(error="refused")),
         ("'provider'", lambda rows, _: rows[right]["provider"].update(id="openai:chat:x")),
         ("'output'", lambda rows, _: rows[prose]["response"].update(output="done")),
