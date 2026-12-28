@@ -1,4 +1,4 @@
-# Compatible with j178/prek 0.6.1+ (pure upstream hooks, zero custom repo scripts).
+# Compatible with j178/prek 0.6.2+ (pure upstream hooks, zero custom repo scripts).
 repos:
   - repo: local
     hooks:
