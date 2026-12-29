@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 verified_at = "2026-12-22" # The first full check. Each ADR gives the dates of its own evidence.
-evidence_updated_at = "2026-12-27" # The latest check of any added or changed evidence.
+evidence_updated_at = "2026-12-29" # The latest check of any added or changed evidence.
 owner = "seathatflowsinourveins"
 billing_tier = "github_pro_personal_public_free"
 adr_count = 10
@@ -100,7 +100,7 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.298", openai = "3.74.1", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.177.1" }
+pins = { inspect_ai = "0.3.298", openai = "3.74.1", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.177.3" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]
