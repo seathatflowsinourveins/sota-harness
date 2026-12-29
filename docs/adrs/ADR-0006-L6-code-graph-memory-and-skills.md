@@ -73,7 +73,7 @@ First checked 2026-12-22 UTC. A row that was added or checked again later gives 
 
 - Versions are the observations in `[layers.L6].observed_versions`, not lockfile pins.
 - Upstream publishes no separate license text for the proprietary crates. The binary archive carries only the Apache-2.0 `LICENSE`, which the [rc.101 release notes](https://github.com/xerj-org/xerj/releases/tag/v1.0.0-rc.101) say does not cover them.
-- Checked 2026-12-29 UTC (workstation-only AAIF skills; none added here): `.claude/skills/verify/SKILL.md` is still the only skill tracked in this repository, which `test_project_claude_skills_contract` enforces. These stay on the workstation, outside the repository:
+- Checked 2026-12-29 UTC (workstation-only AAIF skills; none added here): `.claude/skills/verify/SKILL.md` is still the only skill tracked in this repository. `test_project_claude_skills_contract` enforces this only for tracked paths matching `/.claude/skills/` (`tests/test_harness_contracts.py:2530-2537`), not for other skill directories such as `.agents/skills/`. The skills below stay on the workstation, outside the repository:
   - [pbakaus/impeccable](https://github.com/pbakaus/impeccable/releases/tag/skill-v4.13.8) (`Apache-2.0`): `skill-v4.13.8` published `2026-12-10T20:29:03Z`, CLI `cli-v4.13.8` published `2026-12-10T20:29:08Z`.
   - [tt-a1i/archify](https://github.com/tt-a1i/archify/releases/tag/v3.4.0) (`Apache-2.0`): `v3.4.0` published `2026-12-18T19:03:10Z`; `v3.5.0`, published `2026-12-27T16:30:05Z`, is still in its 7d cooldown.
   - [agentskills/agentskills](https://github.com/agentskills/agentskills/commit/83021e2be457a9b6679148719c1f6074f0ad975e) (`Apache-2.0`): `main` commit `83021e2be457` of `2026-11-04T19:47:24Z`.
