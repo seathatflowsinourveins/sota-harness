@@ -38,8 +38,15 @@ DOCKER_COMPOSE_COMMIT = "60046ef6022f64924562cb01806aaee0353ea5a1"
 DOCKER_COMPOSE_RELEASED = "2026-11-27T13:24:04Z"
 DOCKER_COMPOSE_COMMITTED = "2026-11-27T13:08:01Z"
 DOCKER_COMPOSE_DEB_SHA256 = "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210"
-BUILDX_UNPATCHED_CVE = "CVE-2026-93325"
-BUILDX_UNPATCHED_GHSA = "GHSA-gwr2-q96m-6682"
+BUILDX_CVE = "CVE-2026-93325"
+BUILDX_GHSA = "GHSA-gwr2-q96m-6682"
+BUILDX_FIXED_VERSION = "0.37.2"
+BUILDX_FIX_RELEASED = "2026-09-30T17:55:10Z"
+BUILDX_FIX_COMMIT = "2d379c0c3f22da0d2759d132a0ec81ca949098f0"
+BUILDX_EXCLUSION = (
+    "solely to minimize attack surface, because this host pulls digest-pinned official images "
+    "without building them."
+)
 OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
 OLLAMA_SHA256 = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
 CONTAINERD_FIX = "2.4.4"
@@ -103,7 +110,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "e0cbcdc370068ae2b2da109c91c06e2e31d437f4b52dce259ccf018bdc276613"
+REVIEWED_SHA256 = "f32140df20e39d130aad72bea4fc6500a7c019e217f424cf9cd2f8b47065e1c8"
 
 
 def _decision(adr: str) -> str:
@@ -199,12 +206,14 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         f"`{docker_deb}` for `docker-ce` and `docker-ce-cli`, "
         f"`{containerd_deb}` for `containerd.io`, "
         f"and `{compose_deb}` for `docker-compose-plugin`.",
-        f"unpatched high advisory (`{BUILDX_UNPATCHED_CVE}`, `{BUILDX_UNPATCHED_GHSA}`)",
+        f"`docker-buildx-plugin` is intentionally excluded {BUILDX_EXCLUSION}",
+        f"Its high advisory (`{BUILDX_CVE}`, `{BUILDX_GHSA}`) is fixed in "
+        f"`v{BUILDX_FIXED_VERSION}` and is not the reason.",
         "installs the four packages with `--no-install-recommends`.",
         "Reject `docker-buildx-plugin` in the APT plan or `dpkg-query` inventory",
         "reject any Buildx plugin in the Docker CLI inventory",
     )
-    assert _versions(docker_text) == {DOCKER, CONTAINERD, DOCKER_COMPOSE}
+    assert _versions(docker_text) == {DOCKER, CONTAINERD, DOCKER_COMPOSE, BUILDX_FIXED_VERSION}
     assert set(re.findall(r"[\w.:]+-\d+~ubuntu[\w.~]+", adr)) == {
         docker_deb,
         containerd_deb,
@@ -238,14 +247,18 @@ def _check_guest_pins(guest: dict[str, Any], adr: str) -> None:
         assert fact in cli_status, f"Evidence row of docker/cli lacks: {fact}"
     compose_sources, _, _, compose_status = _evidence_row(adr, "docker/compose")[1]
     assert f"(https://github.com/docker/compose/commit/{DOCKER_COMPOSE_COMMIT})" in compose_sources
-    buildx_adv = f"https://github.com/docker/buildx/security/advisories/{BUILDX_UNPATCHED_GHSA}"
-    assert f"({buildx_adv})" in compose_sources
+    buildx_adv = f"https://github.com/docker/buildx/security/advisories/{BUILDX_GHSA}"
+    buildx_fix = f"https://github.com/docker/buildx/releases/tag/v{BUILDX_FIXED_VERSION}"
+    for source in (buildx_adv, buildx_fix, f"https://osv.dev/vulnerability/{BUILDX_CVE}"):
+        assert f"({source})" in compose_sources, f"docker/compose sources lack: {source}"
     for fact in (
         "Source of the package `docker-compose-plugin`.",
         f"Released {DOCKER_COMPOSE_RELEASED}, past the cooldown of 7 days;",
         f"commit `{DOCKER_COMPOSE_COMMIT}` of `{DOCKER_COMPOSE_COMMITTED}`.",
         f"The package `{compose_deb}` (index SHA-256 `{DOCKER_COMPOSE_DEB_SHA256}`)",
-        f"`{BUILDX_UNPATCHED_GHSA}` (`{BUILDX_UNPATCHED_CVE}`, high)",
+        f"is intentionally excluded via `--no-install-recommends` {BUILDX_EXCLUSION}",
+        f"`{BUILDX_GHSA}` (`{BUILDX_CVE}`, high) is fixed in `v{BUILDX_FIXED_VERSION}`, "
+        f"published `{BUILDX_FIX_RELEASED}` from commit `{BUILDX_FIX_COMMIT}`.",
     ):
         assert fact in compose_status, f"Evidence row of docker/compose lacks: {fact}"
     checksums = f"(https://github.com/ollama/ollama/releases/download/v{OLLAMA}/sha256sum.txt)"
@@ -851,6 +864,12 @@ OLD_ROW = "| [moby/moby](https://github.com/moby/moby/releases/tag/docker-v29.10
         ("made at `2026-12-10T19:00:14Z`", "made at `2026-12-20T19:00:14Z`"),
         ("is the newest `docker-ce-cli`", "is not the newest `docker-ce-cli`"),
         ("(`CVE-2026-93325`, `GHSA-gwr2-q96m-6682`)", "(`CVE-2026-00000`, `GHSA-gwr2-q96m-6682`)"),
+        ("`GHSA-gwr2-q96m-6682` (`CVE-2026-93325`,", "`GHSA-gwr2-q96m-6682` (`CVE-2026-00000`,"),
+        ("is fixed in `v0.37.2` and is", "is fixed in `v0.37.1` and is"),
+        ("is fixed in `v0.37.2`, published", "has no patched version yet, published"),
+        ("docker/buildx/releases/tag/v0.37.2", "docker/buildx/releases/tag/v0.37.1"),
+        ("plugin` is intentionally excluded solely to", "plugin` is no longer excluded solely to"),
+        ("`--no-install-recommends` solely to", "`--no-install-recommends`, but not only to"),
         (
             f"/commit/{DOCKER_COMPOSE_COMMIT}",
             "/commit/0000000000000000000000000000000000000000",
