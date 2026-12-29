@@ -103,7 +103,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "294bcc2001008cc95eddebc840c4f62e1ef733984fcdaa11da7cd530f88541db"
+REVIEWED_SHA256 = "e0cbcdc370068ae2b2da109c91c06e2e31d437f4b52dce259ccf018bdc276613"
 
 
 def _decision(adr: str) -> str:
@@ -284,7 +284,7 @@ def _check_containerd_upgrade(
         f"at {cooldown_end:%H:%M:%S} UTC",
         f"raises the pin to `{CONTAINERD_FIX}` or newer as soon as the index has it",
         "`security_patch_exemption = true` in `UPSTREAM_MANIFEST.toml` exempts it from the "
-        "cooldown, as `grafana_security_patch_exemption` does for Grafana",
+        "cooldown, as an exemption did for Grafana `13.4.1` until its cooldown ended",
         "`SOTA-Harness-VM` creation does not block waiting for Docker to publish "
         f"`{CONTAINERD_FIX}`.",
         "The owner checks the index again right before the installation.",

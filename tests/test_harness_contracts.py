@@ -323,20 +323,6 @@ EXPECTED_EFFORT_TASKS = {
     "high": "complex engineering and standard blind reviews",
     "xhigh": "deep architecture, security, concurrency, and high-stakes blind reviews",
 }
-GRAFANA_EXEMPTION = {
-    "version": "13.4.1",
-    "published_utc": "2026-12-22T14:37:00Z",
-    "cooldown_complete_utc": "2026-12-29T14:37:00Z",
-    "cves_fixed": [
-        "CVE-2026-110329",
-        "CVE-2026-111006",
-        "CVE-2026-119063",
-        "CVE-2026-130388",
-        "CVE-2026-130389",
-        "CVE-2026-130404",
-        "CVE-2026-142621",
-    ],
-}
 EXPECTED_COMPOSE: dict[str, Any] = {
     "name": "sota-observability",
     "services": {
@@ -3171,10 +3157,6 @@ def test_observability_stack_has_the_reviewed_values() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     l9 = manifest["layers"]["L9"]
     pins = l9["pins"]
-    # Once the cooldown is over, remove the exemption and this check together.
-    exemption = l9["grafana_security_patch_exemption"]
-    assert exemption == GRAFANA_EXEMPTION, "The Grafana exemption differs from the reviewed one"
-    assert exemption["version"] == pins["grafana"], "The Grafana exemption names another version"
     images = {
         "mlflow": f"ghcr.io/mlflow/mlflow:v{pins['mlflow']}",
         "otel-collector": f"otel/opentelemetry-collector:{pins['otel_collector']}",
