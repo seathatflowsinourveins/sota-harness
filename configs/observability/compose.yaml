@@ -70,7 +70,7 @@ services:
     logging: { driver: local }
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
+    image: postgres:19.0-alpine3.24@sha256:aa5f1dbf672ed8bedc75f350272ce9614808adb0891aeed17ddcc7178b210cb4
     hostname: postgres
     user: postgres # Without root there is no chown step, so cap_drop can stay at ALL.
     command: [postgres, -c, listen_addresses=postgres]
