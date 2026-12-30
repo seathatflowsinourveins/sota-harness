@@ -188,6 +188,7 @@ names = [
 "mkdocs/mkdocs" = { status = "stale", last_activity = "2025-10-20", latest_release_date = "2024-08-30", spdx = "BSD-2-Clause" }
 
 # Adopted tools whose maintenance needs watching. They stay adopted. `watch` names a possible successor, which is no drop-in replacement yet (ADR-0007).
+# The successor's `spdx` is from its `LICENSE` on `main`, checked on 2026-12-30.
 [quality_maintenance_firewall.maintenance_watch]
 "rhysd/actionlint" = { archived = false, stars = 4518, last_commit = "2026-04-19", latest_release = "v1.7.12", latest_release_date = "2026-03-30" }
-"gitleaks/gitleaks" = { archived = false, stars = 32255, last_commit = "2026-10-23", latest_release = "v8.30.1", latest_release_date = "2026-03-21", watch = { repo = "betterleaks/betterleaks", stars = 3756, last_commit = "2026-12-29", latest_release = "v2.0.3", latest_release_date = "2026-12-16" } }
+"gitleaks/gitleaks" = { archived = false, stars = 32255, last_commit = "2026-10-23", latest_release = "v8.30.1", latest_release_date = "2026-03-21", watch = { repo = "betterleaks/betterleaks", stars = 3756, last_commit = "2026-12-29", latest_release = "v2.0.3", latest_release_date = "2026-12-16", spdx = "MIT" } }

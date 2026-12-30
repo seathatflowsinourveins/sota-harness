@@ -5461,7 +5461,9 @@ def _check_quality_firewall(manifest: dict[str, Any]) -> None:
         if successor:
             successor_facts = dict(facts.pop("watch"))
             assert successor_facts.pop("repo") == successor
-            _check_firewall_facts(successor, successor_facts, RELEASE_FIELDS, evidence_date)
+            # ADR-0007 gives the licenses of the watched tools, but not that of the successor.
+            fields = RELEASE_FIELDS | {"spdx"}
+            _check_firewall_facts(successor, successor_facts, fields, evidence_date)
         _check_firewall_facts(slug, facts, RELEASE_FIELDS, evidence_date)
 
 
@@ -5506,6 +5508,8 @@ def test_quality_firewall_entries_are_complete() -> None:
         (("maintenance_watch", "rhysd/actionlint", "archived"), True),
         (("maintenance_watch", "gitleaks/gitleaks", "watch", "repo"), "example/other"),
         (("maintenance_watch", "gitleaks/gitleaks", "watch", "latest_release"), None),
+        (("maintenance_watch", "gitleaks/gitleaks", "watch", "spdx"), None),
+        (("maintenance_watch", "gitleaks/gitleaks", "watch", "spdx"), " "),
     ],
 )
 def test_a_broken_quality_firewall_is_refused(path: tuple[str, ...], value: object) -> None:
@@ -5540,6 +5544,8 @@ def _tool_names(tool: str) -> set[str]:
     # Before a slash, a dot, a port, or `localhost` means a host, as in an image reference.
     if len(parts) > 1 and re.search(r"\.|:[0-9]+$|^localhost$", parts[0]):
         host = parts.pop(0)
+        # After a host, `:` or `@` in the last part starts a tag, a digest, or a Git ref.
+        parts[-1] = re.split(r"[:@]", parts[-1])[0]
     if len(parts) < 2:
         # `pypi:name` and `name:tag` look the same, so both sides count.
         names += [name for part in parts for name in part.split(":")]
@@ -5555,17 +5561,20 @@ def _tool_names(tool: str) -> set[str]:
 
 
 def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
-    """Return every winner and pin that has the name of a firewalled repo, whoever publishes it."""
+    """Return every winner, pin, or version with a firewalled repo's name, whoever publishes it."""
     blocked = _firewalled_names(manifest)
 
     def search(table: dict[str, Any], path: str) -> list[str]:
         found = []
         for key, value in table.items():
-            if re.fullmatch(r"(?:\w+_)?winners?|pins", key):
-                # The keys of a table of pins are the names of the tools.
+            if re.fullmatch(r"(?:\w+_)?(?:winners?|versions)|pins", key):
+                # The keys of a table of pins or versions are the names of the tools.
                 for tool in [value] if isinstance(value, str) else value:
                     if blocked & _tool_names(tool):
                         found.append(f"{path}{key}: {tool}")
+            elif (pin := re.fullmatch(r"(.+)_version", key)) and blocked & _tool_names(pin[1]):
+                # A pin outside a table has its tool in the key, as in `agentgateway_version`.
+                found.append(f"{path}{key}: {value}")
             elif isinstance(value, dict):
                 found += search(value, f"{path}{key}.")
         return found
@@ -5574,14 +5583,27 @@ def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
 
 
 def _firewalled_dependencies(manifest: dict[str, Any], pyproject: dict[str, Any]) -> list[str]:
-    """Return every declared Python dependency that has the name of a firewalled repo."""
+    """Return every declared Python dependency and uv source with the name of a firewalled repo."""
     blocked = _firewalled_names(manifest)
     project, build = pyproject.get("project", {}), pyproject.get("build-system", {})
+    uv = pyproject.get("tool", {}).get("uv", {})
     tables = {
         "project": {"dependencies": project.get("dependencies", [])},
         "project.optional-dependencies": project.get("optional-dependencies", {}),
         "dependency-groups": pyproject.get("dependency-groups", {}),
         "build-system": {"requires": build.get("requires", [])},
+        # Deprecated, but uv still resolves these.
+        "tool.uv": {"dev-dependencies": uv.get("dev-dependencies", [])},
+        # A package has one source or a list of them, and its repo can have another name.
+        "tool.uv.sources": {
+            package: [
+                source[field]
+                for source in (sources if isinstance(sources, list) else [sources])
+                for field in ("git", "url")
+                if field in source
+            ]
+            for package, sources in uv.get("sources", {}).items()
+        },
     }
     return [
         f"{path}.{key}: {dep}"
@@ -5609,8 +5631,13 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         "squidfunk/mkdocs-material",
         # The repo is `docs`, and only a folder in it has the name.
         "https://github.com/example/docs/tree/main/mkdocs",
+        # The image is `docs`, and only its tag has the name.
+        "localhost:5000/docs:mkdocs",
+        "quay.io/example/docs:htmltest",
     ]
     manifest["layers"]["L9"]["winners"] += allowed
+    # A single winner is a string, not a list.
+    manifest["layers"]["L10_L11"]["store_winner"] = "localhost:5000/docs:mkdocs"
     assert _firewalled_tools(manifest) == []
 
 
@@ -5641,13 +5668,18 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         # Some adopted tools, such as `alembic`, have a pin but are no winner.
         ("L9.pins", "mkdocs"),
         ("L10_L11.sota_harness_vm.pins", "slsa_verifier"),
+        # Others have their version in another table, or in a key of their own that names them.
+        ("L6.observed_versions", "mkdocs"),
+        ("L10_L11.sota_harness_vm.apt_versions", "minio"),
+        ("L5.tensorzero_version", "2026.6.0"),
+        ("L7.slsa_verifier_version", "2.7.1"),
     ],
 )
 def test_an_adopted_tool_from_the_quality_firewall_is_refused(where: str, tool: str) -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     *parents, key = where.split(".")
     table = functools.reduce(dict.__getitem__, parents, manifest["layers"])
-    if key == "pins":
+    if isinstance(table.get(key), dict):
         table[key][tool] = "1.0.0"
     else:
         table[key] = [*table[key], tool] if key.endswith("s") else tool
@@ -5662,6 +5694,7 @@ def test_an_adopted_tool_from_the_quality_firewall_is_refused(where: str, tool: 
         ("dependency-groups.dev", "mkdocs==1.6.1"),
         ("dependency-groups.agents", "sdk @ git+https://github.com/daytonaio/daytona.git@v0.190.0"),
         ("build-system.requires", "slsa_verifier; python_version >= '3.13'"),
+        ("tool.uv.dev-dependencies", "mkdocs==1.6.1"),
     ],
 )
 def test_a_declared_dependency_from_the_quality_firewall_is_refused(where: str, dep: str) -> None:
@@ -5677,6 +5710,38 @@ def test_a_declared_dependency_from_the_quality_firewall_is_refused(where: str, 
         table = table.setdefault(parent, {})
     table[key] = [*table.get(key, []), dep]
     assert _firewalled_dependencies(manifest, pyproject) == [f"{where}: {dep}"]
+
+
+AUTOGEN_GIT = "https://github.com/microsoft/autogen.git"
+AUTOGEN_ARCHIVE = "https://github.com/microsoft/autogen/archive/refs/tags/python-v0.7.5.tar.gz"
+
+
+@pytest.mark.parametrize(
+    ("source", "ref"),
+    [
+        ({"git": AUTOGEN_GIT}, AUTOGEN_GIT),
+        ({"url": AUTOGEN_ARCHIVE}, AUTOGEN_ARCHIVE),
+        # uv also takes a list, for example with one source for each platform.
+        ([{"git": AUTOGEN_GIT}], AUTOGEN_GIT),
+        ([{"url": AUTOGEN_ARCHIVE}], AUTOGEN_ARCHIVE),
+        ([{"git": "https://github.com/minio/mc.git"}, {"url": AUTOGEN_ARCHIVE}], AUTOGEN_ARCHIVE),
+    ],
+)
+def test_a_uv_source_from_the_quality_firewall_is_refused(
+    source: dict[str, str] | list[dict[str, str]], ref: str
+) -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    # The package has another name than its repo, so the dependency itself is no hit.
+    pyproject["dependency-groups"]["agents"].append("autogenstudio")
+    # Another repo of the same owner is no hit either.
+    sources = pyproject["tool"]["uv"].setdefault("sources", {})
+    sources["example"] = {"git": "https://github.com/minio/mc.git"}
+    assert _firewalled_dependencies(manifest, pyproject) == []
+    sources["autogenstudio"] = source
+    assert _firewalled_dependencies(manifest, pyproject) == [
+        f"tool.uv.sources.autogenstudio: {ref}"
+    ]
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
