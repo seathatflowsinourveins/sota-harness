@@ -5609,8 +5609,10 @@ def _github_repo_slug(url: str) -> str | None:
         parsed = urlsplit(cleaned)
         # A fully qualified host name can end with a dot, as in `github.com.`.
         host, path = (parsed.hostname or "").casefold().removesuffix("."), parsed.path.strip("/")
-    elif cleaned.casefold().startswith(("git@github.com:", "git@ssh.github.com:")):
-        host = cleaned.split(":", 1)[0].split("@", 1)[1].casefold()
+    elif cleaned.casefold().startswith(
+        ("git@github.com:", "git@github.com.:", "git@ssh.github.com:", "git@ssh.github.com.:")
+    ):
+        host = cleaned.split(":", 1)[0].split("@", 1)[1].casefold().removesuffix(".")
         path = cleaned.split(":", 1)[1].strip("/")
     else:
         return None
@@ -5729,6 +5731,7 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         ),
         ("unrelated", "https://evil.github.com/peernagy/LOBS5.git"),
         ("unrelated", "ssh://git@evil.ssh.github.com:443/mkdocs/mkdocs.git"),
+        ("unrelated", "git@evil.ssh.github.com.:mkdocs/mkdocs.git"),
         ("unrelated", "https://example.com/minio/minio.git"),
         ("unrelated", "https://github.com/peernagy/LOBS5%2Fextra.git"),
     )
@@ -5756,6 +5759,8 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         "git+ssh://git@ssh.github.com:443/peernagy/LOBS5.git",
         "git@ssh.github.com:peernagy/LOBS5.git",
         "https://github.com./mkdocs/mkdocs.git",
+        "git@github.com.:mkdocs/mkdocs.git",
+        "git@ssh.github.com.:peernagy/LOBS5.git",
     )
     uv_lock["package"] += [
         {"name": f"{key}-source", "source": {key: url}}
