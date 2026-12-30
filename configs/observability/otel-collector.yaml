@@ -7,6 +7,14 @@ receivers:
         endpoint: otel-collector:4317
       http:
         endpoint: otel-collector:4318
+processors:
+  # Hard limit: 750 MiB of heap, which leaves 274 MiB of the container's 1 GiB mem_limit for non-heap memory.
+  # Soft limit: 750 - 150 = 600 MiB, 9.375x the 64 MiB (uncompressed) sending_queue below.
+  # Forced garbage collection keeps the upstream defaults, with exponential backoff.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 750
+    spike_limit_mib: 150
 exporters:
   otlp_http/mlflow:
     endpoint: http://mlflow:5000
@@ -22,4 +30,5 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
+      processors: [memory_limiter]
       exporters: [otlp_http/mlflow]

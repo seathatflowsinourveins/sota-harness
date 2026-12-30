@@ -55,6 +55,9 @@ services:
     image: otel/opentelemetry-collector:0.167.0@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
     hostname: otel-collector
     read_only: true
+    environment:
+      # 80% of memory_limiter limit_mib (750 MiB) per upstream v0.167.0 guidance.
+      GOMEMLIMIT: "600MiB"
     mem_limit: 1g
     cpus: 2
     pids_limit: 200
