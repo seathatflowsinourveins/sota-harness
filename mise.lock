@@ -71,21 +71,21 @@ signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.ym
 repository_ids = { repository = "1078762196" }
 
 [[tools."github:quint-co/quint"]]
-version = "0.35.0"
+version = "0.35.1"
 backend = "github:quint-co/quint"
-specifiers = ["0.35.0"]
+specifiers = ["0.35.1"]
 
 [tools."github:quint-co/quint"."platforms.linux-x64"]
-checksum = "sha256:97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
+checksum = "sha256:f0fd6a0ce630fe581efb36af075d61a33a1d7070645deaca733d94b7860a6ec5"
 checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800656238"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.1/quint-linux-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/929715215"
 
 [tools."github:quint-co/quint"."platforms.macos-arm64"]
-checksum = "sha256:1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
+checksum = "sha256:f0cb5509e18d40ceefee9e0c093197c91459de730211f093f1e0133df55bd2ba"
 checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-arm64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657009"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.1/quint-macos-arm64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/929717867"
 
 [[tools.gitleaks]]
 version = "8.30.1"
