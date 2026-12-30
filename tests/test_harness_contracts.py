@@ -5251,7 +5251,13 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         return locked[tool][0][f"platforms.{platform}"]["checksum"].removeprefix("sha256:")
 
     def action_inputs(job: dict[str, Any], action: str) -> dict[str, Any]:
-        found = [s["with"] for s in job["steps"] if s.get("uses", "").startswith(f"{action}@")]
+        # GitHub ignores the case of an owner and repository name.
+        prefix = f"{action}@".casefold()
+        found = [
+            s["with"]
+            for s in job["steps"]
+            if isinstance(s.get("uses"), str) and s["uses"].strip().casefold().startswith(prefix)
+        ]
         assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
         return found[0]
 
@@ -5313,7 +5319,16 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         action_inputs(zizmor_online["zizmor-online"], "zizmorcore/zizmor-action")["version"]
         == l7["zizmor"]
     )
+    zizmor_step = zizmor_online["zizmor-online"]["steps"][-1]
+    mixed_case = {"steps": [zizmor_step | {"uses": "ZizmorCore/Zizmor-Action@v0"}]}
+    assert action_inputs(mixed_case, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
     assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
+    trivy_images = _load_yaml_mapping(".github/workflows/trivy-images.yml")["jobs"]
+    trivy_inputs = action_inputs(trivy_images["scan"], "aquasecurity/trivy-action")
+    assert trivy_inputs["version"] == f"v{l7['trivy']}"
+    # An exact match also refuses any other input.
+    mise = action_inputs(trivy_images["discover"], "jdx/mise-action")
+    assert mise == {"version": l0["mise"], "install_args": "yq"}
 
 
 # The whole script of the link check in ci.yml. ADR-0009 says what it looks for.
