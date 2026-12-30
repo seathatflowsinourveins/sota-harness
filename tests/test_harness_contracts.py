@@ -1027,8 +1027,9 @@ LEGACY_PROSE_RE = re.compile(
 # without any artifact on an empty or malformed uv.lock.
 SYFT_LOCK_DEPS_JQ = (
     'if (type == "object") and (.artifacts | type == "array" and length > 0) '
-    'then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0) '
-    r'and (.name | type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0)) '
+    'then [.artifacts[] | if (type == "object") '
+    r'and (.type | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) '
+    r'and (.name | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) '
     'then select(.type == "python") | .name '
     'else error("invalid artifact record in uv.lock SBOM") end] '
     "| if length > 0 then unique "
@@ -6264,6 +6265,26 @@ def test_syft_uv_lock_jq_extractor_fails_closed() -> None:
         {"artifacts": [{"type": "python", "name": "pytest"}, {"type": 123, "name": "pytest"}]},
         {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "rpm", "name": "  "}]},
         {"artifacts": [{"type": "python", "name": "pytest"}, "pytest"]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": " ", "name": "litellm"}]},
+        {
+            "artifacts": [
+                {"type": "python", "name": "pytest"},
+                {"type": "python ", "name": "litellm"},
+            ]
+        },
+        {
+            "artifacts": [
+                {"type": "python", "name": "pytest"},
+                {"type": " python", "name": "litellm"},
+            ]
+        },
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "\t", "name": "litellm"}]},
+        {
+            "artifacts": [
+                {"type": "python", "name": "pytest"},
+                {"type": "python", "name": " litellm"},
+            ]
+        },
     ]
     for text in ("", *map(json.dumps, bad_sboms)):
         res = _run_syft_lock_jq(text)
