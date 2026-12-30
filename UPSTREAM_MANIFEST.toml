@@ -173,15 +173,17 @@ names = [
 ]
 
 # Repositories that no layer may adopt, because they are archived or stale. The list isn't complete, and a license in it is only a record (license_policy).
-# Source: the GitHub GraphQL audit of 2026-12-30T09:05:15Z, and ADR-0009 for the licenses of htmltest and mkdocs. A fact that neither gives is left out.
+# `spdx` is the license that GitHub detects. Where that differs from the actual license file or is missing, `code_spdx` or `release_spdx` records the license in the file:
+# `LICENSE-CODE` of autogen at `python-v0.7.5`, `LICENSE` of daytona at `v0.190.0`, and `LICENSE` of LOBS5 at `aa36029e9d348a017d00efc37c6b6dda89fab150`.
+# Source: the GitHub GraphQL audit of 2026-12-30T09:05:15Z, these three files, and ADR-0009 for the licenses of htmltest and mkdocs. A fact that none of them gives is left out.
 [quality_maintenance_firewall]
-"minio/minio" = { status = "archived", stars = 61297, last_pushed = "2026-04-24", latest_release = "RELEASE.2025-10-15", latest_release_date = "2025-10-16", spdx = "AGPL-3.0" }
+"minio/minio" = { status = "archived", stars = 61297, last_pushed = "2026-04-24", latest_release = "RELEASE.2025-10-15T17-29-55Z", latest_release_date = "2025-10-16", spdx = "AGPL-3.0" }
 "tensorzero/tensorzero" = { status = "archived", stars = 11705, last_pushed = "2026-06-11", latest_release = "2026.6.0", latest_release_date = "2026-06-04", spdx = "Apache-2.0" }
-"microsoft/autogen" = { status = "archived", stars = 62040, last_pushed = "2026-11-12", latest_release = "python-v0.7.5", latest_release_date = "2025-09-30", spdx = "CC-BY-4.0" }
-"daytonaio/daytona" = { status = "archived", stars = 71030, last_pushed = "2026-12-30", latest_release = "v0.190.0", latest_release_date = "2026-06-23", spdx = "NONE" }
+"microsoft/autogen" = { status = "archived", stars = 62040, last_pushed = "2026-11-12", latest_release = "python-v0.7.5", latest_release_date = "2025-09-30", spdx = "CC-BY-4.0", code_spdx = "MIT" }
+"daytonaio/daytona" = { status = "archived", stars = 71030, last_pushed = "2026-12-30", latest_release = "v0.190.0", latest_release_date = "2026-06-23", spdx = "NONE", release_spdx = "AGPL-3.0" }
 "slsa-framework/slsa-github-generator" = { status = "archived", stars = 608, last_pushed = "2026-12-02", latest_release = "v2.1.0", latest_release_date = "2025-02-24", spdx = "Apache-2.0" }
 "slsa-framework/slsa-verifier" = { status = "archived", stars = 350, last_pushed = "2026-12-02", latest_release = "v2.7.1", latest_release_date = "2025-06-27", spdx = "Apache-2.0" }
-"peernagy/LOBS5" = { status = "stale_low_adoption", stars = 36, last_commit = "2024-04-02", releases = 0, terms = "LOBSTER data terms" }
+"peernagy/LOBS5" = { status = "stale_low_adoption", stars = 36, last_commit = "2024-04-02", releases = 0, terms = "LOBSTER data terms", code_spdx = "MIT" }
 "wjdp/htmltest" = { status = "stale", last_activity = "2025-01-20", latest_release_date = "2022-11-04", spdx = "MIT" }
 "mkdocs/mkdocs" = { status = "stale", last_activity = "2025-10-20", latest_release_date = "2024-08-30", spdx = "BSD-2-Clause" }
 

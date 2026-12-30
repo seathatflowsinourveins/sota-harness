@@ -32,7 +32,7 @@ import yaml
 import yaml.resolver
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from packaging.requirements import Requirement
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from zensical.config import parse_config
 from zensical.markdown.render import render
@@ -5413,6 +5413,13 @@ FIREWALL_FIELDS = {
     "stale_low_adoption": {"stars", "last_commit", "releases", "terms"},
     "stale": {"last_activity", "latest_release_date", "spdx"},
 }
+# GitHub's `spdx` for these differs from the actual license file or is missing, so their entries
+# also need the reviewed license from that file.
+FIREWALL_FILE_LICENSES = {
+    "microsoft/autogen": {"code_spdx": "MIT"},
+    "daytonaio/daytona": {"release_spdx": "AGPL-3.0"},
+    "peernagy/LOBS5": {"code_spdx": "MIT"},
+}
 FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
 
 
@@ -5440,7 +5447,10 @@ def _check_quality_firewall(manifest: dict[str, Any]) -> None:
     assert statuses == FIREWALL_STATUS
     for slug, status in FIREWALL_STATUS.items():
         facts = {field: value for field, value in firewall[slug].items() if field != "status"}
-        _check_firewall_facts(slug, facts, FIREWALL_FIELDS[status], evidence_date)
+        licenses = FIREWALL_FILE_LICENSES.get(slug, {})
+        _check_firewall_facts(slug, facts, FIREWALL_FIELDS[status] | licenses.keys(), evidence_date)
+        for field, spdx in licenses.items():
+            assert facts[field] == spdx, f"{field} of {slug}: {facts[field]!r}"
 
     assert watched.keys() == FIREWALL_WATCH.keys()
     # A watched tool is an adopted one. Once it is replaced, its entry has to go.
@@ -5474,10 +5484,19 @@ def test_quality_firewall_entries_are_complete() -> None:
         (("minio/minio", "stars"), True),
         (("minio/minio", "stars"), 0),
         (("microsoft/autogen", "latest_release"), " "),
+        (("microsoft/autogen", "code_spdx"), None),
+        (("microsoft/autogen", "code_spdx"), " "),
+        # What GitHub detects, which is not the license of the code.
+        (("microsoft/autogen", "code_spdx"), "CC-BY-4.0"),
         (("daytonaio/daytona", "spdx"), None),
-        (("daytonaio/daytona", "last_pushed"), "2026-12-31"),
+        (("daytonaio/daytona", "release_spdx"), None),
+        (("daytonaio/daytona", "release_spdx"), ""),
+        # Added to `evidence_updated_at`, so that a later evidence check can't make this date valid.
+        (("daytonaio/daytona", "last_pushed"), datetime.timedelta(days=1)),
         (("peernagy/LOBS5", "releases"), -1),
         (("peernagy/LOBS5", "terms"), ""),
+        (("peernagy/LOBS5", "code_spdx"), None),
+        (("peernagy/LOBS5", "code_spdx"), ""),
         (("wjdp/htmltest", "last_activity"), "2025-01"),
         (("mkdocs/mkdocs", "last_activity"), "20251020"),
         # The audit gives no star count for this one, so a number here would be made up.
@@ -5491,6 +5510,8 @@ def test_quality_firewall_entries_are_complete() -> None:
 )
 def test_a_broken_quality_firewall_is_refused(path: tuple[str, ...], value: object) -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    if isinstance(value, datetime.timedelta):
+        value = (datetime.date.fromisoformat(manifest["evidence_updated_at"]) + value).isoformat()
     table = manifest["quality_maintenance_firewall"]
     for key in path[:-1]:
         table = table[key]
@@ -5502,10 +5523,40 @@ def test_a_broken_quality_firewall_is_refused(path: tuple[str, ...], value: obje
         _check_quality_firewall(manifest)
 
 
+def _firewalled_names(manifest: dict[str, Any]) -> set[str]:
+    repos = manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
+    return {canonicalize_name(repo.rpartition("/")[2]) for repo in repos}
+
+
+def _tool_names(tool: str) -> set[str]:
+    """Return the names of a package, a repo, or an image, but not its host, owner, or version."""
+    names, ref = [], tool
+    with contextlib.suppress(InvalidRequirement):
+        requirement = Requirement(tool)
+        # A package that is built from a Git repo can have another name than the repo.
+        names, ref = [requirement.name], requirement.url or ""
+    path = re.split(r"[?#]", ref.lower())[0].rpartition("://")[2]
+    host, parts = "", [part for part in path.split("/") if part]
+    # Before a slash, a dot, a port, or `localhost` means a host, as in an image reference.
+    if len(parts) > 1 and re.search(r"\.|:[0-9]+$|^localhost$", parts[0]):
+        host = parts.pop(0)
+    if len(parts) < 2:
+        # `pypi:name` and `name:tag` look the same, so both sides count.
+        names += [name for part in parts for name in part.split(":")]
+    elif host in {"", "github.com"}:
+        # On GitHub, the path of a folder or a workflow can follow `owner/repo`.
+        names += parts[1:2]
+    else:
+        # A registry can have more levels, as in `public.ecr.aws/docker/library/minio`.
+        names += parts[1:]
+    # A tag, a digest, a Git ref, an extra, or a version ends the name.
+    found = [re.search(r"[\w.-]+", name) for name in names]
+    return {canonicalize_name(match[0].removesuffix(".git")) for match in found if match}
+
+
 def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
     """Return every winner and pin that has the name of a firewalled repo, whoever publishes it."""
-    repos = manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
-    blocked = {canonicalize_name(repo.rpartition("/")[2]) for repo in repos}
+    blocked = _firewalled_names(manifest)
 
     def search(table: dict[str, Any], path: str) -> list[str]:
         found = []
@@ -5513,11 +5564,7 @@ def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
             if re.fullmatch(r"(?:\w+_)?winners?|pins", key):
                 # The keys of a table of pins are the names of the tools.
                 for tool in [value] if isinstance(value, str) else value:
-                    # The owner doesn't count, but `pypi:name`, `name:tag`, and the path of a
-                    # workflow in the repo all have the name.
-                    name = re.sub(r"^(?:[\w.-]+:)?[\w.-]+/", "", tool)
-                    parts = re.split(r"[^\w.-]+", name)
-                    if blocked & {canonicalize_name(part) for part in parts}:
+                    if blocked & _tool_names(tool):
                         found.append(f"{path}{key}: {tool}")
             elif isinstance(value, dict):
                 found += search(value, f"{path}{key}.")
@@ -5526,15 +5573,42 @@ def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
     return search(manifest["layers"], "")
 
 
+def _firewalled_dependencies(manifest: dict[str, Any], pyproject: dict[str, Any]) -> list[str]:
+    """Return every declared Python dependency that has the name of a firewalled repo."""
+    blocked = _firewalled_names(manifest)
+    project, build = pyproject.get("project", {}), pyproject.get("build-system", {})
+    tables = {
+        "project": {"dependencies": project.get("dependencies", [])},
+        "project.optional-dependencies": project.get("optional-dependencies", {}),
+        "dependency-groups": pyproject.get("dependency-groups", {}),
+        "build-system": {"requires": build.get("requires", [])},
+    }
+    return [
+        f"{path}.{key}: {dep}"
+        for path, table in tables.items()
+        for key, deps in table.items()
+        for dep in deps
+        # A dependency group can also hold `{include-group = "..."}` tables (PEP 735).
+        if isinstance(dep, str) and blocked & _tool_names(dep)
+    ]
+
+
 def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert _firewalled_tools(manifest) == []
+    assert _firewalled_dependencies(manifest, pyproject) == []
     # Another tool of the same owner, a repo with a similar name, and a longer name are no hits.
     allowed = [
         "minio/mc",
         "github:minio/mc",
+        "quay.io/minio/mc:latest",
+        f"localhost:5000/minio/mc@sha256:{'0' * 64}",
+        "git+ssh://git@github.com/minio/mc.git",
         "slsa-framework/verifier",
         "squidfunk/mkdocs-material",
+        # The repo is `docs`, and only a folder in it has the name.
+        "https://github.com/example/docs/tree/main/mkdocs",
     ]
     manifest["layers"]["L9"]["winners"] += allowed
     assert _firewalled_tools(manifest) == []
@@ -5546,13 +5620,24 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         ("L9.winners", "mkdocs/mkdocs"),
         ("L9.winners", "MkDocs"),
         ("L9.winners", "mkdocs[i18n]==1.6.1"),
+        ("L9.winners", "mkdocs @ https://example.org/docs-1.6.1-py3-none-any.whl"),
+        ("L9.winners", "git+https://github.com/mkdocs/mkdocs.git@1.6.1#egg=docs"),
+        ("L9.winners", "https://github.com/wjdp/htmltest.git"),
+        ("L9.winners", "https://github.com/wjdp/htmltest/releases?page=2"),
         ("L7.winners", "example-fork/slsa_verifier"),
+        ("L7.winners", "ssh://git@github.com/slsa-framework/slsa-verifier.git"),
+        ("L7.winners", "git@github.com:slsa-framework/slsa-verifier.git"),
         ("L7.winners", "slsa-framework/slsa-github-generator/.github/workflows/x.yml@v2.1.0"),
         ("L3_L4.winners", "pypi:autogen"),
         ("L10_L11.visualization_winners", "wjdp/htmltest"),
-        ("L10_L11.store_winner", "minio/minio:RELEASE.2025-10-15"),
+        ("L10_L11.store_winner", "minio:latest"),
+        ("L10_L11.store_winner", "minio/minio:RELEASE.2025-10-15T17-29-55Z"),
+        ("L10_L11.store_winner", "quay.io/minio/minio:latest"),
+        ("L10_L11.store_winner", f"localhost/minio@sha256:{'0' * 64}"),
+        ("L10_L11.store_winner", "public.ecr.aws/docker/library/minio:latest"),
         # A key that no layer has yet.
         ("L5.gateway_winner", "tensorzero/tensorzero"),
+        ("L5.gateway_winner", f"ghcr.io/tensorzero/tensorzero/gateway:2026@sha256:{'0' * 64}"),
         # Some adopted tools, such as `alembic`, have a pin but are no winner.
         ("L9.pins", "mkdocs"),
         ("L10_L11.sota_harness_vm.pins", "slsa_verifier"),
@@ -5567,6 +5652,31 @@ def test_an_adopted_tool_from_the_quality_firewall_is_refused(where: str, tool: 
     else:
         table[key] = [*table[key], tool] if key.endswith("s") else tool
     assert _firewalled_tools(manifest) == [f"{where}: {tool}"]
+
+
+@pytest.mark.parametrize(
+    ("where", "dep"),
+    [
+        ("project.dependencies", "autogen>=0.7"),
+        ("project.optional-dependencies.docs", "MkDocs[i18n]"),
+        ("dependency-groups.dev", "mkdocs==1.6.1"),
+        ("dependency-groups.agents", "sdk @ git+https://github.com/daytonaio/daytona.git@v0.190.0"),
+        ("build-system.requires", "slsa_verifier; python_version >= '3.13'"),
+    ],
+)
+def test_a_declared_dependency_from_the_quality_firewall_is_refused(where: str, dep: str) -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    # A longer name, another repo of the same owner, and an included group are no hits.
+    near_misses = ["mkdocs-material>=9", "mc @ git+https://github.com/minio/mc.git"]
+    pyproject["dependency-groups"]["docs"] = [{"include-group": "dev"}, *near_misses]
+    assert _firewalled_dependencies(manifest, pyproject) == []
+    *parents, key = where.split(".")
+    table = pyproject
+    for parent in parents:
+        table = table.setdefault(parent, {})
+    table[key] = [*table.get(key, []), dep]
+    assert _firewalled_dependencies(manifest, pyproject) == [f"{where}: {dep}"]
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
