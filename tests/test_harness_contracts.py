@@ -67,6 +67,7 @@ FRONTIER_NON_MODEL_KEYS = {
     "openai_reasoning_effort",
     "openai_service_tier",
     "openai_fast_mode",
+    "openai_approvals_reviewer",
     "local_embedding_digests",
     "local_embedding_endpoint",
     "local_chat_models_permitted",
@@ -2108,6 +2109,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert codex["agents"]["default_subagent_model"] in OPENAI_MODELS
     assert codex["model_reasoning_effort"] == "high"
     assert codex["service_tier"] == "default"
+    assert codex["approvals_reviewer"] == fm["openai_approvals_reviewer"] == "user"
     assert codex["features"]["fast_mode"] is False
 
     tomllib.loads(
@@ -2943,6 +2945,7 @@ def test_task_matched_effort_routing() -> None:
         "model",
         "model_reasoning_effort",
         "service_tier",
+        "approvals_reviewer",
         "features",
         "goals",
         "agents",
@@ -2956,6 +2959,7 @@ def test_task_matched_effort_routing() -> None:
             "model": "gpt-6.3-astra",
             "model_reasoning_effort": effort,
             "service_tier": "default",
+            "approvals_reviewer": "user",
         }, f"Unexpected Codex profile {name!r}"
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     routing = manifest["effort_routing"]
@@ -2970,6 +2974,7 @@ def test_task_matched_effort_routing() -> None:
     assert template["agents"]["default_subagent_model"] == fm["openai_primary"]
     assert template["model_reasoning_effort"] == fm["openai_reasoning_effort"]
     assert template["service_tier"] == fm["openai_service_tier"] == "default"
+    assert template["approvals_reviewer"] == fm["openai_approvals_reviewer"] == "user"
     assert template["features"]["fast_mode"] is False
     assert fm["openai_fast_mode"] is False
     assert routing["default"] == fm["openai_reasoning_effort"]

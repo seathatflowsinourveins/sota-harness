@@ -314,7 +314,7 @@ jobs:
           PROJECT_CLAUDE_MODELS="$(jq -ec --argjson req_denies "$REQUIRED_DENIES" "$CLAUDE_JQ" <<<"$PROJECT_CLAUDE_JSON")"
           CODEX_JSON="$(yq -o=json configs/codex/config.template.toml)"
           CODEX_MODELS="$(jq -ec '[.model, .agents.default_subagent_model] | if all(type == "string" and length > 0) then . else error("invalid codex model") end' <<<"$CODEX_JSON")"
-          jq -e 'keys == ["agents","features","goals","model","model_reasoning_effort","service_tier"]' <<<"$CODEX_JSON" >/dev/null
+          jq -e 'keys == ["agents","approvals_reviewer","features","goals","model","model_reasoning_effort","service_tier"]' <<<"$CODEX_JSON" >/dev/null
           EXPECTED_EFFORT='{"default":"high","claude_agents":{"sota-architect":"xhigh","adversarial-verifier":"xhigh","upstream-researcher":"high"},"codex_profiles":{"fast":"low","standard":"medium","deep":"high","adversarial":"xhigh"},"tasks":{"low":"routine hygiene and checks","medium":"straightforward edits and PRs","high":"complex engineering and standard blind reviews","xhigh":"deep architecture, security, concurrency, and high-stakes blind reviews"}}'
           jq -e --argjson want "$EXPECTED_EFFORT" '.effort_routing == $want' <<<"$MANIFEST_JSON" >/dev/null
           jq -en --argjson manifest "$MANIFEST_JSON" --argjson gw "$GW_JSON" '($manifest.layers.L5.gateway_admin_addr == "off") and all($gw[]; .config.adminAddr == "off" and [.config.statsAddr, .config.readinessAddr] == $manifest.layers.L5.gateway_stats_readiness_addrs) and ($manifest.layers.L5.gateway_bind == "127.0.0.1:20128") and ([$gw[].frontendPolicies.tracing.host // empty] == [$manifest.layers.L5.gateway_tracing_addr])' >/dev/null
@@ -324,6 +324,7 @@ jobs:
               and ($codex.agents.default_subagent_model == $fm.openai_primary)
               and ($codex.model_reasoning_effort == $fm.openai_reasoning_effort)
               and ($codex.service_tier == "default") and ($fm.openai_service_tier == "default")
+              and ($codex.approvals_reviewer == "user") and ($fm.openai_approvals_reviewer == "user")
               and ($codex.features.fast_mode == false) and ($fm.openai_fast_mode == false)
               and ($manifest.effort_routing.default == $fm.openai_reasoning_effort)
               and ($claude[0].effortLevel == $manifest.effort_routing.default)' >/dev/null
@@ -338,7 +339,7 @@ jobs:
           for p in fast standard deep adversarial; do
             PROFILE_JSON="$(yq -o=json "configs/codex/$p.config.toml")"
             CODEX_MODELS="$(jq -ec --arg p "$p" --argjson want "$EXPECTED_EFFORT" --argjson models "$CODEX_MODELS" '
-              if . == {model: "gpt-6.3-astra", model_reasoning_effort: $want.codex_profiles[$p], service_tier: "default"}
+              if . == {model: "gpt-6.3-astra", model_reasoning_effort: $want.codex_profiles[$p], service_tier: "default", approvals_reviewer: "user"}
               then $models + [.model] else error("invalid codex profile: \($p)") end' <<<"$PROFILE_JSON")"
           done
           # targets, defaultTest, and model-graded assertions would call models that nothing here checks.

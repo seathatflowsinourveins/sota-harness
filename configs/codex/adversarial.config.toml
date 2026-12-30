@@ -3,3 +3,4 @@
 model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"
 service_tier = "default"
+approvals_reviewer = "user"
