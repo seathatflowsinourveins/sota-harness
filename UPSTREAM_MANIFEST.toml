@@ -107,8 +107,8 @@ candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp"
 [layers.L9]
 name = "Observability & Strict Docs"
 adr = "ADR-0009"
-winners = ["opentelemetry-python", "open-telemetry/opentelemetry-collector-releases", "mlflow/mlflow", "grafana/grafana", "zensical/zensical", "lycheeverse/lychee-action"]
-pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.19.0", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.7", otel_collector = "0.167.0", grafana = "13.4.1" }
+winners = ["opentelemetry-python", "open-telemetry/opentelemetry-collector-releases", "mlflow/mlflow", "grafana/grafana", "zensical/zensical", "lycheeverse/lychee"]
+pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.19.0", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.7", lychee = "0.24.2", otel_collector = "0.167.0", grafana = "13.4.1" }
 rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards", "podman", "podman-compose", "kubernetes-sigs/kind", "grafana/alloy", "jaegertracing/jaeger", "grafana/docker-otel-lgtm", "langfuse/langfuse", "Arize-ai/phoenix", "wjdp/htmltest", "raviqqe/muffet", "raviqqe/muffy", "JustinBeckwith/linkinator"]
 
 [layers.L10_L11]

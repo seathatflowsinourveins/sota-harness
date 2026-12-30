@@ -37,6 +37,8 @@ from packaging.utils import canonicalize_name
 from zensical.config import parse_config
 from zensical.markdown.render import render
 
+from test_boundary_hardening_contracts import _tool
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ANTHROPIC_MODELS = {"claude-opus-5-6", "claude-sonnet-5-6"}
@@ -5143,6 +5145,8 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     pins = {name: pin for name, pin in layers["L0"]["pins"].items() if name != "mise"}
     for name, pin in layers["L7"]["pins"].items():
         pins["github:quint-co/quint" if name == "quint" else name.replace("_", "-")] = pin
+    # The other L9 pins are Python packages and container images.
+    pins["lychee"] = layers["L9"]["pins"]["lychee"]
     assert {name: pin for name, pin in tools.items() if name != "python"} == pins, (
         "UPSTREAM_MANIFEST.toml / mise.toml pin drift"
     )
@@ -5207,8 +5211,8 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         assert len(found) == 1, f"Expected exactly one {action} step, got {len(found)}"
         return found[0]
 
-    linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek"
-    macos_args = "python opa just yq fnox prek gitleaks"
+    linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
+    macos_args = "python opa just yq fnox prek gitleaks lychee"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -5261,6 +5265,63 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
     ) == [digest("opa", "linux-x64")], "OPA checksum drift"
     assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
     assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
+
+
+# The whole script of the link check in ci.yml. ADR-0009 says what it looks for.
+LINK_CHECK = """\
+set -euo pipefail
+lychee --offline --include-fragments --no-ignore --no-progress --index-files index.html \
+--root-dir "$PWD" --format json sota-harness \\
+  | jq -e '{total, successful, excludes, errors, error_map}, .total > 0'
+"""
+
+
+def test_ci_link_check_runs_the_locked_lychee(tmp_path: Path) -> None:
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "lycheeverse/lychee-action" not in workflow, "It downloads lychee without a checksum"
+    steps = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]["linux-gates"]["steps"]
+    # Any other key, such as `if` or `continue-on-error`, needs a review here first.
+    assert [step for step in steps if "lychee --" in step.get("run", "")] == [
+        {
+            "name": "Look for dead links in the built docs (lychee, offline)",
+            "shell": "bash",
+            "working-directory": "${{ runner.temp }}/pages/1/2/3/4/5/6/7/8",
+            "run": LINK_CHECK,
+        }
+    ]
+
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0009-*.md")).read_text(encoding="utf-8")
+    for platform in MISE_LOCK_PLATFORMS:
+        # `mise lock --check` accepts any other digest, so it has to change in the evidence too.
+        checksum = lock["tools"]["lychee"][0][f"platforms.{platform}"]["checksum"]
+        assert f"`{platform}` `{checksum}`" in adr, f"ADR-0009 lacks the {platform} checksum"
+    folders = [str(Path(_tool(name)).parent) for name in ("lychee", "jq")]
+    env = {"PATH": os.pathsep.join([*folders, os.environ["PATH"]])}
+    version = subprocess.check_output(["lychee", "--version"], env=env, text=True)
+    assert version == f"lychee {manifest['layers']['L9']['pins']['lychee']}\n"
+
+    # Runs the script on sample pages, so a lost `pipefail` or an accepted total of 0 fails here.
+    page = tmp_path / "sota-harness" / "index.html"
+    (page.parent / "empty").mkdir(parents=True)
+    for html, status, reported in (
+        ('<a href="index.html">x</a>', 0, '"total": 1,'),
+        ('<a href="nope.html">x</a>', 2, '/sota-harness/nope.html"'),
+        ('<a href="#nope">x</a>', 2, '/sota-harness/index.html#nope"'),
+        ('<a href="empty/">x</a>', 2, '/sota-harness/empty"'),
+        ("<p>x</p>", 1, '"total": 0,'),
+    ):
+        page.write_text(html, encoding="utf-8")
+        res = subprocess.run(
+            ["bash", "-c", LINK_CHECK],
+            cwd=tmp_path,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == status and reported in res.stdout, f"{html}: {res}"
 
 
 def test_manifest_policy_fields_have_the_reviewed_values() -> None:
