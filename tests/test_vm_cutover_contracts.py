@@ -12,6 +12,8 @@ import hashlib
 import re
 import tomllib
 from datetime import date, datetime, timedelta
+from functools import reduce
+from operator import getitem
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,10 @@ ADR = next((REPO_ROOT / "docs/adrs").glob("ADR-0010-*.md")).read_text(encoding="
 ADR_0003 = next((REPO_ROOT / "docs/adrs").glob("ADR-0003-*.md")).read_text(encoding="utf-8")
 
 # Pinned here as well, so that editing the manifest and the ADR together still fails.
-GUEST_KEYS = {"guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"}
+GUEST_KEYS = {
+    *("guest_os", "pins", "apt_versions", "ollama_linux_sha256", "containerd_io_upgrade"),
+    *("docker_ce_pull_path_embedded_containerd", "runc_upgrade", "moby_sys_user_upgrade"),
+}
 GUEST_OS = "Ubuntu 26.04 (resolute) amd64"
 DOCKER, DOCKER_COMPOSE, CONTAINERD, OLLAMA = "29.10.2", "5.8.1", "2.4.3", "0.40.25"
 # The package docker-ce-cli comes from docker/cli and not from moby/moby. The times are the ones of
@@ -51,6 +56,11 @@ OLLAMA_ARCHIVE = "ollama-linux-amd64.tar.zst"
 OLLAMA_SHA256 = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
 CONTAINERD_FIX = "2.4.4"
 CONTAINERD_CVES = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"]
+# These parts come inside the packages above, so they have a version but no pin of their own.
+# `docker pull` uses the first one, and the last two CVEs above are about pulling images.
+ENGINE_CONTAINERD, PULL_PATH_CVES = "2.4.2", CONTAINERD_CVES[1:]
+RUNC, RUNC_FIXES, RUNC_CVES = "1.5.3", {"1.5": "1.5.4", "1.6": "1.6.1"}, ["CVE-2026-151720"]
+SYS_USER, SYS_USER_FIX, SYS_USER_CVES = "0.4.0", "0.5.1", ["CVE-2026-135844"]
 BROKER_PORTS = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
 GUEST_IP, HOST_IP = "192.168.77.2", "192.168.77.1"
 INSTALLER_BOOT_LINE = "`systemd.mask=ssh.socket systemd.mask=ssh.service systemd.ssh_auto=no`"
@@ -110,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "5b265eedd27ad9ecbc719b79bb7c545f03be7c4a688366e51e175b26061b34d1"
+REVIEWED_SHA256 = "723031b1503e08aa4f1a87481ad297c0c54662c4340772d380811bfc7694a525"
 
 
 def _decision(adr: str) -> str:
@@ -274,8 +284,8 @@ def _check_containerd_upgrade(
     # The fix does not wait for the cooldown, so the dates below are a record and not a gate.
     assert upgrade["security_patch_exemption"] is True
     assert upgrade["minimum"] == CONTAINERD_FIX
-    # Once the pin has the fix, the part about the package is out of date. Keep what this check says
-    # about Docker Engine until the Engine pin has a fixed copy of the library too.
+    # Once the pin has the fix, this check is out of date. `_check_embedded_parts` then still holds
+    # for Docker Engine, but its values for runc and moby/sys/user must come from the new package.
     assert Version(guest["pins"]["containerd_io"]) < Version(upgrade["minimum"])
     assert upgrade["cves_fixed"] == CONTAINERD_CVES
     for key in dates:
@@ -304,10 +314,6 @@ def _check_containerd_upgrade(
         f"Otherwise, the owner installs the pinned `{guest['apt_versions']['containerd_io']}`.",
         "upgrades `containerd.io` in place with `apt-mark unhold`, `apt-get install`, and "
         "`apt-mark hold`.",
-        # Docker Engine has its own copy of the library, so the package alone is not enough.
-        f"copy of containerd's library, which is `v2.4.2` in Engine `{DOCKER}`",
-        "two of the three therefore stay open for `docker pull` after the upgrade",
-        f"needs an Engine release with the library at `{CONTAINERD_FIX}` or newer",
     )
     date_hold = "If the cooldown is still running at that time, the installation waits for its end."
     assert date_hold not in text, "The upgrade waits for the end of the cooldown again"
@@ -325,12 +331,97 @@ def _check_containerd_upgrade(
         "version comparison for each of the five CVEs",
         "An empty scan cannot close a CVE.",
         f"`containerd >= {upgrade['minimum']}` on 2.4.x",
-        "verify the Engine's embedded library separately",
-        "`CVE-2026-53490` also requires destination-policy enforcement on the pull path",
-        "`runc >= 1.5.4` on 1.5.x or `runc >= 1.6.1` on 1.6.x",
-        "`1.6.0` fails `CVE-2026-151720`",
-        "`moby/sys/user >= v0.5.1` for `CVE-2026-135844`",
     )
+
+
+def _check_embedded_parts(guest: dict[str, Any], adr: str) -> None:
+    """Check the parts inside the pinned packages that each need a fix of their own."""
+    # `get` makes a lost key fail the comparison. Comparing whole tables also refuses an extra key,
+    # such as one `minimum` of 1.5.4 for every branch of runc, which would let 1.6.0 pass.
+    assert guest.get("docker_ce_pull_path_embedded_containerd") == ENGINE_CONTAINERD
+    assert guest.get("runc_upgrade") == {
+        "bundled_in_pin": RUNC,
+        "minimum_by_branch": RUNC_FIXES,
+        "cves_fixed": RUNC_CVES,
+    }
+    assert guest.get("moby_sys_user_upgrade") == {
+        "bundled_in_pin": SYS_USER,
+        "minimum": SYS_USER_FIX,
+        "cves_fixed": SYS_USER_CVES,
+    }
+
+    upgrade_text = _assert_has(
+        adr,
+        "containerd upgrade:",
+        f"copy of containerd's library, which is `v{ENGINE_CONTAINERD}` in Engine `{DOCKER}`",
+        "two of the three therefore stay open for `docker pull` after the upgrade",
+        f"`{PULL_PATH_CVES[0]}` needs an Engine release with the library at `{CONTAINERD_FIX}` or "
+        f"newer. `{PULL_PATH_CVES[1]}` needs more than that,",
+        "It stays open until an Engine release says that it fixes it.",
+    )
+    closure_text = _assert_has(
+        adr,
+        "Runtime CVE closure:",
+        "verify the Engine's embedded library separately",
+        f"`{PULL_PATH_CVES[1]}` also requires destination-policy enforcement on the pull path",
+        f"`runc >= {RUNC_FIXES['1.5']}` on 1.5.x or `runc >= {RUNC_FIXES['1.6']}` on 1.6.x. "
+        "Check any other branch against its own fixes.",
+        f"`1.6.0` fails `{RUNC_CVES[0]}`",
+        f"`moby/sys/user >= v{SYS_USER_FIX}` for `{SYS_USER_CVES[0]}`",
+        f"The pinned package ships runc `{RUNC}` with `v{SYS_USER}`.",
+        "Do not install a conflicting standalone runc package.",
+    )
+    # The ADR counts five CVEs. The manifest must list each of them once, and no other.
+    listed = [
+        *guest["containerd_io_upgrade"]["cves_fixed"],
+        *guest["runc_upgrade"]["cves_fixed"],
+        *guest["moby_sys_user_upgrade"]["cves_fixed"],
+    ]
+    assert len(listed) == 5
+    assert set(re.findall(r"CVE-[0-9-]+", upgrade_text + closure_text)) == set(listed)
+
+    engine_sources, *_, engine_status = _evidence_row(adr, "moby/moby")[1]
+    containerd_sources, *_, containerd_status = _evidence_row(adr, "containerd/containerd")[1]
+    runc_sources, *runc_cells, runc_status = _evidence_row(adr, "opencontainers/runc")[1]
+    assert runc_cells == ["Apache-2.0", ", ".join(f"`{fix}`" for fix in RUNC_FIXES.values())]
+    runc_url = "https://github.com/opencontainers/runc"
+    for cell, text in (
+        (engine_sources, f"[`go.mod`](https://github.com/moby/moby/blob/docker-v{DOCKER}/go.mod)"),
+        (
+            engine_status,
+            f"its `go.mod` has containerd's library at `v{ENGINE_CONTAINERD}`, which the three "
+            "advisories in the `containerd` row below cover.",
+        ),
+        *((containerd_sources, f"[{cve}](https://") for cve in CONTAINERD_CVES + RUNC_CVES),
+        (
+            containerd_status,
+            "The first of the three advisories is about restoring checkpoint images, the other two "
+            "about pulling untrusted images.",
+        ),
+        (
+            containerd_status,
+            '"Go library callers do not enforce the destination policy by default", which is the '
+            f"fix for `{PULL_PATH_CVES[1]}`.",
+        ),
+        (
+            containerd_status,
+            f"The package also brings `runc` `v{RUNC}`, which `{RUNC_CVES[0]}` (high) covers.",
+        ),
+        (runc_sources, f"[{RUNC_CVES[0]}]({runc_url}/security/advisories/"),
+        # The text of each of these links must name the same version or CVE as its address.
+        *((runc_sources, f"{fix}]({runc_url}/releases/tag/v{fix})") for fix in RUNC_FIXES.values()),
+        *(
+            (runc_sources, f"[{branch} dependency]({runc_url}/blob/v{fix}/go.mod)")
+            for branch, fix in RUNC_FIXES.items()
+        ),
+        (runc_sources, f"[{SYS_USER_CVES[0]}](https://ubuntu.com/security/{SYS_USER_CVES[0]})"),
+        (runc_status, "Both versions are minimums in `UPSTREAM_MANIFEST.toml`, not pins."),
+        (
+            runc_status,
+            f"Both runc releases shipped on 2026-12-18 with `moby/sys/user v{SYS_USER_FIX}`.",
+        ),
+    ):
+        assert text in cell, f"The evidence in ADR-0010 lacks: {text}"
 
 
 def _check_ssh_exception(adr: str) -> None:
@@ -489,6 +580,10 @@ def test_guest_versions_are_pinned_and_match_the_adr() -> None:
 
 def test_containerd_upgrade_is_tracked() -> None:
     _check_containerd_upgrade(L10_L11["sota_harness_vm"], ADR)
+
+
+def test_embedded_parts_are_tracked() -> None:
+    _check_embedded_parts(L10_L11["sota_harness_vm"], ADR)
 
 
 def test_defender_blocks_cover_all_processes_on_the_active_interface() -> None:
@@ -760,6 +855,14 @@ def test_an_edit_of_adr_0003_is_refused(old: str, new: str) -> None:
     ("old", "new"),
     [
         ("had no containerd.io at or above `minimum`", "had containerd.io at `minimum`"),
+        ("CVE-2026-156994 and CVE-2026-53490 stay open", "CVE-2026-156994 stays open"),
+        (
+            "CVE-2026-53490 also needs destination-policy",
+            "CVE-2026-53490 needs no destination-policy",
+        ),
+        ("A newer containerd_io proves neither fix", "A newer containerd_io proves both fixes"),
+        ("# runc 1.6.0 fails although", "# runc 1.6.0 passes because"),
+        ("# Do not install a separate runc", "# Install a separate runc"),
         ("\n[banned_packages]", "\n# The index has the fixed version now.\n\n[banned_packages]"),
         ("SSH-OpenSSH", "BSD-2-Clause"),
     ],
@@ -813,6 +916,74 @@ def test_a_changed_containerd_upgrade_note_is_refused(key: str, value: object) -
     guest["containerd_io_upgrade"][key] = value
     with pytest.raises(AssertionError):
         _check_containerd_upgrade(guest, ADR)
+
+
+def _guest_and_table(path: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return a copy of the guest table, and the table in it that holds the last key of the path."""
+    guest = copy.deepcopy(L10_L11["sota_harness_vm"])
+    return guest, reduce(getitem, path[:-1], guest)
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("docker_ce_pull_path_embedded_containerd",), "2.4.4"),
+        (("docker_ce_pull_path_embedded_containerd",), "v2.4.2"),
+        (("runc_upgrade", "bundled_in_pin"), "1.5.4"),
+        (("runc_upgrade", "minimum_by_branch", "1.5"), "1.5.3"),
+        (("runc_upgrade", "minimum_by_branch", "1.6"), "1.6.0"),
+        (("runc_upgrade", "minimum_by_branch", "1.7"), "1.7.0"),
+        # 1.6.0 is newer than this minimum, but does not have the fix.
+        (("runc_upgrade", "minimum"), "1.5.4"),
+        (("runc_upgrade", "cves_fixed"), []),
+        (("runc_upgrade", "cves_fixed"), SYS_USER_CVES),
+        (("moby_sys_user_upgrade", "bundled_in_pin"), "0.5.1"),
+        (("moby_sys_user_upgrade", "minimum"), "0.5.0"),
+        (("moby_sys_user_upgrade", "cves_fixed"), []),
+        (("moby_sys_user_upgrade", "cves_fixed"), RUNC_CVES),
+        # The ADR names five CVEs, so none may be missing from the three lists or be there twice.
+        (("containerd_io_upgrade", "cves_fixed"), CONTAINERD_CVES[:2]),
+        (("containerd_io_upgrade", "cves_fixed"), [*CONTAINERD_CVES, CONTAINERD_CVES[0]]),
+    ],
+)
+def test_a_changed_entry_of_an_embedded_part_is_refused(
+    path: tuple[str, ...], value: object
+) -> None:
+    guest, table = _guest_and_table(path)
+    table[path[-1]] = value
+    with pytest.raises(AssertionError):
+        _check_embedded_parts(guest, ADR)
+
+
+@pytest.mark.parametrize("new_name", [None, "other_name"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("docker_ce_pull_path_embedded_containerd",),
+        ("runc_upgrade",),
+        ("runc_upgrade", "bundled_in_pin"),
+        ("runc_upgrade", "minimum_by_branch"),
+        ("runc_upgrade", "minimum_by_branch", "1.5"),
+        ("runc_upgrade", "minimum_by_branch", "1.6"),
+        ("runc_upgrade", "cves_fixed"),
+        ("moby_sys_user_upgrade",),
+        ("moby_sys_user_upgrade", "bundled_in_pin"),
+        ("moby_sys_user_upgrade", "minimum"),
+        ("moby_sys_user_upgrade", "cves_fixed"),
+    ],
+)
+def test_a_lost_or_renamed_entry_of_an_embedded_part_is_refused(
+    path: tuple[str, ...], new_name: str | None
+) -> None:
+    guest, table = _guest_and_table(path)
+    value = table.pop(path[-1])
+    if new_name:
+        table[new_name] = value
+    with pytest.raises(AssertionError):
+        _check_embedded_parts(guest, ADR)
+    if table is guest:
+        with pytest.raises(AssertionError):
+            _check_guest_pins(guest, ADR)
 
 
 @pytest.mark.parametrize(
@@ -903,6 +1074,67 @@ def test_an_adr_that_differs_from_the_pins_is_refused(old: str, new: str) -> Non
     with pytest.raises(AssertionError):
         _check_guest_pins(L10_L11["sota_harness_vm"], adr)
         _check_containerd_upgrade(L10_L11["sota_harness_vm"], adr)
+        _check_embedded_parts(L10_L11["sota_harness_vm"], adr)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # The copy of containerd's library in Docker Engine, which `docker pull` uses.
+        ("which is `v2.4.2` in Engine", "which is `v2.4.4` in Engine"),
+        ("has containerd's library at `v2.4.2`", "has containerd's library at `v2.4.4`"),
+        ("/moby/blob/docker-v29.10.2/go.mod)", "/moby/blob/docker-v29.10.1/go.mod)"),
+        ("two of the three therefore stay open", "one of the three therefore stays open"),
+        ("`CVE-2026-156994` needs an Engine release", "`CVE-2026-156993` needs an Engine release"),
+        ("`CVE-2026-53490` needs more than that,", "`CVE-2026-53490` needs no more than that,"),
+        ("It stays open until an Engine release says that it fixes it. ", ""),
+        (
+            "For the two pull advisories, verify the Engine's embedded library separately",
+            "Then go on",
+        ),
+        (" `CVE-2026-53490` also requires destination-policy enforcement on the pull path.", ""),
+        (
+            "library callers do not enforce the destination",
+            "library callers enforce the destination",
+        ),
+        ("the other two about pulling untrusted images", "and so are the other two"),
+        ("[CVE-2026-156994](https://", "[CVE-2026-156944](https://"),
+        # runc
+        ("`runc >= 1.5.4` on 1.5.x or ", ""),
+        (" or `runc >= 1.6.1` on 1.6.x", ""),
+        ("`runc >= 1.6.1` on 1.6.x", "`runc >= 1.6.0` on 1.6.x"),
+        ("Check any other branch against its own fixes.", "Any other branch passes."),
+        ("`1.6.0` fails `CVE-2026-151720`", "`1.6.0` passes `CVE-2026-151720`"),
+        ("ships runc `1.5.3` with `v0.4.0`", "ships runc `1.5.4` with `v0.4.0`"),
+        ("Do not install a conflicting standalone runc package.", ""),
+        ("brings `runc` `v1.5.3`, which", "brings `runc` `v1.5.4`, which"),
+        ("`CVE-2026-151720` (high) covers", "`CVE-2026-151720` (high) does not cover"),
+        # In the row for containerd, and in the one for runc.
+        ("-xvf6), [CVE-2026-151720](", "-xvf6), [CVE-2026-151702]("),
+        ("CVE-2026-135844), [CVE-2026-151720](", "CVE-2026-135844), [CVE-2026-151702]("),
+        ("[runc 1.5.4](", "[runc 1.5.3]("),
+        ("[1.6.1](", "[1.6.0]("),
+        ("/runc/releases/tag/v1.5.4)", "/runc/releases/tag/v1.5.3)"),
+        ("/runc/releases/tag/v1.6.1)", "/runc/releases/tag/v1.6.0)"),
+        ("/runc/blob/v1.5.4/go.mod)", "/runc/blob/v1.5.3/go.mod)"),
+        ("/runc/blob/v1.6.1/go.mod)", "/runc/blob/v1.6.0/go.mod)"),
+        ("| Apache-2.0 | `1.5.4`, `1.6.1` |", "| Apache-2.0 | — |"),
+        ("minimums in `UPSTREAM_MANIFEST.toml`, not pins", "pins in `UPSTREAM_MANIFEST.toml`"),
+        # moby/sys/user
+        ("`moby/sys/user >= v0.5.1` for", "`moby/sys/user >= v0.5.0` for"),
+        ("v0.5.1` for `CVE-2026-135844`", "v0.5.1` for `CVE-2026-135448`"),
+        ("ships runc `1.5.3` with `v0.4.0`", "ships runc `1.5.3` with `v0.5.1`"),
+        ("with `moby/sys/user v0.5.1`", "with `moby/sys/user v0.5.0`"),
+        ("[CVE-2026-135844](https://", "[its Ubuntu page](https://"),
+        ("ubuntu.com/security/CVE-2026-135844", "ubuntu.com/security/CVE-2026-135448"),
+        # A sixth CVE that only the ADR names.
+        ("Keep missing evidence open.", "Keep missing evidence open, as for `CVE-2026-00000`."),
+    ],
+)
+def test_an_adr_that_differs_from_an_embedded_part_is_refused(old: str, new: str) -> None:
+    assert old in ADR
+    with pytest.raises(AssertionError):
+        _check_embedded_parts(L10_L11["sota_harness_vm"], ADR.replace(old, new))
 
 
 @pytest.mark.parametrize(
