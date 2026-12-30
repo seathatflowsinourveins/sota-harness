@@ -1,18 +1,26 @@
 """Contract tests for the workflows (pins, triggers, permissions) and the compose image digests.
 
 zizmor and actionlint check the workflows too. These tests add the exact reviewed permissions, the
-version comment behind each SHA, and the harden-runner step. No ignore comment switches them off.
+version comment behind each SHA, the harden-runner step, and the quality firewall. No ignore
+comment switches them off.
 They work offline, so they can't tell whether a SHA or digest belongs to the version next to it.
 """
 
 import re
+import tomllib
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 import yaml
 
-from test_harness_contracts import COMPOSE, REPO_ROOT, _load_yaml_mapping, _loads_yaml_strict
+from test_harness_contracts import (
+    COMPOSE,
+    REPO_ROOT,
+    _firewalled_repos,
+    _load_yaml_mapping,
+    _loads_yaml_strict,
+)
 
 WORKFLOWS = {
     path.name: path.read_text(encoding="utf-8")
@@ -56,6 +64,18 @@ def _uses(text: str) -> list[str]:
     users = [user for job in jobs for user in (job, *_steps(_entries(job).get("steps")))]
     starts = [user["uses"].start_mark.index for user in map(_entries, users) if "uses" in user]
     return [text[start:].partition("\n")[0] for start in starts]
+
+
+def _firewalled_workflow_uses(text: str, blocked_repos: set[str]) -> list[str]:
+    """Return every `uses` from a blocked repo, also one of a workflow or folder inside the repo."""
+    hits = []
+    for use in _uses(text):
+        ref = use.split("@", 1)[0].strip().strip("\"'")
+        owner, sep, rest = ref.partition("/")
+        repo = rest.partition("/")[0]
+        if sep and repo and f"{owner}/{repo}".casefold() in blocked_repos:
+            hits.append(use)
+    return hits
 
 
 def _runs_on_pull_request_target(text: str) -> bool:
@@ -146,6 +166,22 @@ def test_a_step_that_contains_itself_does_not_hang() -> None:
     assert _uses("jobs:\n  a:\n    steps: &a [*a]\n") == []
     with pytest.raises(RecursionError):
         _uses("jobs:\n  a:\n    steps:\n      - &a\n        parallel: [*a]\n")
+
+
+def test_no_workflow_uses_a_firewalled_repository() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    blocked_repos = _firewalled_repos(manifest)
+    for name, text in WORKFLOWS.items():
+        assert _firewalled_workflow_uses(text, blocked_repos) == [], name
+
+    workflow = WORKFLOWS["ci.yml"]
+    sha = "ea584f4502babc6f60d9bc799dbbb13c1caa9ee6"
+    for use in (
+        f"slsa-framework/slsa-verifier/actions/installer@{sha} # v2.7.1",
+        f'"SLSA-Framework/slsa-verifier@{sha}" # v2.7.1',
+    ):
+        changed = workflow.replace(_uses(workflow)[0], use, 1)
+        assert _firewalled_workflow_uses(changed, blocked_repos) == [use]
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
