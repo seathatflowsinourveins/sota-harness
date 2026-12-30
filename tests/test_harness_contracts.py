@@ -19,11 +19,12 @@ import sys
 import tempfile
 import textwrap
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
+from unittest import mock
 from urllib.parse import urlparse
 
 import pytest
@@ -32,6 +33,7 @@ import yaml
 import yaml.resolver
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from markdown.extensions.tables import TableProcessor
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from zensical.config import parse_config
@@ -1324,13 +1326,58 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str
     return layer, "accepted", version, date.isoformat(), evidence_checked_utc
 
 
+def _render_adr_page(markdown: str, name: str) -> str:
+    """Return the HTML that Zensical renders for one page in docs/adrs."""
+    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
+    # Each pytest-xdist worker is a separate process, and only this function uses that global.
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    return render(markdown, f"adrs/{name}", f"adrs/{name.removesuffix('.md')}.html")["content"]
+
+
+class _TokenParser(HTMLParser):
+    """List every tag, comment, and run of decoded text in rendered HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tokens: list[tuple[str, Any]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tokens.append((f"<{tag}>", attrs))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.tokens.append((f"</{tag}>", None))
+
+    def handle_comment(self, data: str) -> None:
+        self.tokens.append(("comment", data))
+
+    def handle_data(self, data: str) -> None:
+        self.tokens.append(("text", data))
+
+
+# Cached, because rendering an ADR is slow and one test compares all ten with dozens of catalogs.
+@functools.cache
 def _extract_adr_title(text: str, label: str) -> str:
-    """Return the title in the `# ADR-NNNN: Title` heading that opens the body of an ADR."""
+    """Return the title that a reader sees in the `ADR-NNNN: Title` heading that opens an ADR."""
     _, body = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
-    # Only the first line with text counts, so a heading in a comment or code block cannot match.
-    heading = next((line for line in body.split("\n") if line.strip()), "")
-    match = re.fullmatch(r"# (ADR-[0-9]{4}): (.+)", heading)
-    assert match, f"Expected a `# ADR-NNNN: Title` heading first in {label}, got {heading!r}"
+    parser = _TokenParser()
+    parser.feed(_render_adr_page(body, label))
+    parser.close()
+    kinds = [kind for kind, _ in parser.tokens]
+    count = kinds.count("<h1>")
+    assert count == 1, f"Expected exactly 1 <h1> in {label}, got {count}"
+    # Zensical ends each heading with a link to it. No other tag may be in the heading or before it.
+    assert kinds[:6] == ["<h1>", "text", "<a>", "text", "</a>", "</h1>"], (
+        f"Expected a plain text heading first in {label}, got {parser.tokens[:6]}"
+    )
+    (_, attrs), (_, heading), (_, link), (_, sign) = parser.tokens[:4]
+    # Any other attribute, such as `hidden`, can change what a reader sees.
+    assert [name for name, _ in attrs] == ["id"], (
+        f"Unexpected HTML attribute on <h1> in {label}: {attrs}"
+    )
+    permalink = [("class", "headerlink"), ("href", f"#{attrs[0][1]}"), ("title", "Permanent link")]
+    assert (link, sign) == (permalink, "\u00b6"), f"Unexpected link in {label}: {link} {sign!r}"
+    match = re.fullmatch(r"(ADR-[0-9]{4}): (.+)", heading)
+    assert match, f"Expected an `ADR-NNNN: Title` heading in {label}, got {heading!r}"
     adr_id, title = match.groups()
     assert label.startswith(f"{adr_id}-"), f"The heading in {label} names {adr_id}"
     assert title == title.strip() and bool(title), f"Invalid title in {label}: {title!r}"
@@ -1767,11 +1814,30 @@ class _TableParser(HTMLParser):
     }
     # Zensical writes one of these styles on each cell of an aligned column.
     ALIGNMENTS = ("text-align: left;", "text-align: center;", "text-align: right;")
+    # HTML void elements, which never have an end tag.
+    VOID_TAGS = (
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "source",
+        "track",
+        "wbr",
+    )
+    # Zensical's SVG icons, such as `:material-check:`, contain no other self-closing tags.
+    ICON_SHAPES = ("circle", "ellipse", "path", "rect")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.tables = 0
         self.rows: dict[str, list[list[_Cell]]] = {"thead": [], "tbody": []}
+        self.outer_tags: list[str] = []
         self.open_tags: list[str] = []
         self.inline_stack: list[str] = []
         self.cell: _Cell | None = None
@@ -1795,6 +1861,8 @@ class _TableParser(HTMLParser):
             assert parent in self.PARENTS[tag], f"Unexpected <{tag}> inside <{parent}>"
             self.open_tags.append(tag)
             if tag == "table":
+                # A wrapper, such as `<div hidden>`, can hide the whole table.
+                assert not self.outer_tags, f"Unexpected <table> inside <{self.outer_tags[-1]}>"
                 self.tables += 1
             elif tag == "tr":
                 self.rows[self.open_tags[-2]].append([])
@@ -1808,11 +1876,15 @@ class _TableParser(HTMLParser):
                 self.cell.href = dict(attrs).get("href")
         else:
             assert not self.open_tags, f"Unexpected <{tag}> in a table outside its cells"
+            if tag not in self.VOID_TAGS:
+                self.outer_tags.append(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # The default would also call `handle_endtag`, but a browser ignores the slash in `<a/>`.
         assert tag not in self.PARENTS and not self.open_tags, f"Self-closing <{tag}/> in a table"
-        self.handle_starttag(tag, attrs)
+        # It honors the slash of a shape directly inside an SVG icon.
+        if not (tag in self.ICON_SHAPES and self.outer_tags[-1:] == ["svg"]):
+            self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self.PARENTS:
@@ -1821,6 +1893,9 @@ class _TableParser(HTMLParser):
             self.cell = None
         elif self.cell:
             assert self.inline_stack and self.inline_stack.pop() == tag, f"Unexpected </{tag}>"
+        elif self.outer_tags[-1:] == [tag]:
+            # Skip any other end tag: after `<b><div hidden></b>`, a browser keeps the `<div>` open.
+            self.outer_tags.pop()
 
     def handle_data(self, data: str) -> None:
         if self.cell:
@@ -1835,11 +1910,20 @@ class _TableParser(HTMLParser):
 
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
-    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and no other test uses that global.
-    parse_config(str(REPO_ROOT / "zensical.toml"))
+    build_row = TableProcessor._build_row
+    seen_rows: list[tuple[int, int, str]] = []
+
+    def record_row(
+        self: TableProcessor, row: str, parent: Any, align: Sequence[str | None]
+    ) -> None:
+        cells = self._split_row(row)
+        seen_rows.append((len(cells), len(align), row))
+        build_row(self, row, parent, align)
+
+    with mock.patch.object(TableProcessor, "_build_row", record_row):
+        html = _render_adr_page(catalog, "CATALOG.md")
     parser = _TableParser()
-    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
+    parser.feed(html)
     # With `convert_charrefs`, the parser holds back trailing text until it is closed.
     parser.close()
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
@@ -1869,6 +1953,12 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
             and evidence_checked_utc.is_only("code")
         ), f"Unexpected markup in CATALOG.md row: {row}"
         assert title.text.strip(), f"Empty CATALOG.md title: {row}"
+    # Zensical drops every cell after the seventh, so the HTML alone cannot show an extra one.
+    assert seen_rows, "Expected a Markdown table in CATALOG.md, got only HTML"
+    for cell_count, align_count, row in seen_rows:
+        assert cell_count == 7 and align_count == 7, (
+            f"Expected exactly 7 CATALOG.md cells, got {cell_count} (align {align_count}): {row!r}"
+        )
     return body
 
 
@@ -1882,13 +1972,6 @@ def _check_adr_catalog(catalog: str) -> None:
         title = _extract_adr_title(text, adr.name)
         expected.append((adr.name, layer, status, version, title, date, evidence_checked_utc))
     rendered = _render_adr_catalog_rows(catalog)
-    # Zensical silently drops every cell after the seventh, so count the cells in the source too.
-    # Only a newline ends a Markdown row, but `splitlines` also splits at characters like U+2028.
-    lines = [line for line in catalog.split("\n") if re.match(r"\s*\| \[ADR-[0-9]{4}\]\(", line)]
-    assert len(lines) == 10, f"Expected exactly 10 CATALOG.md source rows, got {len(lines)}"
-    for line in lines:
-        cells = re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))
-        assert len(cells) == 7, f"Expected exactly 7 CATALOG.md cells, got {len(cells)}: {line}"
     rows = [
         (
             adr.href,
@@ -1927,6 +2010,8 @@ def _catalog_fixture() -> str:
             text, adr.name
         )
         adr_id, title = f"ADR-{idx:04d}", _extract_adr_title(text, adr.name)
+        # Escaped, so a character like `<` or `|` in a title cannot change what the tests check.
+        title = re.sub(r"[^A-Za-z0-9 ,-]", lambda found: f"&#{ord(found[0])};", title)
         rows.append(
             f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} | `{date}` "
             f"| `{evidence_checked_utc}` |"
@@ -1942,6 +2027,20 @@ def test_adr_catalog_accepts_a_footer_paragraph() -> None:
     fixture = _catalog_fixture()
     _check_adr_catalog(fixture)
     _check_adr_catalog(f"{fixture}\n\nDates are UTC.\n")
+
+
+def test_adr_catalog_accepts_equivalent_markdown() -> None:
+    fixture = _catalog_fixture()
+    icon = fixture.replace("One row", ":material-check: One<br>row")
+    assert "<path " in _render_adr_page(icon, "CATALOG.md")
+    for same in (
+        fixture.replace("| [ADR-0001]", "|  [ADR-0001]"),
+        fixture.replace("| [ADR-0001]", "[ADR-0001]"),
+        f"{fixture}  ",
+        icon,
+    ):
+        assert same != fixture
+        _check_adr_catalog(same)
 
 
 def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
@@ -2002,6 +2101,24 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         ),
         (catalog.replace(row, f"{row} `2026-12-29T00:00:00Z` |"), "7 CATALOG.md cells, got 8"),
         (catalog.replace(row, f"{row}\u2028| extra |"), "7 CATALOG.md cells, got 9"),
+        # These characters are invisible, but one after the last `|` makes an eighth cell.
+        *(
+            (catalog.replace(row, f"{row}{space}"), "7 CATALOG.md cells, got 8")
+            for space in ("\u00a0", "\u2028", "\u2009")
+        ),
+        # An intact copy of a broken row in a code block must not count instead of that row.
+        *(
+            (
+                f"{catalog.replace(row, f'{start}{row[2:]} extra |')}\n\n```\n{row}\n```\n",
+                "7 CATALOG.md cells, got 8",
+            )
+            for start in ("|  ", "")
+        ),
+        (_render_adr_page(catalog, "CATALOG.md"), "Expected a Markdown table"),
+        (
+            f'{intro}\n\n<div markdown="1" hidden>\n\n{table}\n\n</div>\n',
+            "Unexpected <table> inside <div>",
+        ),
         (with_cell(status, "proposed"), "ADR drift"),
         (with_cell(layer, "`L8`"), "ADR drift"),
         (with_cell(title, "Toolchain, Secrets, and Zero Self-Invention"), "ADR drift"),
@@ -2020,6 +2137,11 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
     [
         ("<table><tbody><tr><td><table>", "Unexpected <table> inside <td>"),
         ("<table><tbody><tr><td><b><table>", "Unexpected <table> inside <b>"),
+        ('<div hidden="hidden"><table>', "Unexpected <table> inside <div>"),
+        ("<div hidden/><table>", "Unexpected <table> inside <div>"),
+        ("<p><b><div hidden></b></p><table>", "Unexpected <table> inside <div>"),
+        ("<svg><div hidden/></svg><table>", "Unexpected <table> inside <div>"),
+        ("<path hidden/><table>", "Unexpected <table> inside <path>"),
         (
             '<a href="ADR-0002-x.md" href="ADR-0001-x.md">ADR-0001</a>',
             "Duplicate HTML attribute on <a>",
@@ -2038,11 +2160,81 @@ def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
 
 def test_adr_catalog_decodes_character_references() -> None:
     catalog = _catalog_fixture()
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0009-*.md"))
-    title = _extract_adr_title(adr.read_text(encoding="utf-8"), adr.name)
+    row = next(line for line in catalog.splitlines() if line.startswith("| [ADR-0009]"))
+    title = row.split(" | ")[4]
     assert catalog.count(title) == 1
     escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
     assert _render_adr_catalog_rows(escaped)[8][4].text == "Logs & Docs \u2014 <strict>"
+
+
+def test_adr_title_uses_rendered_heading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.copy(REPO_ROOT / "zensical.toml", tmp_path)
+    shutil.copytree(REPO_ROOT / "docs" / "adrs", tmp_path / "docs" / "adrs")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    catalog = _catalog_fixture()
+    row = next(line for line in catalog.splitlines() if line.startswith("| [ADR-0009]"))
+    old_cell = row.split(" | ")[4]
+    adr = next((tmp_path / "docs" / "adrs").glob("ADR-0009-*.md"))
+    text = adr.read_text(encoding="utf-8")
+    old_heading = next(line for line in text.splitlines() if line.startswith("# ADR-0009: "))
+    entities = "Logs &amp; Docs &#8212; &lt;strict&gt;"
+    for heading, title, cell, drifts in (
+        # Zensical drops a `#` at the end of a heading, but not at the end of a table cell.
+        ("Observability with C#", "Observability with C", "Observability with C#", True),
+        ("Observability with C#", "Observability with C", "Observability with C", False),
+        (r"Observability with C\#", "Observability with C#", "Observability with C#", False),
+        (entities, "Logs & Docs \u2014 <strict>", entities, False),
+    ):
+        changed = text.replace(old_heading, f"# ADR-0009: {heading}")
+        adr.write_text(changed, encoding="utf-8")
+        assert _extract_adr_title(changed, adr.name) == title
+        expected = pytest.raises(AssertionError, match="ADR drift")
+        with expected if drifts else contextlib.nullcontext():
+            _check_adr_catalog(catalog.replace(old_cell, cell))
+    # The other tests use this fixture, so it must stay valid for a title with special characters.
+    _check_adr_catalog(_catalog_fixture())
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ("Observability\n", "exactly 1 <h1> .* got 0"),
+        ("<!--\n# ADR-0009: Observability\n-->\n", "exactly 1 <h1> .* got 0"),
+        ("```\n# ADR-0009: Observability\n```\n", "exactly 1 <h1> .* got 0"),
+        ("# ADR-0009: Observability\n\n# ADR-0009: Observability\n", "exactly 1 <h1> .* got 2"),
+        ("Draft\n\n# ADR-0009: Observability\n", "Expected a plain text heading first"),
+        (
+            '<div markdown="1" hidden>\n\n# ADR-0009: Observability\n\n</div>\n',
+            "Expected a plain text heading first",
+        ),
+        ("# ADR-0009: ~~Observability~~\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability<br>\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability<!-- x -->\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability { hidden }\n", "Unexpected HTML attribute on <h1>"),
+        (
+            '<h1 id="a" id="b">ADR-0009: Observability<a class="headerlink" href="#a" '
+            'title="Permanent link">&para;</a></h1>\n',
+            "Unexpected HTML attribute on <h1>",
+        ),
+        (
+            '<h1 id="a">ADR-0009: Observability<a class="headerlink" href="#a" '
+            'title="Permanent link"> and Docs</a></h1>\n',
+            "Unexpected link",
+        ),
+        (
+            '<h1 id="a">ADR-0009: Observability<a class="headerlink" href="#a" hidden '
+            'title="Permanent link">&para;</a></h1>\n',
+            "Unexpected link",
+        ),
+        ("# Observability\n", "Expected an `ADR-NNNN: Title` heading"),
+        ("# ADR-0008: Observability\n", "names ADR-0008"),
+        ("# ADR-0009: Observability&nbsp;\n", "Invalid title"),
+    ],
+)
+def test_malformed_adr_heading_is_refused(body: str, error: str) -> None:
+    text = f"---\n{ADR_FRONTMATTER_LINES}---\n\n{body}"
+    with pytest.raises(AssertionError, match=error):
+        _extract_adr_title(text, "ADR-0009-test.md")
 
 
 ADR_FRONTMATTER_LINES = (
