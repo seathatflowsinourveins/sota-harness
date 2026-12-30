@@ -28,8 +28,13 @@ jobs:
           egress-policy: block
           allowed-endpoints: >-
             github.com:443
+            mise-versions.jdx.dev:443
             release-assets.githubusercontent.com:443
             tuf-repo-cdn.sigstore.dev:443
+
+      - name: Verify Harden runner initialized
+        shell: bash
+        run: systemctl is-active --quiet agent.service && dir="$(systemctl show -p WorkingDirectory --value agent.service)" && test -n "$dir" && test "$(cat "$dir/agent.status")" = "Initialized" && grep -Fq "Allowed domains:" "$dir/agent.log"
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,10 +72,11 @@ jobs:
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
-          # github.com, mirror.gcr.io, and release-assets.githubusercontent.com (all :443) cover cold Trivy DB and binary cache misses.
+          # get.trivy.dev, github.com, mirror.gcr.io, and release-assets.githubusercontent.com (all :443) cover cold Trivy DB and binary cache misses.
           allowed-endpoints: >-
             auth.docker.io:443
             check.trivy.dev:443
+            get.trivy.dev:443
             ghcr.io:443
             github.com:443
             index.docker.io:443
@@ -78,6 +84,10 @@ jobs:
             pkg-containers.githubusercontent.com:443
             production.cloudfront.docker.com:443
             release-assets.githubusercontent.com:443
+
+      - name: Verify Harden runner initialized
+        shell: bash
+        run: systemctl is-active --quiet agent.service && dir="$(systemctl show -p WorkingDirectory --value agent.service)" && test -n "$dir" && test "$(cat "$dir/agent.status")" = "Initialized" && grep -Fq "Allowed domains:" "$dir/agent.log"
 
       - name: Image vulnerability scan (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

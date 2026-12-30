@@ -36,6 +36,7 @@ jobs:
             auth.docker.io:443
             check.trivy.dev:443
             files.pythonhosted.org:443
+            get.trivy.dev:443
             ghcr.io:443
             github.com:443
             mirror.gcr.io:443
@@ -47,6 +48,10 @@ jobs:
             release-assets.githubusercontent.com:443
             releases.astral.sh:443
             tuf-repo-cdn.sigstore.dev:443
+
+      - name: Verify Harden runner initialized
+        shell: bash
+        run: systemctl is-active --quiet agent.service && dir="$(systemctl show -p WorkingDirectory --value agent.service)" && test -n "$dir" && test "$(cat "$dir/agent.status")" = "Initialized" && grep -Fq "Allowed domains:" "$dir/agent.log"
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -55,6 +55,23 @@ PINNED_IMAGE = re.compile(r"[\w./:-]+@sha256:[0-9a-f]{64}", re.ASCII)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 HARDENED = {"uses": f"step-security/harden-runner@{SHA}", "with": {"egress-policy": "audit"}}
 BLOCK = {"egress-policy": "block", "allowed-endpoints": "api.github.com:443 github.com:443"}
+# harden-runner passes even when its agent times out, so the next step has to fail then.
+VERIFY_INIT_STEP = {
+    "name": "Verify Harden runner initialized",
+    "shell": "bash",
+    "run": (
+        "systemctl is-active --quiet agent.service"
+        ' && dir="$(systemctl show -p WorkingDirectory --value agent.service)"'
+        ' && test -n "$dir"'
+        ' && test "$(cat "$dir/agent.status")" = "Initialized"'
+        ' && grep -Fq "Allowed domains:" "$dir/agent.log"'
+    ),
+}
+FORBIDDEN_PORTS: frozenset[int] = frozenset(
+    tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))["layers"][
+        "L10_L11"
+    ]["forbidden_ports"]
+)
 # A lowercase host name and a port, so no scheme, path, wildcard, or trailing dot.
 ENDPOINT = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]:([1-9][0-9]{0,4})"
@@ -149,15 +166,37 @@ def _runs_on_pull_request_target(text: str) -> bool:
     return "pull_request_target" in (workflow.get(True) or workflow["on"])
 
 
+def _valid_endpoint(endpoint: str) -> bool:
+    if not ENDPOINT.fullmatch(endpoint):
+        return False
+    host, _, port = endpoint.rpartition(":")
+    return (
+        # The length limits of RFC 1035, as no resolver could look up a longer name or label.
+        len(host) <= 253
+        and all(len(label) <= 63 for label in host.split("."))
+        and 1 <= int(port) <= 65535
+        and int(port) not in FORBIDDEN_PORTS
+    )
+
+
 def _valid_allowed_endpoints(value: object) -> bool:
     """Accept sorted, unique `host:port` endpoints with one space between them."""
     # harden-runner splits only at spaces, so a tab or newline would join two endpoints.
     endpoints = value.split(" ") if isinstance(value, str) else []
-    ports = [found[1] for found in map(ENDPOINT.fullmatch, endpoints) if found]
     return (
-        0 < len(ports) == len(endpoints)
-        and all(int(port) <= 65535 for port in ports)
+        bool(endpoints)
+        and all(map(_valid_endpoint, endpoints))
         and endpoints == sorted(set(endpoints))
+    )
+
+
+def _block_enforced(job: dict[str, Any]) -> bool:
+    """Accept a `block` job only on a runner that can block, and with the check right after."""
+    return (
+        # harden-runner can't block on macOS or Windows, and other labels need a review here first.
+        job.get("runs-on") == "ubuntu-latest"
+        # An exact match also refuses `if`, `continue-on-error`, and any other key.
+        and job["steps"][1:2] == [VERIFY_INIT_STEP]
     )
 
 
@@ -176,9 +215,20 @@ def _starts_hardened(job: dict[str, Any]) -> bool:
                 inputs.keys() == BLOCK.keys()
                 and inputs["egress-policy"] == "block"
                 and _valid_allowed_endpoints(inputs["allowed-endpoints"])
+                and _block_enforced(job)
             )
         )
     )
+
+
+def _block_job(
+    inputs: dict[str, Any] = BLOCK, guard: dict[str, Any] = VERIFY_INIT_STEP
+) -> dict[str, Any]:
+    """Return a job that is accepted as it is, so a test can break exactly one thing in it."""
+    return {
+        "runs-on": "ubuntu-latest",
+        "steps": [HARDENED | {"with": inputs}, guard, {"run": "true"}],
+    }
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
@@ -388,12 +438,12 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
         {"steps": [HARDENED | {"continue-on-error": True}]},
         {"steps": [HARDENED | {"background": True}]},
         {"steps": [{"parallel": [HARDENED]}]},
-        {"steps": [HARDENED | {"with": {"egress-policy": "block"}}]},
-        {"steps": [HARDENED | {"with": BLOCK | {"egress-policy": "audit"}}]},
-        {"steps": [HARDENED | {"with": BLOCK | {"disable-sudo": True}}]},
+        _block_job({"egress-policy": "block"}),
+        _block_job(BLOCK | {"egress-policy": "audit"}),
+        _block_job(BLOCK | {"disable-sudo": True}),
         {"steps": [HARDENED | {"with": {"egress-policy": "audit", "disable-sudo": True}}]},
         *(
-            {"steps": [HARDENED | {"with": BLOCK | {"allowed-endpoints": endpoints}}]}
+            _block_job(BLOCK | {"allowed-endpoints": endpoints})
             for endpoints in (
                 None,
                 ["github.com:443"],
@@ -413,13 +463,44 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
                 "github.com:443 github.com:443",
                 "github.com:443 api.github.com:443",
                 "api.github.com:443  github.com:443",
+                "a" * 64 + ".com:443",
+                ".".join(["a" * 63, "a" * 63, "a" * 63, "a" * 62]) + ":443",
+                *(f"api.github.com:{port}" for port in sorted(FORBIDDEN_PORTS)),
+            )
+        ),
+        {"steps": _block_job()["steps"]},
+        *(
+            _block_job() | {"runs-on": runner}
+            for runner in ("macos-15", "windows-latest", "ubuntu-slim")
+        ),
+        {"runs-on": "ubuntu-latest", "steps": _block_job()["steps"][:1]},
+        {"runs-on": "ubuntu-latest", "steps": [HARDENED | {"with": BLOCK}, {"run": "true"}]},
+        # The check comes too late when another step runs before it.
+        {
+            "runs-on": "ubuntu-latest",
+            "steps": [HARDENED | {"with": BLOCK}, {"run": "true"}, VERIFY_INIT_STEP],
+        },
+        *(
+            _block_job(guard=VERIFY_INIT_STEP | change)
+            for change in (
+                {"if": "always()"},
+                {"continue-on-error": True},
+                {"shell": "sh"},
+                {"run": "true"},
+                {"run": VERIFY_INIT_STEP["run"] + " || true"},
             )
         ),
     ],
 )
 def test_a_job_that_does_not_start_with_harden_runner_is_refused(job: dict[str, Any]) -> None:
-    for inputs in (HARDENED["with"], BLOCK, BLOCK | {"allowed-endpoints": "a.b-c.io:65535"}):
-        assert _starts_hardened({"steps": [HARDENED | {"with": inputs}, {"run": "true"}]})
+    assert _starts_hardened({"steps": [HARDENED, {"run": "true"}]})
+    for endpoints in (
+        BLOCK["allowed-endpoints"],
+        "a.b-c.io:65535",
+        "a" * 63 + ".com:443",
+        ".".join(["a" * 63, "a" * 63, "a" * 63, "a" * 61]) + ":443",
+    ):
+        assert _starts_hardened(_block_job(BLOCK | {"allowed-endpoints": endpoints}))
     assert not _starts_hardened(job)
 
 

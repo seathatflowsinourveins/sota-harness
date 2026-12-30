@@ -30,6 +30,10 @@ jobs:
             github.com:443
             pypi.org:443
 
+      - name: Verify Harden runner initialized
+        shell: bash
+        run: systemctl is-active --quiet agent.service && dir="$(systemctl show -p WorkingDirectory --value agent.service)" && test -n "$dir" && test "$(cat "$dir/agent.status")" = "Initialized" && grep -Fq "Allowed domains:" "$dir/agent.log"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
