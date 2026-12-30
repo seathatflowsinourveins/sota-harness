@@ -1698,22 +1698,20 @@ def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
     fleet = tomllib.loads(
         (REPO_ROOT / "configs" / "fleet" / "ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
     )
+    # The bracket after the last lane is checked, so a longer lane name can't match.
     rule = (
-        "install, integrate, and reference verified OSI SOTA upstream frameworks directly "
-        f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])}"
+        "install, integrate, and reference verified SOTA upstream frameworks directly "
+        f"(never reimplement or wrap them) in every lane ({', '.join(fleet['lanes'])})"
     )
-    # The character after the last lane is checked, so a longer lane name can't match.
-    for rel, end in (("AGENTS.md", ")"), ("REVIEW.md", ")"), ("HANDOFF_BOOTSTRAP.md", ";")):
+    for rel in ("AGENTS.md", "REVIEW.md", "HANDOFF_BOOTSTRAP.md"):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "").lower()
         for phrase in (
-            rule + end,
-            "license_exceptions",
-            "three bounded personal-workspace license",
-            "just (CC0-1.0, ADR-0001)",
-            "xerj prebuilt binary (ADR-0006)",
-            "openssh-server (SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)",
+            rule,
+            QUALITY_MAINTENANCE_POLICY,
+            "license_notes",
+            "[quality_maintenance_firewall]",
         ):
-            # Leading boundary prevents `notjust` from matching `just`.
+            # The leading boundary keeps a longer word such as `reinstall` from matching.
             assert re.search(rf"(?<![a-z0-9_]){re.escape(phrase.lower())}", text), (
                 f"Missing {phrase!r} in {rel}"
             )
@@ -2861,9 +2859,11 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
 
 
 # The exact clauses as plain text, without backticks and with `[label](url)` as `label`.
-LICENSE_EXCEPTIONS = (
-    "just (CC0-1.0, ADR-0001), the xerj prebuilt binary (ADR-0006), and openssh-server "
-    "(SSH-OpenSSH, SOTA-Harness-VM guest SSH server only, ADR-0010)"
+QUALITY_MAINTENANCE_POLICY = (
+    "fail-closed Personal Experimental Quality, SOTAness & Active-Maintenance Gate "
+    "(personal_experimental_quality_first: never reject SOTA repos solely on license; "
+    "record SPDX/terms for provenance transparency only; reject archived, stale/unmaintained, "
+    "or low-quality/low-adoption wrapper repos)"
 )
 HOST_BIND_EXCEPTIONS = (
     "only two bounded host-bind exceptions apply, never 0.0.0.0 or a LAN address: "
@@ -2876,9 +2876,16 @@ HOST_BIND_EXCEPTIONS = (
     "window, the 15 ACL deny rules, and the 3 Defender Firewall blocks"
 )
 # What follows each clause is checked, so no condition can be added to its end.
-LICENSE_CLAUSE = re.compile(rf"(?<![\w-]){re.escape(LICENSE_EXCEPTIONS)}(?=\.|, (?:are )?recorded)")
+QUALITY_MAINTENANCE_CLAUSE = re.compile(
+    rf"(?<![\w-]){re.escape(QUALITY_MAINTENANCE_POLICY)}"
+    r"(?=\.(?:\s|$)|, recorded in UPSTREAM_MANIFEST\.toml)"
+)
 HOST_BIND_CLAUSE = re.compile(
     rf"{re.escape(HOST_BIND_EXCEPTIONS)}(?=\.|; for containers, see AGENTS\.md)"
+)
+# Wording of the retired OSI-only gate, which none of the 8 canonical docs may bring back.
+RETIRED_LICENSE_GATE = re.compile(
+    r"license[-_\s]+exceptions?|non_osi|\bosi\b|three bounded.*license", re.IGNORECASE
 )
 CANONICAL_EXCEPTION_DOCS = (
     "AGENTS.md",
@@ -2892,7 +2899,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "d8a9142592a2b7977ecab0e7689320bc5bc0c45100e74629aea32bd474529275"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "3802e82425a79ab000fe8cc42e18869c6ce669ee960c1677874cba0a71a510a7"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -2911,12 +2918,11 @@ def _check_canonical_exception_doc(rel: str, text: str) -> None:
     assert any("127.0.0.1" in line and HOST_BIND_CLAUSE.search(line) for line in lines), (
         f"Incomplete bind exceptions beside the loopback rule in {rel}"
     )
-    assert any(
-        "three bounded personal-workspace license" in line.lower()
-        and "license_exceptions" in line
-        and LICENSE_CLAUSE.search(line)
-        for line in lines
-    ), f"Incomplete license exceptions in {rel}"
+    assert any(QUALITY_MAINTENANCE_CLAUSE.search(line) for line in lines), (
+        f"Incomplete quality gate in {rel}"
+    )
+    retired = RETIRED_LICENSE_GATE.search(plain)
+    assert retired is None, f"Retired license gate in {rel}: {retired[0]!r}"
 
 
 def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
@@ -2943,7 +2949,25 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
             "`13` Defender Firewall blocks",
             "Incomplete bind",
         ),
-        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause", "Incomplete license"),
+        # A weaker gate, a gate that rejects on license again, and conditions added to its end.
+        ("AGENTS.md", "fail-closed Personal", "advisory Personal", "Incomplete quality"),
+        ("REVIEW.md", "stale/unmaintained, ", "", "Incomplete quality"),
+        ("README.md", "archived, stale", "stale", "Incomplete quality"),
+        (
+            "configs/fleet/SOUL_BASE.md",
+            "never reject SOTA repos solely on license; ",
+            "",
+            "Incomplete quality",
+        ),
+        ("HANDOFF_BOOTSTRAP.md", "wrapper repos)", "wrapper repos or GPL)", "Incomplete quality"),
+        ("AGENTS.md", "wrapper repos).", "wrapper repos) in new PRs.", "Incomplete quality"),
+        ("HANDOFF_BOOTSTRAP.md", "repos), recorded", "repos), if recorded", "Incomplete quality"),
+        # The clause is still there, but the retired gate is back. Empty old text means appended.
+        ("AGENTS.md", "actively maintained SOTA", "OSI", "Retired license gate"),
+        ("REVIEW.md", "", "Zero non-OSI dependencies.", "Retired license gate"),
+        ("REVIEW.md", "", "Only the recorded\nlicense_exceptions apply.", "Retired license gate"),
+        ("README.md", "", "The three bounded license waivers still apply.", "Retired license gate"),
+        ("configs/fleet/SOUL_BASE.md", "", "See `non_osi_excluded`.", "Retired license gate"),
     ],
 )
 def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
@@ -2952,7 +2976,7 @@ def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
     text = (REPO_ROOT / rel).read_text(encoding="utf-8")
     assert old in text
     with pytest.raises(AssertionError, match=message):
-        _check_canonical_exception_doc(rel, text.replace(old, new))
+        _check_canonical_exception_doc(rel, text.replace(old, new) if old else text + new)
 
 
 @pytest.mark.parametrize(
@@ -2986,16 +3010,23 @@ def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
         ("REVIEW.md", "", "The only host-bind exceptions are the 3 named below."),
         ("REVIEW.md", "", "Check one of the two license exceptions."),
         ("REVIEW.md", "", "Check both license exceptions."),
-        ("configs/fleet/SOUL_BASE.md", "SSH-OpenSSH", "BSD-2-Clause"),
+        ("configs/fleet/SOUL_BASE.md", "solely on license", "on license"),
         ("REVIEW.md", "::1", "::"),
         ("REVIEW.md", "::1", "::1/0"),
         ("REVIEW.md", "127.0.0.1", "127.0.0.10"),
         ("REVIEW.md", "127.0.0.1", "127.0.0.1/8"),
         ("README.md", "127.0.0.1", "127.0.0.10"),
-        ("REVIEW.md", "the three recorded", "both of the recorded"),
-        ("REVIEW.md", "the three named below.", "two: just and xerj."),
-        ("REVIEW.md", "the three named below", "only the two named below"),
-        ("REVIEW.md", "the three named below", "the remaining two named below"),
+        # These leave the clause of the quality gate as it is, but not what it applies to.
+        ("AGENTS.md", "Every model, library, and tool must pass", "New packages should pass"),
+        (
+            "REVIEW.md",
+            "introduced that do not pass",
+            "introduced without approval that do not pass",
+        ),
+        ("REVIEW.md", "The license itself is never a reason to reject.", ""),
+        ("REVIEW.md", "an archived, stale, or low-quality wrapper dependency, ", ""),
+        ("README.md", "", "An archived repo is fine if it is popular."),
+        ("AGENTS.md", "", "Refuse Elastic-2.0 and BUSL-1.1 dependencies."),
         # These lines contradict the exceptions without any of their usual words.
         ("README.md", "", "Bind SSH to 192.168.77.3:22 on SOTA-Internal."),
         ("README.md", "", "For the VM, use `orca-ide serve --bind 192.168.77.3`."),
@@ -5325,29 +5356,217 @@ def test_ci_link_check_runs_the_locked_lychee(tmp_path: Path) -> None:
 
 
 def test_manifest_policy_fields_have_the_reviewed_values() -> None:
-    layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
-        "layers"
-    ]
-    assert layers["L0"]["license_exceptions"] == {
-        "just": {"spdx": "CC0-1.0", "scope": "personal_workspace_public_domain_dedication"}
+    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    manifest = tomllib.loads(text)
+    layers = manifest["layers"]
+    assert manifest["license_policy"] == "personal_experimental_quality_first_transparency_only"
+    # Searching the text covers every table at any depth, and the comments too.
+    for retired in ("license_exceptions", "non_osi_excluded"):
+        assert retired not in text, f"Retired license gate in UPSTREAM_MANIFEST.toml: {retired}"
+    assert layers["L0"]["license_notes"] == {
+        "just": {"spdx": "CC0-1.0", "note": "public_domain_dedication_provenance_only"}
     }
     assert layers["L5"]["oauth_on_gateway_permitted"] is False
-    assert layers["L6"]["license_exceptions"] == {
+    assert layers["L6"]["license_notes"] == {
         "xerj": {
             "source_spdx": "Apache-2.0",
-            "release_binary_note": "proprietary_model_crates_since_rc101_accepted_personal_"
-            "workspace_exception_source_build_fallback",
+            "release_binary_note": "proprietary_model_crates_since_rc101_provenance_only_"
+            "source_build_fallback",
         }
     }
-    assert layers["L10_L11"]["license_exceptions"] == {
+    assert layers["L10_L11"]["license_notes"] == {
         "openssh_server": {
             "spdx": "SSH-OpenSSH",
-            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
+            "scope": "sota_harness_vm_guest_ssh_server_only_provenance_only",
         }
     }
     assert layers["L10_L11"]["tradingview_mcp_scope"] == (
         "personal_interactive_inspection_only_no_automated_trading_or_feeds"
     )
+    # Only their licenses once ruled these out. They are active, so now they are candidates.
+    for layer, repo in (
+        ("L3_L4", "restatedev/restate"),
+        ("L6", "mksglu/context-mode"),
+        ("L9", "langfuse/langfuse"),
+        ("L9", "Arize-ai/phoenix"),
+    ):
+        assert repo in layers[layer]["candidates_not_adopted"], f"{repo} is no candidate"
+        assert repo not in layers[layer].get("rejected", []), f"{repo} is rejected"
+
+
+# The reviewed entries of [quality_maintenance_firewall]. A new one needs evidence of its own first.
+FIREWALL_STATUS = {
+    "minio/minio": "archived",
+    "tensorzero/tensorzero": "archived",
+    "microsoft/autogen": "archived",
+    "daytonaio/daytona": "archived",
+    "slsa-framework/slsa-github-generator": "archived",
+    "slsa-framework/slsa-verifier": "archived",
+    "peernagy/LOBS5": "stale_low_adoption",
+    "wjdp/htmltest": "stale",
+    "mkdocs/mkdocs": "stale",
+}
+RELEASE_FIELDS = {"stars", "last_commit", "latest_release", "latest_release_date"}
+# The evidence gives other facts for each status, so an entry has exactly the fields of its own.
+FIREWALL_FIELDS = {
+    "archived": {"stars", "last_pushed", "latest_release", "latest_release_date", "spdx"},
+    "stale_low_adoption": {"stars", "last_commit", "releases", "terms"},
+    "stale": {"last_activity", "latest_release_date", "spdx"},
+}
+FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
+
+
+def _check_firewall_facts(
+    label: str, entry: dict[str, Any], fields: set[str], evidence_date: str
+) -> None:
+    assert entry.keys() == fields, f"Fields of {label}: {sorted(entry)}"
+    for field, value in entry.items():
+        if field in {"stars", "releases"}:
+            # `type`, because True is an int too. Only the count of releases may be zero.
+            valid = type(value) is int and value >= (field == "stars")
+        elif field.startswith("last_") or field.endswith("_date"):
+            valid = datetime.date.fromisoformat(value).isoformat() == value <= evidence_date
+        else:
+            valid = isinstance(value, str) and value.strip() != ""
+        assert valid, f"{field} of {label}: {value!r}"
+
+
+def _check_quality_firewall(manifest: dict[str, Any]) -> None:
+    """Check that every entry is there and complete. No test can check the facts themselves."""
+    firewall = dict(manifest["quality_maintenance_firewall"])
+    watched = firewall.pop("maintenance_watch")
+    evidence_date = manifest["evidence_updated_at"]
+    statuses = {slug: entry.get("status") for slug, entry in firewall.items()}
+    assert statuses == FIREWALL_STATUS
+    for slug, status in FIREWALL_STATUS.items():
+        facts = {field: value for field, value in firewall[slug].items() if field != "status"}
+        _check_firewall_facts(slug, facts, FIREWALL_FIELDS[status], evidence_date)
+
+    assert watched.keys() == FIREWALL_WATCH.keys()
+    # A watched tool is an adopted one. Once it is replaced, its entry has to go.
+    assert watched.keys() <= set(manifest["layers"]["L7"]["winners"])
+    for slug, successor in FIREWALL_WATCH.items():
+        facts = dict(watched[slug])
+        assert facts.pop("archived") is False, f"{slug} is archived"
+        if successor:
+            successor_facts = dict(facts.pop("watch"))
+            assert successor_facts.pop("repo") == successor
+            _check_firewall_facts(successor, successor_facts, RELEASE_FIELDS, evidence_date)
+        _check_firewall_facts(slug, facts, RELEASE_FIELDS, evidence_date)
+
+
+def test_quality_firewall_entries_are_complete() -> None:
+    _check_quality_firewall(
+        tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        # None deletes the entry or the field.
+        (("minio/minio",), None),
+        (("example/unreviewed",), {"status": "archived"}),
+        (("minio/minio", "status"), None),
+        (("minio/minio", "status"), "retired"),
+        (("minio/minio", "status"), "stale"),
+        (("minio/minio", "stars"), "61297"),
+        (("minio/minio", "stars"), True),
+        (("minio/minio", "stars"), 0),
+        (("microsoft/autogen", "latest_release"), " "),
+        (("daytonaio/daytona", "spdx"), None),
+        (("daytonaio/daytona", "last_pushed"), "2026-12-31"),
+        (("peernagy/LOBS5", "releases"), -1),
+        (("peernagy/LOBS5", "terms"), ""),
+        (("wjdp/htmltest", "last_activity"), "2025-01"),
+        (("mkdocs/mkdocs", "last_activity"), "20251020"),
+        # The audit gives no star count for this one, so a number here would be made up.
+        (("mkdocs/mkdocs", "stars"), 1),
+        (("maintenance_watch",), {}),
+        (("maintenance_watch", "rhysd/actionlint"), None),
+        (("maintenance_watch", "rhysd/actionlint", "archived"), True),
+        (("maintenance_watch", "gitleaks/gitleaks", "watch", "repo"), "example/other"),
+        (("maintenance_watch", "gitleaks/gitleaks", "watch", "latest_release"), None),
+    ],
+)
+def test_a_broken_quality_firewall_is_refused(path: tuple[str, ...], value: object) -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    table = manifest["quality_maintenance_firewall"]
+    for key in path[:-1]:
+        table = table[key]
+    if value is None:
+        del table[path[-1]]
+    else:
+        table[path[-1]] = value
+    with pytest.raises((AssertionError, ValueError)):
+        _check_quality_firewall(manifest)
+
+
+def _firewalled_tools(manifest: dict[str, Any]) -> list[str]:
+    """Return every winner and pin that has the name of a firewalled repo, whoever publishes it."""
+    repos = manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
+    blocked = {canonicalize_name(repo.rpartition("/")[2]) for repo in repos}
+
+    def search(table: dict[str, Any], path: str) -> list[str]:
+        found = []
+        for key, value in table.items():
+            if re.fullmatch(r"(?:\w+_)?winners?|pins", key):
+                # The keys of a table of pins are the names of the tools.
+                for tool in [value] if isinstance(value, str) else value:
+                    # The owner doesn't count, but `pypi:name`, `name:tag`, and the path of a
+                    # workflow in the repo all have the name.
+                    name = re.sub(r"^(?:[\w.-]+:)?[\w.-]+/", "", tool)
+                    parts = re.split(r"[^\w.-]+", name)
+                    if blocked & {canonicalize_name(part) for part in parts}:
+                        found.append(f"{path}{key}: {tool}")
+            elif isinstance(value, dict):
+                found += search(value, f"{path}{key}.")
+        return found
+
+    return search(manifest["layers"], "")
+
+
+def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    assert _firewalled_tools(manifest) == []
+    # Another tool of the same owner, a repo with a similar name, and a longer name are no hits.
+    allowed = [
+        "minio/mc",
+        "github:minio/mc",
+        "slsa-framework/verifier",
+        "squidfunk/mkdocs-material",
+    ]
+    manifest["layers"]["L9"]["winners"] += allowed
+    assert _firewalled_tools(manifest) == []
+
+
+@pytest.mark.parametrize(
+    ("where", "tool"),
+    [
+        ("L9.winners", "mkdocs/mkdocs"),
+        ("L9.winners", "MkDocs"),
+        ("L9.winners", "mkdocs[i18n]==1.6.1"),
+        ("L7.winners", "example-fork/slsa_verifier"),
+        ("L7.winners", "slsa-framework/slsa-github-generator/.github/workflows/x.yml@v2.1.0"),
+        ("L3_L4.winners", "pypi:autogen"),
+        ("L10_L11.visualization_winners", "wjdp/htmltest"),
+        ("L10_L11.store_winner", "minio/minio:RELEASE.2025-10-15"),
+        # A key that no layer has yet.
+        ("L5.gateway_winner", "tensorzero/tensorzero"),
+        # Some adopted tools, such as `alembic`, have a pin but are no winner.
+        ("L9.pins", "mkdocs"),
+        ("L10_L11.sota_harness_vm.pins", "slsa_verifier"),
+    ],
+)
+def test_an_adopted_tool_from_the_quality_firewall_is_refused(where: str, tool: str) -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    *parents, key = where.split(".")
+    table = functools.reduce(dict.__getitem__, parents, manifest["layers"])
+    if key == "pins":
+        table[key][tool] = "1.0.0"
+    else:
+        table[key] = [*table[key], tool] if key.endswith("s") else tool
+    assert _firewalled_tools(manifest) == [f"{where}: {tool}"]
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:

@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.2.0"
+version: "1.3.0"
 date: 2026-12-30
-evidence_checked_utc: "2026-12-30T09:26:56Z"
+evidence_checked_utc: "2026-12-30T10:04:07Z"
 layer: L9
 ---
 
@@ -70,7 +70,8 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
   - **Only in CI:** `just docs` doesn't run the check, and neither does the macOS job. That job installs lychee too, because the contract tests run the script of this step on five small sample pages.
   - **Checksum-locked binary:** `mise.lock` has the SHA-256 checksums of the lychee `0.24.2` archives for `linux-x64` and `macos-arm64`. `mise` compares each archive that it downloads with them, and with `locked = true` it installs nothing that has no entry there. On 2026-12-30, `mise` `2026.12.10` refused both a changed checksum and a missing entry. So the step no longer has to come after every gate. It replaces `lycheeverse/lychee-action`, which downloads the same archive without comparing a checksum. The workflow passes lychee no token.
   - **What the checksums don't prove:** They don't show who built the archives. GitHub has no attestation for them, so `mise.lock` records no `provenance`. It records `checksum_source = "mise-versions"`, which [means](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md) that `mise lock` took each checksum from the release metadata of that service, without a download. Both were then compared with GitHub's own digests and with the downloaded archives (see the evidence below). GitHub still doesn't mark the release as immutable, so its files can change, but `mise` refuses a changed file. `mise-action` caches installed tools, and `mise` doesn't check a restored cache again (ADR-0001).
-- **Rejected:** `mkdocs`, `mkdocs-material`, `streamlit`, `dash`, custom HTML/JS dashboards, `podman`, `podman-compose`, `kubernetes-sigs/kind`, `grafana/alloy`, `jaegertracing/jaeger`, `grafana/docker-otel-lgtm`, `langfuse/langfuse`, `Arize-ai/phoenix`, `wjdp/htmltest`, `raviqqe/muffet`, `raviqqe/muffy`, and `JustinBeckwith/linkinator`.
+- **Tracked Candidates (Not Adopted Yet):** `langfuse/langfuse`, `Arize-ai/phoenix`. Both overlap with MLflow, so one of them would have to replace it (Delete-to-Add).
+- **Rejected:** `mkdocs`, `mkdocs-material`, `streamlit`, `dash`, custom HTML/JS dashboards, `podman`, `podman-compose`, `kubernetes-sigs/kind`, `grafana/alloy`, `jaegertracing/jaeger`, `grafana/docker-otel-lgtm`, `wjdp/htmltest`, `raviqqe/muffet`, `raviqqe/muffy`, and `JustinBeckwith/linkinator`.
 
 ## Consequences
 
@@ -78,7 +79,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
 
 ## Primary-Source Evidence
 
-Checked 2026-12-22 to 2026-12-25 UTC; the `mlflow` and `grafana` rows below were re-checked on 2026-12-29 UTC, and the `opentelemetry-collector-releases` and `lychee` rows on 2026-12-30 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-22 to 2026-12-25 UTC; the `mlflow` and `grafana` rows below were re-checked on 2026-12-29 UTC, and the `opentelemetry-collector-releases` and `lychee` rows on 2026-12-30 UTC. The GitHub facts in the rows of `langfuse` and `phoenix`, `htmltest`, and `mkdocs` are of 2026-12-30 UTC too. Licenses are the SPDX identifiers GitHub reports unless noted. They are recorded for provenance only and decide no row (ADR-0001). `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
@@ -97,14 +98,14 @@ Checked 2026-12-22 to 2026-12-25 UTC; the `mlflow` and `grafana` rows below were
 | [jaegertracing/jaeger](https://github.com/jaegertracing/jaeger) | Apache-2.0 | — | Rejected as the trace store: MLflow already stores the traces, and can store evaluation runs too. No eval here writes to it yet. |
 | [grafana/docker-otel-lgtm](https://github.com/grafana/docker-otel-lgtm) | Apache-2.0 | — | Rejected: its README says it is meant for development, demo, and testing environments. |
 | [MariaDB/server](https://github.com/MariaDB/server) | GPL-2.0 | — | Rejected as the `L10` store: Grafana could read it too, but the support for its newest LTS release series `12.3` [ends](https://downloads.mariadb.org/rest-api/mariadb/) on 2029-06-12, earlier than for PostgreSQL 18. |
-| [SQLite](https://www.sqlite.org/copyright.html), [motherduckdb/grafana-duckdb-datasource](https://github.com/motherduckdb/grafana-duckdb-datasource) | Public domain (`blessing`); Apache-2.0 | — | Rejected as the `L10` store: SPDX does not list `blessing` as OSI-approved, and the Grafana image contains no SQLite plugin. The DuckDB plugin is unsigned and does not support the Alpine-based Grafana image, says its README. |
-| [langfuse/langfuse](https://github.com/langfuse/langfuse), [Arize-ai/phoenix](https://github.com/Arize-ai/phoenix) | MIT with commercial `ee/` folders; Elastic-2.0 | — | Rejected on license, taken from their `LICENSE` files. |
+| [SQLite](https://www.sqlite.org/copyright.html), [motherduckdb/grafana-duckdb-datasource](https://github.com/motherduckdb/grafana-duckdb-datasource) | Public domain (`blessing`); Apache-2.0 | — | Rejected as the `L10` store: the Grafana image contains no SQLite plugin. The DuckDB plugin is unsigned and does not support the Alpine-based Grafana image, says its README. |
+| [langfuse/langfuse](https://github.com/langfuse/langfuse), [Arize-ai/phoenix](https://github.com/Arize-ai/phoenix) | MIT with commercial `ee/` folders; Elastic-2.0 (from their `LICENSE` files) | — | Candidates, not adopted. Checked 2026-12-30. Neither is archived, and both are actively maintained. `langfuse` has `39,214` stars, its last commit is of 2026-12-30, and `v4.107.0` was released 2026-12-29. `phoenix` has `12,881` stars, its last commit is of 2026-12-30, and `evals-v5.2.0` was released 2026-12-29. Both overlap with MLflow `3.19.0`, which already stores the traces here, so one of them would have to replace it (Delete-to-Add). |
 | [lycheeverse/lychee](https://github.com/lycheeverse/lychee/releases/tag/lychee-v0.24.2) | Apache-2.0 OR MIT, from its [`Cargo.toml`](https://github.com/lycheeverse/lychee/blob/lychee-v0.24.2/lychee-bin/Cargo.toml) (GitHub reports Apache-2.0) | `0.24.2` | Published `2026-05-01T15:41:38Z`, `immutable: false`. Its `schema.json` was uploaded only at `2026-10-12T15:54:30Z`, so upstream does change a published release. The `linux-x64` archive (the `gnu` build) was uploaded at `2026-05-01T15:57:08Z` and the `macos-arm64` one at `2026-05-01T15:55:06Z`, so both are long past their 7d cooldown. Their digests in `mise.lock`, `linux-x64` `sha256:1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a` and `macos-arm64` `sha256:c9d3740ea2d891854d37116c9fba840f37b6e7c89d330e7db84ac333631c4977`, equal those that GitHub reports and those of the downloaded archives. No published GitHub advisory. The latest release [`0.25.0`](https://github.com/lycheeverse/lychee/releases/tag/lychee-v0.25.0) (published `2026-12-28T00:16:18Z`, last asset `2026-12-28T00:33:55Z`) completes its 7d cooldown at `2027-01-04T00:33:55Z`. Replaces [lycheeverse/lychee-action](https://github.com/lycheeverse/lychee-action/releases/tag/v2.9.0) `v2.9.0`, which [downloads](https://github.com/lycheeverse/lychee-action/blob/v2.9.0/action.yml#L64-L112) lychee without comparing a checksum. |
-| [wjdp/htmltest](https://github.com/wjdp/htmltest) | MIT | — | Rejected as the link checker: latest release 2022-11-04. |
+| [wjdp/htmltest](https://github.com/wjdp/htmltest) | MIT | — | Rejected as the link checker: stale, with its last activity on 2025-01-20 and its latest release on 2022-11-04. |
 | [raviqqe/muffet](https://github.com/raviqqe/muffet), [raviqqe/muffy](https://github.com/raviqqe/muffy) | MIT | — | Rejected as the link checker: `muffet` checks a running website, so CI would need a web server for the files. Its successor `muffy` reads local files and verifies its own image, but the latest release `v0.5.15` of 2026-12-22 is still in its 7d cooldown, and it is the third in two days. |
 | [JustinBeckwith/linkinator](https://github.com/JustinBeckwith/linkinator) | MIT | — | Rejected as the link checker: it checks local files through a web server that it starts itself. lychee reads them directly. |
 | [zensical/zensical](https://github.com/zensical/zensical/releases/tag/v0.1.7) | MIT | `0.1.7` | Released 2026-12-17. Locked in `uv.lock` and run with `--strict` in both CI jobs. Checked 2026-12-26 UTC: [`0.1.8`](https://github.com/zensical/zensical/releases/tag/v0.1.8) completes its 7-day cooldown at `2026-12-31T13:37:22Z`. |
-| [mkdocs/mkdocs](https://github.com/mkdocs/mkdocs) | BSD-2-Clause | — | Rejected. Latest stable release 2024-08-30. PyPI also has pre-releases of `2.0`, the last one of 2026-09-15. |
+| [mkdocs/mkdocs](https://github.com/mkdocs/mkdocs) | BSD-2-Clause | — | Rejected as stale: last activity in the repository 2025-10-20, latest stable release 2024-08-30. PyPI also has pre-releases of `2.0`, the last one of 2026-09-15. |
 | [squidfunk/mkdocs-material](https://github.com/squidfunk/mkdocs-material) | MIT | — | Superseded. Its [README](https://github.com/squidfunk/mkdocs-material/blob/master/README.md) announces end of life on 2027-05-05, with critical fixes and security updates until then, and names Zensical as the successor. |
 | [streamlit/streamlit](https://github.com/streamlit/streamlit) | Apache-2.0 | — | Rejected under the no-custom-dashboard rule. Not a license finding. |
 | [plotly/dash](https://github.com/plotly/dash) | MIT | — | Rejected under the no-custom-dashboard rule. Not a license finding. |

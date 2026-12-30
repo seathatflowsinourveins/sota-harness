@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.0.0"
+version: "1.1.0"
 date: 2026-12-30
-evidence_checked_utc: "2026-12-30T01:20:57Z"
+evidence_checked_utc: "2026-12-30T10:04:07Z"
 layer: L5
 ---
 
@@ -102,7 +102,7 @@ Falsification table for the limit on the client key:
 | :--- | :--- | :--- | :--- |
 | `localRateLimit` in `agentgateway` `1.8.1` ([source](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/http/localratelimit.rs), [example](https://github.com/agentgateway/agentgateway/blob/v1.8.1/examples/llm-keyed-rate-limit/config.yaml)) | Apache-2.0 | Chosen | Needs no script, database, or new program. The pinned binary was run on the Mac on 2026-12-22 with a read-only copy of the banked file, other local ports, placeholder keys, and a made-up local provider. It showed `401`, `403`, `60x 200` + `1x 429`, exempt `/healthz` and `/v1/embeddings`, restart refill, five parallel 150000-token `200` replies, token `429` with separate per-model buckets (and request-bucket decrement on token `429`), and allowed-reply header precedence. |
 | `apiKey.keys[].budgets` in `agentgateway` `1.8.1` ([source](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/http/budget/mod.rs)) | Apache-2.0 | Not enabled yet | Can block a key, and the count survives a restart. It needs `config.database`, a SQLite file or a PostgreSQL server that the gateway writes to. That file would have to be created and looked after outside the runtime folder, which the unit empties at each stop. It also counts only after the reply, and only usage that the provider reports. |
-| [PR #24](https://github.com/seathatflowsinourveins/sota-harness/pull/24): `budgets` with our own check before each start | `sqlite3` is public domain (SPDX [`blessing`](https://spdx.org/licenses/blessing.html)), not OSI-approved | Rejected | Closed unmerged on 2026-12-22 after its second review. Its `gateway-budgets` recipe was 73 lines of custom Bash and required the `sqlite3` program. The checklist in `REVIEW.md` forbids custom wrappers and new non-OSI dependencies. |
+| [PR #24](https://github.com/seathatflowsinourveins/sota-harness/pull/24): `budgets` with our own check before each start | `sqlite3` is public domain (SPDX [`blessing`](https://spdx.org/licenses/blessing.html)) | Rejected | Closed unmerged on 2026-12-22 after its second review. Its `gateway-budgets` recipe was 73 lines of custom Bash and required the `sqlite3` program. The checklist in `REVIEW.md` forbids custom wrappers, and that alone decides this row. The license is recorded for provenance only (ADR-0001). |
 
 Falsification table for the traces. The pinned Mac binary ran on 2026-12-24 with copies of the banked file on other local ports, placeholder keys, a made-up local provider, and a local listener that stored every OTLP request. Each of the first runs sent the same 37 calls, among them keys in the URL, in extra headers, and as the model name, and provider replies that were broken or repeated the provider key. They missed the text that the review of PR #87 found in the spans. Each of the later runs therefore sent the same 116 calls, with marked text in the method, URL, headers, and body of requests and in the headers and body of replies, over HTTP/1.1 and HTTP/2. In these runs the gateway used the real host names of the three providers, but reached only the made-up one, through a local proxy with its own certificate. Their request limit was 600 instead of 60, so that no call got a `429`. The test with `hostOverride` was a separate run with 90 of these calls and no proxy. The Linux binary and the real collector were not part of any run.
 
