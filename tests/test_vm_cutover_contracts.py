@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "723031b1503e08aa4f1a87481ad297c0c54662c4340772d380811bfc7694a525"
+REVIEWED_SHA256 = "b5ceab39a1d047dabb155719e83fc89ecfbf887c65b0bfe23c5dd37233b223d0"
 
 
 def _decision(adr: str) -> str:
@@ -462,10 +462,11 @@ def _check_ssh_exception(adr: str) -> None:
         f"The `{2 * len(BROKER_PORTS) + 1}` deny rules and the three block rules under "
         '"Broker-port blocks" below must be in place and checked before the virtual machine '
         "first starts.",
-        "on 2026-12-25 the owner approved the bounded personal-workspace license exception for "
-        "`openssh-server` that `UPSTREAM_MANIFEST.toml` records under `[layers.L10_L11]`.",
-        "it covers only the SSH server of this virtual machine. Neither step puts the exception "
-        "in force.",
+        "on 2026-12-25 the owner approved `openssh-server` for the SSH server of this virtual "
+        "machine only.",
+        "`UPSTREAM_MANIFEST.toml` records `SSH-OpenSSH`, the license of its main parts, under "
+        "`[layers.L10_L11]` in `license_notes`. That is a provenance note, not a waiver, and it "
+        "covers nothing else. Neither step puts the exception in force.",
         "The SSH server is not installed until all of these are in place: the freeze-lift comment, "
         "the independent out-of-band owner confirmation, the `L11` maintenance window, the "
         f"`{2 * len(BROKER_PORTS) + 1}` ACL deny rules, and the `3` Defender Firewall blocks.",
@@ -615,12 +616,30 @@ def test_ssh_exception_is_narrow_and_key_only() -> None:
 
 
 def test_headless_orca_server_and_license_exception_contracts() -> None:
-    assert L10_L11["license_exceptions"] == {
+    # The license is only recorded. Neither the note nor the owner directive behind it permits
+    # anything, so every condition of the SSH exception stays.
+    assert "license_exceptions" not in L10_L11
+    assert L10_L11["license_notes"] == {
         "openssh_server": {
             "spdx": "SSH-OpenSSH",
-            "scope": "personal_workspace_sota_harness_vm_guest_ssh_server_only",
+            "scope": "sota_harness_vm_guest_ssh_server_only_provenance_only",
         }
     }
+    directives = [
+        line for line in ADR.splitlines() if line.startswith("| Owner directive of 2026-12-30 ")
+    ]
+    assert len(directives) == 1
+    for phrase in (
+        "The license of a repository is recorded for provenance only",
+        "The directive widens nothing here and puts no exception in force. It is about choosing "
+        "repositories, so the terms of a service still limit its use, as for TradingView above. "
+        "Preserves the TradingView scope, the scope of `openssh-server` "
+        f"(key-only, on `{GUEST_IP}:22` of `SOTA-Harness-VM`), "
+        "the freeze-lift comment, independent out-of-band owner confirmation, the `L11` "
+        f"maintenance window, `{2 * len(BROKER_PORTS) + 1}` ACL deny rules, `3` Defender Firewall "
+        "blocks, `target_ecosystem_front_door_bots = 0`, and `MAC_BROKER_PORTS=0`.",
+    ):
+        assert phrase in directives[0], f"Owner directive of 2026-12-30 lacks: {phrase}"
     for name, adr in (("ADR-0010", ADR), ("ADR-0003", ADR_0003)):
         for phrase in (
             "`127.0.0.1:6768`",
@@ -1173,6 +1192,10 @@ def test_an_adr_that_differs_from_an_embedded_part_is_refused(old: str, new: str
         ("and for an `L11` maintenance window that the owner approves", ""),
         ("deny rules and the three block rules under", "deny rules under"),
         ("The SSH server is not installed until", "The SSH server is installed before"),
+        # The note on the license must not turn into a permission.
+        ("for the SSH server of this virtual machine only.", "for every host."),
+        ("a provenance note, not a waiver, and it covers nothing else", "a waiver"),
+        ("Neither step puts the exception in force.", "Both steps put the exception in force."),
         ("systemd.mask=ssh.socket systemd.mask=ssh.service", "systemd.mask=ssh.service"),
         (" systemd.ssh_auto=no`", "`"),
         ("the client never uses `-R`, ", "the client never uses "),

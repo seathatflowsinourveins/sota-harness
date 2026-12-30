@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.0.0"
-date: 2026-12-28
-evidence_checked_utc: "2026-12-30T02:36:57Z"
+version: "2.0.0"
+date: 2026-12-30
+evidence_checked_utc: "2026-12-30T10:04:07Z"
 layer: L0
 ---
 
@@ -14,14 +14,14 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 ## Considered Options
 
-- **Pure declarative upstream toolchain (`mise` + `uv` + `fnox` + `age` + `prek` + `just` + `yq`), OSI-licensed except `just`, a recorded exception** — Chosen for zero custom maintenance and dual-OS locks that fix the SHA-256 of every tool in `mise.toml` and of every Python package.
+- **Pure declarative upstream toolchain (`mise` + `uv` + `fnox` + `age` + `prek` + `just` + `yq`)** — Chosen for zero custom maintenance and dual-OS locks that fix the SHA-256 of every tool in `mise.toml` and of every Python package.
 - **Custom Python validator/manifest scripts** — Rejected due to drift, bloat, and false-positive contract debt. This is our own experience, not an upstream finding.
 - **Unpinned shell/Homebrew installs with plaintext `.env` files** — Rejected due to supply-chain and secret-exposure risk. Homebrew is "a rolling release package manager", so it [does not support installing arbitrary older versions](https://docs.brew.sh/Brew-Bundle-and-Brewfile), and `brew bundle` will not get a lock file.
 - **`poetry` or `pipenv` instead of `uv`** — Rejected, see the falsification table below.
 
 ## Decision Outcome
 
-Adopt a strictly declarative `L0` foundation powered solely by verified upstream tools. Every tool is OSI-licensed except `just`, which has the recorded license exception below:
+Adopt a strictly declarative `L0` foundation powered solely by verified, actively maintained upstream tools:
 
 - **`mise` (`2026.12.10` CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an [offline check](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md) that `mise.lock` has an entry with a checksum for every tool request in `mise.toml` on both platforms. It downloads nothing and does not verify any artifact digest. It matches an entry by its `specifiers`, so it accepts a locked `version` that differs from the pin (ADR-0007). Its documentation says that it also refuses a missing URL and a malformed checksum, but in a test `mise` `2026.12.10` accepted `uv` without its URL and with a truncated digest. The contract tests check that every `mise.lock` entry has a well-formed `sha256:` checksum (64 hex digits) and compare selected workflow tool checksums against `mise.lock`, without verifying digests against upstream artifacts.
@@ -36,7 +36,11 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 - **`fnox` (`1.54.0`) + `age` (`1.4.0`)** for encrypted out-of-band secret injection (`configs/fnox/fnox.template.toml`); zero plaintext `.env*` secrets in Git. `age` `1.4.0` makes `age-keygen` create post-quantum `age1pq1...` keys by default, and `fnox` `1.54.0` [supports them](https://github.com/jdx/fnox/blob/v1.54.0/docs/providers/age.md) (`age` crate `0.13`). A round trip of `fnox set` and `fnox get` with such a key passed in a temporary directory on `2026-12-26` UTC.
 - **`prek` (`0.6.2`)** reading `.pre-commit-config.yaml` and **`just` (`1.60.0`, `CC0-1.0`)** reading `justfile`.
 - **`yq` (`4.55.1`)** converting YAML and TOML to JSON for the OPA and `jq` checks in CI.
-- **License exception for `just`:** `just` `1.60.0` is `CC0-1.0`, a public-domain dedication that is not OSI-approved. It is accepted for this personal workspace because it sets no attribution or share-alike conditions. It [grants no patent rights](https://github.com/casey/just/blob/1.60.0/LICENSE) (section 4a). The exception is recorded in `UPSTREAM_MANIFEST.toml` `[layers.L0].license_exceptions` and covers `just` only.
+- **Quality and maintenance gate for every layer (owner directive of 2026-12-30):** What decides is quality, active maintenance, and fit, not the license.
+  - **What it refuses:** Archived repositories, stale or unmaintained ones, and low-quality or low-adoption wrappers. `[quality_maintenance_firewall]` in `UPSTREAM_MANIFEST.toml` names some of them with the evidence. The list isn't complete, so a repository that is missing from it still has to pass the gate. The gate's offline contract tests check only these finite surfaces: (1) the schema of `[quality_maintenance_firewall]` and the completeness of its reviewed entries; (2) the adopted layer entries in `UPSTREAM_MANIFEST.toml` (`winners`, `visualization_winners`, `store_winner`, `pins`, `observed_versions`, `*_versions`, and `*_version`), for exact firewalled `owner/repo` slugs, their unambiguous Python distribution names, and their unambiguous tool names (`htmltest`, `lobs5`, `slsa-github-generator`, and `slsa-verifier`); (3) the packages in `uv.lock`, for those Python distribution names and for `source.git` and `source.url` references on `github.com` to firewalled `owner/repo` slugs (`uv lock --check` keeps `uv.lock` aligned with the declared runtime and group dependencies); and (4) the `uses:` references in `.github/workflows/`, for firewalled `owner/repo` slugs. Bare `minio` and `s5` are not blocked by name: PyPI `minio` comes from the separate unarchived `minio/minio-py`, and `peernagy/LOBS5` has no releases while its vendored `setup.py` name `S5` collides with the separate unarchived `lindermanlab/S5` and the unrelated PyPI `s5` (SciNet Super Simple Secrets Server). OPA separately refuses the `[banned_packages]` names as dependencies in `pyproject.toml` (ADR-0004). For this gate, everything outside these surfaces is enforced by the opposite-family review in `REVIEW.md` rather than by custom parsers in `tests/`: unlisted archived or stale upstreams, `mise` backend URI aliases (`pypi:git+...`, `conda:...`, and so on), build and metadata tables in `pyproject.toml` (`build-system.requires`, `tool.uv.extra-build-dependencies`, and `tool.uv.dependency-metadata`), and ambiguous package names.
+  - **What it watches:** Its `maintenance_watch` table names `actionlint` and `gitleaks`, whose latest releases are from March 2026. Both stay adopted (ADR-0007).
+  - **License as provenance:** This is a personal experimental environment, so no repository is rejected for its license alone (`license_policy`). SPDX identifiers and license terms are recorded for transparency only, in the ADRs and as `license_notes` in the manifest. This is about choosing a repository. The terms of a service still limit how it is used, as for subscription logins in ADR-0002 and TradingView in ADR-0010.
+- **Provenance note on `just`:** `just` `1.60.0` is `CC0-1.0`, a public-domain dedication. It sets no attribution or share-alike conditions, and it [grants no patent rights](https://github.com/casey/just/blob/1.60.0/LICENSE) (section 4a). `[layers.L0].license_notes` records this. It is a note, not a waiver.
 - **Hard Rule:** `0` tracked non-test scripts outside `tests/` (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`, tracked `#!` shebang files, and `100755` executables), and `0` tracked symlinks anywhere, including `tests/`.
 - **Local `prek` hooks (`.pre-commit-config.yaml`) are fast defense-in-depth, not the full lock.** They catch the `12` banned script extensions (case-insensitive, including symlinks via `types: []`), working-tree executables, tracked symlinks everywhere (including `tests/`), and non-executable files classified as `text` by `prek` that start with `#!`. They miss binary files that start with `#!`, and `prek run --all-files` also misses an executable bit set only in the index (`git add --chmod=+x`) or a `#!` present only in the staged blob, because the executable filter and the `#!` check read the working tree.
 - **The authoritative fail-closed lock reads the git index** (`git ls-files -s -z` and raw blobs), so it also catches all three of those cases. It runs in `.github/workflows/ci.yml` (whose file list OPA `policy/sota_harness.rego` evaluates) and in `tests/test_harness_contracts.py`.
@@ -55,7 +59,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified upstream
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, and the `prek` rows below were re-checked on 2026-12-28 UTC. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, and the `prek` rows below were re-checked on 2026-12-28 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
@@ -66,11 +70,11 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | No published advisory (`0` GitHub advisories, `0` OSV entries); adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | 2026-12-01T14:22:08Z | 2026-12-08T14:22:08Z | Latest release. `age-keygen` defaults to post-quantum keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.2) | MIT | `0.6.2` | 2026-12-21T05:40:05Z | 2026-12-28T05:40:05Z | No published advisory (0 GitHub advisories). |
-| [casey/just](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | `1.60.0` | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | [Not OSI-approved](https://spdx.org/licenses/CC0-1.0.html). Accepted under the license exception above. `0` GitHub advisories; replaces `dotenvy` with a recursive-descent parser and adds `set dry-run`. |
+| [casey/just](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | `1.60.0` | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | Its [`CC0-1.0`](https://spdx.org/licenses/CC0-1.0.html) dedication is a provenance note, see above. `0` GitHub advisories; replaces `dotenvy` with a recursive-descent parser and adds `set dry-run`. |
 | [mikefarah/yq](https://github.com/mikefarah/yq/releases/tag/v4.55.1) | MIT | `4.55.1` | 2026-12-13T04:23:40Z | 2026-12-20T04:23:40Z | Latest release. Newer than the fixes for its [three advisories](https://github.com/mikefarah/yq/security/advisories) of November 2026. |
 | [astral-sh/python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) | MPL-2.0 | `3.13.18` | 2026-12-15T21:46:23Z | 2026-12-22T21:46:23Z | Latest build, `20261215`. CPython has open advisories, see below. MPL-2.0 covers the build project. The bundled CPython and libraries [keep their own licenses](https://github.com/astral-sh/python-build-standalone/blob/20261215/docs/running.rst). |
 
-- OSI approval is taken from the [SPDX License List](https://spdx.org/licenses/).
+- Licenses use the identifiers of the [SPDX License List](https://spdx.org/licenses/). They are recorded for provenance only, and none of them decides a row.
 
 **Locked artifacts.** `mise.lock` has these digests, and each one equals the asset digest that the GitHub API reports. Provenance is what `mise lock --check` reports for the entry. For `fnox`, the entry also names the signer that `mise` [expects](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock-reference.md), but that is not recorded provenance. Without `locked_verify_provenance`, `mise` may check only the checksum.
 
