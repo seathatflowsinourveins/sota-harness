@@ -15,6 +15,7 @@ openai_primary = "gpt-6.3-astra"
 openai_reasoning_effort = "high"
 openai_service_tier = "default"
 openai_fast_mode = false
+openai_approvals_reviewer = "user"
 google_primary = "gemini-4-neon"
 google_long_horizon = "gemini-4-carbon"
 google_fast = "gemini-4-hydrogen"

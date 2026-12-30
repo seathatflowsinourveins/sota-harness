@@ -324,7 +324,7 @@ jobs:
               and ($codex.agents.default_subagent_model == $fm.openai_primary)
               and ($codex.model_reasoning_effort == $fm.openai_reasoning_effort)
               and ($codex.service_tier == "default") and ($fm.openai_service_tier == "default")
-              and ($codex.approvals_reviewer == "user")
+              and ($codex.approvals_reviewer == "user") and ($fm.openai_approvals_reviewer == "user")
               and ($codex.features.fast_mode == false) and ($fm.openai_fast_mode == false)
               and ($manifest.effort_routing.default == $fm.openai_reasoning_effort)
               and ($claude[0].effortLevel == $manifest.effort_routing.default)' >/dev/null
@@ -339,7 +339,7 @@ jobs:
           for p in fast standard deep adversarial; do
             PROFILE_JSON="$(yq -o=json "configs/codex/$p.config.toml")"
             CODEX_MODELS="$(jq -ec --arg p "$p" --argjson want "$EXPECTED_EFFORT" --argjson models "$CODEX_MODELS" '
-              if . == {model: "gpt-6.3-astra", model_reasoning_effort: $want.codex_profiles[$p], service_tier: "default"}
+              if . == {model: "gpt-6.3-astra", model_reasoning_effort: $want.codex_profiles[$p], service_tier: "default", approvals_reviewer: "user"}
               then $models + [.model] else error("invalid codex profile: \($p)") end' <<<"$PROFILE_JSON")"
           done
           # targets, defaultTest, and model-graded assertions would call models that nothing here checks.

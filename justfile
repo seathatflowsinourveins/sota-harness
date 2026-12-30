@@ -26,8 +26,8 @@ security:
 # Read-only upstream repository advisory check for packages where OSV lags GitHub advisories (ADR-0004, ADR-0007).
 # Intentionally excluded from `just check` so CI stays deterministic without extra token scopes.
 advisory-check:
-    gh api --paginate 'repos/pydantic/httpx2/security-advisories?per_page=100' --jq '.[] | {repo:"pydantic/httpx2", ghsa_id, severity, state, published_at, summary}' | jq -s '{repo:"pydantic/httpx2", total: length, latest: (sort_by(.published_at) | reverse | .[0:5])}'
-    gh api --paginate 'repos/pydantic/pydantic-ai/security-advisories?per_page=100' --jq '.[] | {repo:"pydantic/pydantic-ai", ghsa_id, severity, state, published_at, summary}' | jq -s '{repo:"pydantic/pydantic-ai", total: length, latest: (sort_by(.published_at) | reverse | .[0:5])}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/pydantic/httpx2/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"pydantic/httpx2", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"pydantic/httpx2", total: ($all | length), latest: $all[0:5]}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/pydantic/pydantic-ai/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"pydantic/pydantic-ai", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"pydantic/pydantic-ai", total: ($all | length), latest: $all[0:5]}'
 
 docs:
     uv run --no-sync zensical build --clean --strict
