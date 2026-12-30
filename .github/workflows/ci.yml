@@ -145,7 +145,7 @@ jobs:
           rm -f "$INDEX_LIST_FILE"
           DEPS="$(yq -o=json pyproject.toml | jq -c '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           # Adds every locked package, also transitive ones. Syft exits 0 without artifacts on a malformed lockfile, so jq refuses that.
-          LOCK_DEPS="$(syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | select(.type == "python") | .name | if type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0) then . else error("invalid python artifact name in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
+          LOCK_DEPS="$(SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) and (.name | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) then select(.type == "python") | .name else error("invalid artifact record in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
           DEPS="$(jq -nc --argjson pyproject "$DEPS" --argjson lock "$LOCK_DEPS" '($pyproject + $lock) | unique')"
           # _StrictSafeLoader in tests/test_harness_contracts.py is the single authoritative YAML duplicate-key parser.
           if grep -nE '^[[:space:]]*<<:' configs/gateway/*.yaml configs/evals/*.yaml .claude/agents/*.md; then
@@ -626,7 +626,7 @@ jobs:
         run: |
           set -euo pipefail
           osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
-          syft dir:. --exclude './.venv/**' -o "cyclonedx-json=${RUNNER_TEMP}/sota-harness-sbom.cdx.json"
+          SYFT_CHECK_FOR_APP_UPDATE=false syft dir:. --exclude './.venv/**' -o "cyclonedx-json=${RUNNER_TEMP}/sota-harness-sbom.cdx.json"
 
       - name: Upload CycloneDX SBOM artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -740,7 +740,7 @@ jobs:
           opa test --fail-on-empty policy -v
           PYPROJECT_DEPS="$(yq -o=json pyproject.toml | jq -ec '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
           # Syft exits 0 without artifacts on a malformed lockfile, so jq refuses that.
-          LOCK_DEPS="$(syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | select(.type == "python") | .name | if type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0) then . else error("invalid python artifact name in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
+          LOCK_DEPS="$(SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) and (.name | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) then select(.type == "python") | .name else error("invalid artifact record in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
           DEPS="$(jq -nc --argjson pyproject "$PYPROJECT_DEPS" --argjson lock "$LOCK_DEPS" '($pyproject + $lock) | unique')"
           # Only `dependencies` holds live values here. The other 5 fields are a valid baseline, because
           # test_opa_live_policy_allows_repo and the Linux CI job evaluate them on the repository.

@@ -31,6 +31,7 @@ WORKFLOWS = {
 READ_ONLY = {"contents": "read"}
 JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
+    "codeql.yml": {"analyze": {"contents": "read", "security-events": "write"}},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
 }
 # The comment names a full version, because a tag such as `v7` moves from release to release. The
@@ -203,7 +204,7 @@ def test_every_spelling_of_pull_request_target_is_found(text: str) -> None:
     assert not _runs_on_pull_request_target(text.replace("_target", ""))
 
 
-def test_only_the_pages_deployment_may_write() -> None:
+def test_only_reviewed_jobs_may_write() -> None:
     workflows = {name: _workflow(text) for name, text in WORKFLOWS.items()}
     # Without the key, a job that sets no permissions would get the repository's default token.
     top_level = {name: workflow.get("permissions") for name, workflow in workflows.items()}
