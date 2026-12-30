@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.0.0"
+version: "1.1.0"
 date: 2026-12-30
-evidence_checked_utc: "2026-12-30T04:55:51Z"
+evidence_checked_utc: "2026-12-30T10:04:07Z"
 layer: L1
 ---
 
@@ -49,7 +49,7 @@ For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_ro
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum below, which was checked 2026-12-30T04:55:51Z. Every row outside that addendum was read again on 2026-12-25 UTC, at the time given above or later that day. Licenses are SPDX identifiers. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/), and none of those is OSI-approved. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum below, which was checked 2026-12-30T04:55:51Z. Every row outside that addendum was read again on 2026-12-25 UTC, at the time given above or later that day. On 2026-12-30T10:04:07Z, the reasons in the local embedding table were revised without a new check of its sources, because license no longer decides a row (ADR-0001). Licenses are SPDX identifiers, recorded for provenance only. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/). `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 **Models in use.** The hosted models are proprietary services: see the terms of [Anthropic](https://www.anthropic.com/legal/commercial-terms), [OpenAI](https://openai.com/policies/services-agreement/), and [Google](https://aistudio.google.com/docs/terms). Google's dates and lifecycle states are from its [changelog](https://aistudio.google.com/docs/changelog) and its [lifecycle table](https://aistudio.google.com/docs/deprecations).
 
@@ -124,10 +124,10 @@ The index combines 9 evaluations: `AA-Briefcase v1.1`, `AutomationBench-AA v1.5`
 | [google/embeddinggemma-2](https://huggingface.co/google/embeddinggemma-2) | 2026-09-14 | Apache-2.0 | **Adopted.** About 744M parameters. [Published 2026-10-06](https://blog.google/innovation-and-ai/technology/developers-tools/embeddinggemma-2/), with the official Ollama library tag [embeddinggemma-2:740m](https://ollama.com/library/embeddinggemma-2:740m). |
 | [Qwen/Qwen3-Embedding-8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) | 2025-06-03 | Apache-2.0 | Rejected: mid-2025 release. It has an [official tag](https://ollama.com/library/qwen3-embedding), but at 4.7 GB it is more than three times as large as `embeddinggemma-2:740m`. |
 | [mistralai/Mistral-Multimodal-Embed-1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) | 2026-11-18 | Apache-2.0 | Rejected: no official Ollama library tag. |
-| [google/embeddinggemma-biomed](https://huggingface.co/google/embeddinggemma-biomed) | 2026-11-20 | LicenseRef-Health-AI-Developer-Foundations | Rejected: made for medical data, under [terms](https://ollama.com/library/embeddinggemma-biomed) that are not an OSI license. It has an official tag. |
-| [nvidia/Nemotron-3.5-Embed-8B-BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16) | 2026-10-07 | LicenseRef-OpenMDW-1.1 | Rejected: OpenMDW 1.1 is not on the [OSI license list](https://opensource.org/licenses), and there is no official Ollama library tag. |
+| [google/embeddinggemma-biomed](https://huggingface.co/google/embeddinggemma-biomed) | 2026-11-20 | LicenseRef-Health-AI-Developer-Foundations | Rejected: made for medical data, while this repository embeds code and documentation. It has an official tag. Its [terms](https://ollama.com/library/embeddinggemma-biomed) are recorded for provenance only. |
+| [nvidia/Nemotron-3.5-Embed-8B-BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16) | 2026-10-07 | LicenseRef-OpenMDW-1.1 | Rejected: no official Ollama library tag. By its name, it has 8B parameters in BF16, so about 16 GB of weights by our calculation, against about 744M parameters for the adopted model. |
 | [microsoft/harrier-oss-v1-27b](https://huggingface.co/microsoft/harrier-oss-v1-27b) | 2026-03-30 | MIT | Rejected: no official Ollama library tag, and its 27B weights take about 54 GB, more than the owner-reported workstation VRAM budget. |
-| [jinaai/jina-embeddings-v5-text-small](https://huggingface.co/jinaai/jina-embeddings-v5-text-small) | 2026-01-22 | CC-BY-NC-4.0 | Rejected: [non-OSI](https://spdx.org/licenses/CC-BY-NC-4.0.html), non-commercial license. |
+| [jinaai/jina-embeddings-v5-text-small](https://huggingface.co/jinaai/jina-embeddings-v5-text-small) | 2026-01-22 | CC-BY-NC-4.0 | Not adopted: `embeddinggemma-2:740m` already fills this role, is almost eight months newer, and has an official Ollama tag with pinned builds for both hosts. Only a better MTEB score or a better local fit in Ollama could change that, and we have not compared the two yet. Its [license](https://spdx.org/licenses/CC-BY-NC-4.0.html) is recorded for provenance only. |
 
 **2026 Routing Primary-Source Falsification Table.** These are the `rejected` entries of `[layers.L1]`. Neither row is a license finding.
 

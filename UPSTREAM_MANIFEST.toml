@@ -7,6 +7,7 @@ adr_count = 10
 mac_broker_ports = 0
 loopback_only_bind = "127.0.0.1"
 lockfile_cooldown_days = 7
+license_policy = "personal_experimental_quality_first_transparency_only" # License alone rejects nothing (ADR-0001). license_notes record the terms, and quality_maintenance_firewall names repositories that are refused.
 
 [frontier_models]
 anthropic_primary = "claude-opus-5-6"
@@ -36,7 +37,7 @@ name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
 pins = { mise = "2026.12.10", uv = "0.14.0", fnox = "1.54.0", age = "1.4.0", prek = "0.6.2", just = "1.60.0", yq = "4.55.1" }
-license_exceptions = { just = { spdx = "CC0-1.0", scope = "personal_workspace_public_domain_dedication" } }
+license_notes = { just = { spdx = "CC0-1.0", note = "public_domain_dedication_provenance_only" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
 [layers.L1]
@@ -60,8 +61,8 @@ name = "Agentic SDKs & Durable Workflows"
 adr = "ADR-0004"
 winners = ["pydantic/pydantic-ai", "dbos-inc/dbos-transact-py"]
 pins = { pydantic_ai_slim = "2.83.0", dbos = "3.9.0" }
-candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
-rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel", "restatedev/restate"]
+candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "restatedev/restate", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
+rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel"]
 
 [layers.L5]
 name = "Protocols, MCP & Loopback Gateways"
@@ -83,9 +84,8 @@ name = "Code Graph, Memory & Skills"
 adr = "ADR-0006"
 winners = ["DeusData/codebase-memory-mcp", "xerj-org/xerj"]
 observed_versions = { codebase_memory_mcp = "0.13.0", xerj = "1.0.0-rc.107" }
-candidates_not_adopted = ["gastownhall/beads", "hindsightai/hindsight", "lancedb/lancedb"]
-license_exceptions = { xerj = { source_spdx = "Apache-2.0", release_binary_note = "proprietary_model_crates_since_rc101_accepted_personal_workspace_exception_source_build_fallback" } }
-non_osi_excluded = ["mksglu/context-mode"]
+candidates_not_adopted = ["gastownhall/beads", "hindsightai/hindsight", "lancedb/lancedb", "mksglu/context-mode"]
+license_notes = { xerj = { source_spdx = "Apache-2.0", release_binary_note = "proprietary_model_crates_since_rc101_provenance_only_source_build_fallback" } }
 
 [layers.L7]
 name = "Policy, Formal Verification & Supply Chain"
@@ -109,7 +109,8 @@ name = "Observability & Strict Docs"
 adr = "ADR-0009"
 winners = ["opentelemetry-python", "open-telemetry/opentelemetry-collector-releases", "mlflow/mlflow", "grafana/grafana", "zensical/zensical", "lycheeverse/lychee"]
 pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.19.0", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.7", lychee = "0.24.2", otel_collector = "0.167.0", grafana = "13.4.1" }
-rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards", "podman", "podman-compose", "kubernetes-sigs/kind", "grafana/alloy", "jaegertracing/jaeger", "grafana/docker-otel-lgtm", "langfuse/langfuse", "Arize-ai/phoenix", "wjdp/htmltest", "raviqqe/muffet", "raviqqe/muffy", "JustinBeckwith/linkinator"]
+candidates_not_adopted = ["langfuse/langfuse", "Arize-ai/phoenix"]
+rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards", "podman", "podman-compose", "kubernetes-sigs/kind", "grafana/alloy", "jaegertracing/jaeger", "grafana/docker-otel-lgtm", "wjdp/htmltest", "raviqqe/muffet", "raviqqe/muffy", "JustinBeckwith/linkinator"]
 
 [layers.L10_L11]
 name = "Visualization & Isolated Live-Trading Boundary"
@@ -123,7 +124,7 @@ freeze_lift_owner_confirmation = "independent_out_of_band" # Required alongside 
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 store_winner = "postgres/postgres"
 pins = { postgres = "18.7" }
-license_exceptions = { openssh_server = { spdx = "SSH-OpenSSH", scope = "personal_workspace_sota_harness_vm_guest_ssh_server_only" } }
+license_notes = { openssh_server = { spdx = "SSH-OpenSSH", scope = "sota_harness_vm_guest_ssh_server_only_provenance_only" } }
 tradingview_mcp_scope = "personal_interactive_inspection_only_no_automated_trading_or_feeds"
 retire_candidates_post_freeze = ["workspace-local-mysql8-stack"]
 forbidden_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
@@ -170,3 +171,24 @@ names = [
     "dash",
     "ccxt",
 ]
+
+# Repositories that no layer may adopt, because they are archived or stale. The list isn't complete, and a license in it is only a record (license_policy).
+# `spdx` is the license that GitHub detects. Where that differs from the actual license file or is missing, `code_spdx` or `release_spdx` records the license in the file:
+# `LICENSE-CODE` of autogen at `python-v0.7.5`, `LICENSE` of daytona at `v0.190.0`, and `LICENSE` of LOBS5 at `aa36029e9d348a017d00efc37c6b6dda89fab150`.
+# Source: the GitHub GraphQL audit of 2026-12-30T09:05:15Z, these three files, and ADR-0009 for the licenses of htmltest and mkdocs. A fact that none of them gives is left out.
+[quality_maintenance_firewall]
+"minio/minio" = { status = "archived", stars = 61297, last_pushed = "2026-04-24", latest_release = "RELEASE.2025-10-15T17-29-55Z", latest_release_date = "2025-10-16", spdx = "AGPL-3.0" }
+"tensorzero/tensorzero" = { status = "archived", stars = 11705, last_pushed = "2026-06-11", latest_release = "2026.6.0", latest_release_date = "2026-06-04", spdx = "Apache-2.0" }
+"microsoft/autogen" = { status = "archived", stars = 62040, last_pushed = "2026-11-12", latest_release = "python-v0.7.5", latest_release_date = "2025-09-30", spdx = "CC-BY-4.0", code_spdx = "MIT" }
+"daytonaio/daytona" = { status = "archived", stars = 71030, last_pushed = "2026-12-30", latest_release = "v0.190.0", latest_release_date = "2026-06-23", spdx = "NONE", release_spdx = "AGPL-3.0" }
+"slsa-framework/slsa-github-generator" = { status = "archived", stars = 608, last_pushed = "2026-12-02", latest_release = "v2.1.0", latest_release_date = "2025-02-24", spdx = "Apache-2.0" }
+"slsa-framework/slsa-verifier" = { status = "archived", stars = 350, last_pushed = "2026-12-02", latest_release = "v2.7.1", latest_release_date = "2025-06-27", spdx = "Apache-2.0" }
+"peernagy/LOBS5" = { status = "stale_low_adoption", stars = 36, last_commit = "2024-04-02", releases = 0, terms = "LOBSTER data terms", code_spdx = "MIT" }
+"wjdp/htmltest" = { status = "stale", last_activity = "2025-01-20", latest_release_date = "2022-11-04", spdx = "MIT" }
+"mkdocs/mkdocs" = { status = "stale", last_activity = "2025-10-20", latest_release_date = "2024-08-30", spdx = "BSD-2-Clause" }
+
+# Adopted tools whose maintenance needs watching. They stay adopted. `watch` names a possible successor, which is no drop-in replacement yet (ADR-0007).
+# The successor's `spdx` is from its `LICENSE` on `main`, checked on 2026-12-30.
+[quality_maintenance_firewall.maintenance_watch]
+"rhysd/actionlint" = { archived = false, stars = 4518, last_commit = "2026-04-19", latest_release = "v1.7.12", latest_release_date = "2026-03-30" }
+"gitleaks/gitleaks" = { archived = false, stars = 32255, last_commit = "2026-10-23", latest_release = "v8.30.1", latest_release_date = "2026-03-21", watch = { repo = "betterleaks/betterleaks", stars = 3756, last_commit = "2026-12-29", latest_release = "v2.0.3", latest_release_date = "2026-12-16", spdx = "MIT" } }
