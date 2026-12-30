@@ -1017,10 +1017,6 @@ LEGACY_PROSE_RE = re.compile(
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
-# Any blank lines, then the heading that opens the text: `# Title` or a title over `===` or `---`.
-OPENING_HEADING_RE = re.compile(
-    r"((?:[ \t]*\n)*) {0,3}(?:#{1,6}[^\n]*|\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*(?=\n|\Z))"
-)
 # `[0-9]` instead of `\d`, which also matches the digits of other scripts.
 ADR_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 ADR_UTC_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -1359,12 +1355,37 @@ class _TokenParser(HTMLParser):
         self.tokens.append(("text", data))
 
 
+# Non-C code points in Unicode DerivedCoreProperties.txt Default_Ignorable_Code_Point,
+# plus the blank code points U+2800, U+13441..U+13442, and U+1D159.
+_INVISIBLE_TITLE_RANGES = (
+    (0x034F, 0x034F),  # Mn COMBINING GRAPHEME JOINER
+    (0x115F, 0x1160),  # Lo HANGUL CHOSEONG/JUNGSEONG FILLER
+    (0x17B4, 0x17B5),  # Mn KHMER VOWEL INHERENT AQ/AA
+    (0x180B, 0x180D),  # Mn MONGOLIAN FREE VARIATION SELECTOR 1..3
+    (0x180F, 0x180F),  # Mn MONGOLIAN FREE VARIATION SELECTOR 4
+    (0x2800, 0x2800),  # So BRAILLE PATTERN BLANK
+    (0x3164, 0x3164),  # Lo HANGUL FILLER
+    (0xFE00, 0xFE0F),  # Mn VARIATION SELECTOR-1..16
+    (0xFFA0, 0xFFA0),  # Lo HALFWIDTH HANGUL FILLER
+    (0x13441, 0x13442),  # Lo EGYPTIAN HIEROGLYPH FULL/HALF BLANK
+    (0x1D159, 0x1D159),  # So MUSICAL SYMBOL NULL NOTEHEAD
+    (0xE0100, 0xE01EF),  # Mn VARIATION SELECTOR-17..256
+)
+
+
 def _has_invalid_title_chars(title: str) -> bool:
-    """Return whether a title has a character of Unicode category C, or none outside category Z."""
+    """Return whether a title has an invisible character or has no visible text."""
     # C is control, format (such as a zero-width space), surrogate, private-use, and unassigned
-    # characters. Z is spaces and other separators.
+    # characters. Marks (M) and separators (Z) are not text on their own, so a title also needs a
+    # letter (L), number (N), punctuation (P), or symbol (S).
     categories = {unicodedata.category(char)[0] for char in title}
-    return "C" in categories or categories <= {"Z"}
+    return (
+        "C" in categories
+        or categories.isdisjoint("LNPS")
+        or any(
+            first <= ord(char) <= last for char in title for first, last in _INVISIBLE_TITLE_RANGES
+        )
+    )
 
 
 # Cached, because rendering an ADR is slow and one test compares all ten with dozens of catalogs.
@@ -2028,14 +2049,11 @@ def _replace_catalog_cell(catalog: str, adr_id: str, col_index: int, new_cell: s
     return "\n".join(lines)
 
 
-def _replace_opening_adr_heading(text: str, new_heading: str) -> str:
-    """Replace the heading that opens an ADR, whatever its Markdown style, and keep the rest."""
+def _with_adr_body(text: str, body: str) -> str:
+    """Replace the whole body of an ADR, and keep its frontmatter byte for byte."""
     match = FRONTMATTER_RE.fullmatch(text)
     assert match, f"Expected YAML frontmatter, got {text[:80]!r}"
-    body = match[2]
-    heading = OPENING_HEADING_RE.match(body)
-    assert heading, f"Expected an opening heading after the frontmatter, got {body[:80]!r}"
-    return f"{text[: match.start(2)]}{heading[1]}{new_heading}{body[heading.end() :]}"
+    return f"{text[: match.start(2)]}{body}"
 
 
 @pytest.fixture
@@ -2086,17 +2104,12 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
     intro, table = catalog.split("\n\n| ID |")
     table = f"| ID |{table}"
     row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
-    link, layer, status, version, title, date, evidence_checked_utc = (
+    link, _, status, version, title, date, evidence_checked_utc = (
         cell.strip() for cell in row.strip("|").split("|")
     )
     href = link.partition("(")[2].removesuffix(")")
-    duplicate = "  " + row.replace("| accepted |", "| proposed |")
+    duplicate = "  " + _replace_catalog_cell(row, "ADR-0009", 2, "proposed")
     assert "| proposed |" in duplicate
-
-    def with_cell(old: str, new: str) -> str:
-        assert row.count(f"| {old} |") == 1
-        return catalog.replace(row, row.replace(f"| {old} |", f"| {new} |"))
-
     for broken, error in (
         (catalog.replace(row, f"\n{row}"), "exactly 10 CATALOG.md rows, got 8"),
         (catalog.replace(row, f"{row}\n{duplicate}"), "exactly 10 CATALOG.md rows, got 11"),
@@ -2107,34 +2120,52 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (f"{catalog}\n\u00a0\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 12"),
         (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
         (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
-        (catalog.replace("| Status |", "| ~~Status~~ |"), "Unexpected CATALOG.md table header"),
-        (catalog.replace("| Version |", "| SemVer |"), "Unexpected CATALOG.md table header"),
-        (catalog.replace("| Version |", "| `Version` |"), "Unexpected CATALOG.md table header"),
+        # The count of 1 changes only the header, even when a title equals a column name.
+        (catalog.replace("| Status |", "| ~~Status~~ |", 1), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| SemVer |", 1), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| `Version` |", 1), "Unexpected CATALOG.md table header"),
         (
-            catalog.replace("| Evidence Checked (UTC) |", "| Evidence Checked |"),
+            catalog.replace("| Evidence Checked (UTC) |", "| Evidence Checked |", 1),
             "Unexpected CATALOG.md table header",
         ),
         (
-            catalog.replace("| Evidence Checked (UTC) |", "| ~~Evidence Checked (UTC)~~ |"),
+            catalog.replace("| Evidence Checked (UTC) |", "| ~~Evidence Checked (UTC)~~ |", 1),
             "Unexpected CATALOG.md table header",
         ),
-        (with_cell(link, f"see {link}"), "ID / link mismatch"),
-        (with_cell(link, link.replace("[ADR-0009]", "[ADR-0008]")), "ID / link mismatch"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 0, f"see {link}"), "ID / link mismatch"),
         (
-            with_cell(link, f'<a href="ADR-0002-x.md" href="{href}">ADR-0009</a>'),
+            _replace_catalog_cell(catalog, "ADR-0009", 0, link.replace("[ADR-0009]", "[ADR-0008]")),
+            "ID / link mismatch",
+        ),
+        (
+            _replace_catalog_cell(
+                catalog, "ADR-0009", 0, f'<a href="ADR-0002-x.md" href="{href}">ADR-0009</a>'
+            ),
             "Duplicate HTML attribute on <a>",
         ),
-        (with_cell(layer, "L`9`"), "Unexpected markup"),
-        (with_cell(status, f"~~{status}~~"), "Unexpected markup"),
-        (with_cell(status, f"{status}<span></span>"), "Unexpected markup"),
-        (with_cell(title, f"~~{title}~~"), "Unexpected markup"),
-        (with_cell(date, date.strip("`")), "Unexpected markup"),
-        (with_cell(version, version.strip("`")), "Unexpected markup"),
-        (with_cell(evidence_checked_utc, evidence_checked_utc.strip("`")), "Unexpected markup"),
-        (with_cell(version, "<code hidden>1.0.0</code>"), "Unexpected HTML attribute on <code>"),
-        (with_cell(link, f"{link}{{ hidden=hidden }}"), "Unexpected HTML attribute on <a>"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 1, "L`9`"), "Unexpected markup"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 2, f"~~{status}~~"), "Unexpected markup"),
         (
-            with_cell(status, f'{status} {{ style="display: none" }}'),
+            _replace_catalog_cell(catalog, "ADR-0009", 2, f"{status}<span></span>"),
+            "Unexpected markup",
+        ),
+        (_replace_catalog_cell(catalog, "ADR-0009", 4, f"~~{title}~~"), "Unexpected markup"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 5, date.strip("`")), "Unexpected markup"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 3, version.strip("`")), "Unexpected markup"),
+        (
+            _replace_catalog_cell(catalog, "ADR-0009", 6, evidence_checked_utc.strip("`")),
+            "Unexpected markup",
+        ),
+        (
+            _replace_catalog_cell(catalog, "ADR-0009", 3, "<code hidden>1.0.0</code>"),
+            "Unexpected HTML attribute on <code>",
+        ),
+        (
+            _replace_catalog_cell(catalog, "ADR-0009", 0, f"{link}{{ hidden=hidden }}"),
+            "Unexpected HTML attribute on <a>",
+        ),
+        (
+            _replace_catalog_cell(catalog, "ADR-0009", 2, f'{status} {{ style="display: none" }}'),
             "Unexpected HTML attribute on <td>",
         ),
         (catalog.replace(row, f"{row} `2026-12-29T00:00:00Z` |"), "7 CATALOG.md cells, got 8"),
@@ -2153,13 +2184,18 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
             for start in ("|  ", "")
         ),
         (_render_adr_page(catalog, "CATALOG.md"), "Expected a Markdown table"),
-        (with_cell(status, "proposed"), "ADR drift"),
-        (with_cell(layer, "`L8`"), "ADR drift"),
-        (with_cell(title, "Toolchain, Secrets, and Zero Self-Invention"), "ADR drift"),
-        (with_cell(date, "`2026-12-27`"), "ADR drift"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 2, "proposed"), "ADR drift"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 1, "`L8`"), "ADR drift"),
+        (
+            _replace_catalog_cell(
+                catalog, "ADR-0009", 4, "Toolchain, Secrets, and Zero Self-Invention"
+            ),
+            "ADR drift",
+        ),
+        (_replace_catalog_cell(catalog, "ADR-0009", 5, "`2026-12-27`"), "ADR drift"),
         # No ADR ever has these two values, because versions start at 1.0.0 and times only grow.
-        (with_cell(version, "`0.0.0`"), "ADR drift"),
-        (with_cell(evidence_checked_utc, "`2026-12-29T00:00:00Z`"), "ADR drift"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 3, "`0.0.0`"), "ADR drift"),
+        (_replace_catalog_cell(catalog, "ADR-0009", 6, "`2026-12-29T00:00:00Z`"), "ADR drift"),
     ):
         assert broken != catalog
         with pytest.raises(AssertionError, match=error):
@@ -2204,7 +2240,7 @@ def test_adr_title_uses_rendered_heading(adr_0009: Path) -> None:
         (r"Observability with C\#", "Observability with C#", "Observability with C#", False),
         (entities, "Logs & Docs \u2014 <strict>", entities, False),
     ):
-        changed = _replace_opening_adr_heading(text, f"# ADR-0009: {heading}")
+        changed = _with_adr_body(text, f"\n# ADR-0009: {heading}\n")
         adr_0009.write_text(changed, encoding="utf-8")
         assert _extract_adr_title(changed, adr_0009.name) == title
         expected = pytest.raises(AssertionError, match="ADR drift")
@@ -2221,15 +2257,19 @@ def test_adr_title_uses_rendered_heading(adr_0009: Path) -> None:
         ("# ADR-0009: Evidence", "Evidence"),
         ("#  ADR-0009: Observability", "Observability"),
         ("ADR-0009: Observability\n=======================", "Observability"),
+        # A link definition before the heading is not in the rendered page.
+        ("[project]: https://example.org/\n\n# ADR-0009: Observability", "Observability"),
+        # The Status cell of the same row has this text too.
+        ("# ADR-0009: accepted", "accepted"),
     ],
-    ids=["title-in-table-header", "two-spaces", "setext"],
+    ids=["title-in-table-header", "two-spaces", "setext", "link-definition", "title-is-status"],
 )
 def test_adr_title_checks_accept_any_valid_heading(
     heading: str, title: str, adr_0009: Path
 ) -> None:
     catalog = _replace_catalog_cell(_catalog_fixture(), "ADR-0009", 4, title)
     text = adr_0009.read_text(encoding="utf-8")
-    changed = _replace_opening_adr_heading(text, heading)
+    changed = _with_adr_body(text, f"\n{heading}\n")
     adr_0009.write_text(changed, encoding="utf-8")
     assert _extract_adr_title(changed, adr_0009.name) == title
     _check_adr_catalog(catalog)
@@ -2237,35 +2277,47 @@ def test_adr_title_checks_accept_any_valid_heading(
     escaped = _replace_catalog_cell(catalog, "ADR-0009", 4, references)
     assert "| Evidence Checked (UTC) |" in escaped
     _check_adr_catalog(escaped)
-    # The result of a replacement must not depend on the heading or the title that it replaces.
-    other = "# ADR-0009: Logs"
-    assert _replace_opening_adr_heading(changed, other) == _replace_opening_adr_heading(text, other)
     with pytest.raises(AssertionError, match="ADR drift"):
         _check_adr_catalog(_replace_catalog_cell(catalog, "ADR-0009", 4, "Logs"))
+    # Malformed tables must be rejected for any title, and for any text before the heading.
+    test_adr_catalog_rejects_malformed_rendered_tables()
 
 
-def test_opening_adr_heading_is_replaced_in_any_style() -> None:
-    frontmatter, rest = "---\nlayer: '# Old'\n---\n", "\n\n# Old\n\nOld\n===\n"
-    for blank in ("", "\n", " \n\n"):
-        for old in ("# Old", "#Old", "#  Old ##", "   # Old", "Old\n===", "Old\n---"):
-            changed = _replace_opening_adr_heading(f"{frontmatter}{blank}{old}{rest}", "# New")
-            assert changed == f"{frontmatter}{blank}# New{rest}"
-    for body in ("", "\nOld\n\n# Old\n", "    # Old\n", "```\n# Old\n```\n"):
-        with pytest.raises(AssertionError, match="Expected an opening heading"):
-            _replace_opening_adr_heading(f"{frontmatter}{body}", "# New")
+def test_with_adr_body_preserves_frontmatter() -> None:
+    frontmatter = "---\nlayer: '# Old'\n---\n"
+    for old in ("", "\n#  Old\n", "\nOld\n---\n", "[project]: https://example.org/\n\n# Old\n"):
+        assert _with_adr_body(f"{frontmatter}{old}", "\n# New\n") == f"{frontmatter}\n# New\n"
+    with pytest.raises(AssertionError, match="Expected YAML frontmatter"):
+        _with_adr_body("# Old\n", "\n# New\n")
 
 
-@pytest.mark.parametrize("title", ["\u200b", "Obs\u200bervability"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "\u200b",
+        "Obs\u200bervability",
+        "\u034f",
+        "Obs\u034fervability",
+        "\u3164",
+        "\u2800",
+        # A combining accent without a letter before it.
+        "\u0301",
+    ],
+)
 def test_adr_title_with_an_invisible_character_is_refused(title: str, adr_0009: Path) -> None:
     catalog = _replace_catalog_cell(_catalog_fixture(), "ADR-0009", 4, title)
     with pytest.raises(AssertionError, match="Empty or invalid CATALOG.md title"):
         _render_adr_catalog_rows(catalog)
     text = adr_0009.read_text(encoding="utf-8")
-    changed = _replace_opening_adr_heading(text, f"# ADR-0009: {title}")
+    changed = _with_adr_body(text, f"\n# ADR-0009: {title}\n")
     adr_0009.write_text(changed, encoding="utf-8")
     # The heading and the cell are equal, so the drift check alone would accept them.
     with pytest.raises(AssertionError, match="Invalid title"):
         _check_adr_catalog(catalog)
+
+
+def test_adr_title_may_have_a_combining_accent_on_a_letter() -> None:
+    assert _has_invalid_title_chars("Cafe\u0301") is False
 
 
 @pytest.mark.parametrize(
@@ -2309,6 +2361,11 @@ def test_adr_title_with_an_invisible_character_is_refused(title: str, adr_0009: 
         ("# ADR-0009: Observability&nbsp;\n", "Invalid title"),
         ("# ADR-0009: \u200b\n", "Invalid title"),
         ("# ADR-0009: Obs\u200bervability\n", "Invalid title"),
+        ("# ADR-0009: \u034f\n", "Invalid title"),
+        ("# ADR-0009: Obs\u034fervability\n", "Invalid title"),
+        ("# ADR-0009: \u3164\n", "Invalid title"),
+        ("# ADR-0009: \u2800\n", "Invalid title"),
+        ("# ADR-0009: \u0301\n", "Invalid title"),
     ],
 )
 def test_malformed_adr_heading_is_refused(body: str, error: str) -> None:
