@@ -4,6 +4,9 @@
 model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 service_tier = "default"
+# If this is unset, openai/codex 0.180.0 (PR #68884) defaults eligible OpenAI `workspace-write` sessions
+# to `auto_review`. Codex 0.179.0 accepts "user".
+approvals_reviewer = "user"
 
 [features]
 fast_mode = false
