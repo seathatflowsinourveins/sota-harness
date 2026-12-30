@@ -21,6 +21,7 @@ import textwrap
 import tomllib
 import unicodedata
 from collections.abc import Callable, Sequence
+from html import unescape
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
@@ -1335,11 +1336,20 @@ def _render_adr_page(markdown: str, name: str) -> str:
     return render(markdown, f"adrs/{name}", f"adrs/{name.removesuffix('.md')}.html")["content"]
 
 
+def _decode_charref(name: str) -> str:
+    """Decode a numeric HTML character reference without dropping or remapping control chars."""
+    code = int(name[1:], 16) if name.startswith(("x", "X")) else int(name)
+    assert 0 <= code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF), (
+        f"Invalid numeric character reference: &#{name};"
+    )
+    return chr(code)
+
+
 class _TokenParser(HTMLParser):
     """List every tag, comment, and run of decoded text in rendered HTML."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         self.tokens: list[tuple[str, Any]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -1351,8 +1361,25 @@ class _TokenParser(HTMLParser):
     def handle_comment(self, data: str) -> None:
         self.tokens.append(("comment", data))
 
+    # Markdown keeps `<?x?>` and `<![CDATA[x]]>`. List them, so text on both sides cannot merge.
+    def handle_pi(self, data: str) -> None:
+        self.handle_comment(data)
+
+    def unknown_decl(self, data: str) -> None:
+        self.handle_comment(data)
+
     def handle_data(self, data: str) -> None:
-        self.tokens.append(("text", data))
+        # Each character reference arrives on its own, so merge it with the text around it.
+        if self.tokens and self.tokens[-1][0] == "text":
+            self.tokens[-1] = ("text", self.tokens[-1][1] + data)
+        else:
+            self.tokens.append(("text", data))
+
+    def handle_charref(self, name: str) -> None:
+        self.handle_data(_decode_charref(name))
+
+    def handle_entityref(self, name: str) -> None:
+        self.handle_data(unescape(f"&{name};"))
 
 
 # Non-C code points in Unicode DerivedCoreProperties.txt Default_Ignorable_Code_Point,
@@ -1856,7 +1883,7 @@ class _TableParser(HTMLParser):
     ALIGNMENTS = ("text-align: left;", "text-align: center;", "text-align: right;")
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         self.tables = 0
         self.rows: dict[str, list[list[_Cell]]] = {"thead": [], "tbody": []}
         self.open_tags: list[str] = []
@@ -1919,6 +1946,16 @@ class _TableParser(HTMLParser):
         else:
             assert not self.open_tags or not data.strip(), f"Text outside table cells: {data!r}"
 
+    def handle_charref(self, name: str) -> None:
+        # For `&#1F600;`, a hex code without its `x`, the name is the whole rest of the page.
+        assert name.isalnum(), f"Malformed character reference: &#{name[:9]}"
+        if self.open_tags:
+            self.handle_data(_decode_charref(name))
+
+    def handle_entityref(self, name: str) -> None:
+        if self.open_tags:
+            self.handle_data(unescape(f"&{name};"))
+
 
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
@@ -1936,7 +1973,7 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
         html = _render_adr_page(catalog, "CATALOG.md")
     parser = _TableParser()
     parser.feed(html)
-    # With `convert_charrefs`, the parser holds back trailing text until it is closed.
+    # The parser holds back an unfinished tag or character reference until it is closed.
     parser.close()
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
     assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
@@ -2073,11 +2110,11 @@ def test_adr_catalog_accepts_a_footer_paragraph() -> None:
 
 def test_adr_catalog_accepts_equivalent_markdown() -> None:
     fixture = _catalog_fixture()
-    icon = fixture.replace("One row", ":material-check: One<br>row")
+    icon = fixture.replace("One row", ":material-check: One<br>row", 1)
     assert "<path " in _render_adr_page(icon, "CATALOG.md")
     for same in (
-        fixture.replace("| [ADR-0001]", "|  [ADR-0001]"),
-        fixture.replace("| [ADR-0001]", "[ADR-0001]"),
+        fixture.replace("| [ADR-0001]", "|  [ADR-0001]", 1),
+        fixture.replace("| [ADR-0001]", "[ADR-0001]", 1),
         f"{fixture}  ",
         icon,
     ):
@@ -2094,14 +2131,14 @@ def test_adr_catalog_accepts_equivalent_markdown() -> None:
     ],
 )
 def test_adr_catalog_accepts_html_before_the_table(html: str) -> None:
-    catalog = _catalog_fixture().replace("\n\n| ID |", f"\n\n{html}\n\n| ID |")
+    catalog = _catalog_fixture().replace("\n\n| ID |", f"\n\n{html}\n\n| ID |", 1)
     assert html in _render_adr_page(catalog, "CATALOG.md")
     _check_adr_catalog(catalog)
 
 
 def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
     catalog = _catalog_fixture()
-    intro, table = catalog.split("\n\n| ID |")
+    intro, table = catalog.split("\n\n| ID |", 1)
     table = f"| ID |{table}"
     row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
     link, _, status, version, title, date, evidence_checked_utc = (
@@ -2120,6 +2157,7 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (f"{catalog}\n\u00a0\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 12"),
         (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
         (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
+        (f"{catalog}\n\n<div>&#1F600;</div>\n<table></table>\n", "Malformed character reference"),
         # The count of 1 changes only the header, even when a title equals a column name.
         (catalog.replace("| Status |", "| ~~Status~~ |", 1), "Unexpected CATALOG.md table header"),
         (catalog.replace("| Version |", "| SemVer |", 1), "Unexpected CATALOG.md table header"),
@@ -2261,8 +2299,17 @@ def test_adr_title_uses_rendered_heading(adr_0009: Path) -> None:
         ("[project]: https://example.org/\n\n# ADR-0009: Observability", "Observability"),
         # The Status cell of the same row has this text too.
         ("# ADR-0009: accepted", "accepted"),
+        # The paragraph before the table starts with `One row` too.
+        ("# ADR-0009: One row per metric", "One row per metric"),
     ],
-    ids=["title-in-table-header", "two-spaces", "setext", "link-definition", "title-is-status"],
+    ids=[
+        "title-in-table-header",
+        "two-spaces",
+        "setext",
+        "link-definition",
+        "title-is-status",
+        "title-matches-intro",
+    ],
 )
 def test_adr_title_checks_accept_any_valid_heading(
     heading: str, title: str, adr_0009: Path
@@ -2279,7 +2326,9 @@ def test_adr_title_checks_accept_any_valid_heading(
     _check_adr_catalog(escaped)
     with pytest.raises(AssertionError, match="ADR drift"):
         _check_adr_catalog(_replace_catalog_cell(catalog, "ADR-0009", 4, "Logs"))
-    # Malformed tables must be rejected for any title, and for any text before the heading.
+    # For any title and any text before the heading, equivalent tables must pass and malformed
+    # tables must be rejected.
+    test_adr_catalog_accepts_equivalent_markdown()
     test_adr_catalog_rejects_malformed_rendered_tables()
 
 
@@ -2302,6 +2351,8 @@ def test_with_adr_body_preserves_frontmatter() -> None:
         "\u2800",
         # A combining accent without a letter before it.
         "\u0301",
+        # A control character that `html.unescape` would drop.
+        "Obs&#127;ervability",
     ],
 )
 def test_adr_title_with_an_invisible_character_is_refused(title: str, adr_0009: Path) -> None:
@@ -2314,6 +2365,10 @@ def test_adr_title_with_an_invisible_character_is_refused(title: str, adr_0009: 
     # The heading and the cell are equal, so the drift check alone would accept them.
     with pytest.raises(AssertionError, match="Invalid title"):
         _check_adr_catalog(catalog)
+    # A parser that drops the character would read some of these headings as this plain title.
+    plain = _replace_catalog_cell(catalog, "ADR-0009", 4, "Observability")
+    with pytest.raises(AssertionError, match="Invalid title"):
+        _check_adr_catalog(plain)
 
 
 def test_adr_title_may_have_a_combining_accent_on_a_letter() -> None:
@@ -2366,6 +2421,16 @@ def test_adr_title_may_have_a_combining_accent_on_a_letter() -> None:
         ("# ADR-0009: \u3164\n", "Invalid title"),
         ("# ADR-0009: \u2800\n", "Invalid title"),
         ("# ADR-0009: \u0301\n", "Invalid title"),
+        # `html.unescape` would drop or replace each of these characters.
+        ("# ADR-0009: Obs&#127;ervability\n", "Invalid title"),
+        ("# ADR-0009: Obs&#x7f;ervability\n", "Invalid title"),
+        ("# ADR-0009: Obs&#128;ervability\n", "Invalid title"),
+        ("# ADR-0009: Obs&#0;ervability\n", "Invalid title"),
+        ("# ADR-0009: Obs&#999999999999;ervability\n", "Invalid numeric character reference"),
+        ("# ADR-0009: Obs&#xD800;ervability\n", "Invalid numeric character reference"),
+        # A browser ends a CDATA section at its first `>`, so a reader would see `y]]>` here.
+        ("# ADR-0009: Obs<![CDATA[x>y]]>ervability\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Obs<?x?>ervability\n", "Expected a plain text heading first"),
     ],
 )
 def test_malformed_adr_heading_is_refused(body: str, error: str) -> None:
