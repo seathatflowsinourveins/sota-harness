@@ -23,11 +23,16 @@ security:
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
     gitleaks dir --redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color .
 
-# Read-only upstream repository advisory check for packages where OSV lags GitHub advisories (ADR-0004, ADR-0007).
+# Read-only upstream repository advisory check for 6 pinned upstreams: those where OSV lags GitHub advisories
+# (ADR-0004, ADR-0005, ADR-0007, ADR-0008) and those outside `uv.lock` (ADR-0001, ADR-0005). It compares no versions.
 # Intentionally excluded from `just check` so CI stays deterministic without extra token scopes.
 advisory-check:
     raw="$(gh api --hostname github.com --paginate --slurp 'repos/pydantic/httpx2/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"pydantic/httpx2", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"pydantic/httpx2", total: ($all | length), latest: $all[0:5]}'
     raw="$(gh api --hostname github.com --paginate --slurp 'repos/pydantic/pydantic-ai/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"pydantic/pydantic-ai", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"pydantic/pydantic-ai", total: ($all | length), latest: $all[0:5]}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/agentgateway/agentgateway/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"agentgateway/agentgateway", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"agentgateway/agentgateway", total: ($all | length), latest: $all[0:5]}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/UKGovernmentBEIS/inspect_ai/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"UKGovernmentBEIS/inspect_ai", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"UKGovernmentBEIS/inspect_ai", total: ($all | length), latest: $all[0:5]}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/urllib3/urllib3/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"urllib3/urllib3", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"urllib3/urllib3", total: ($all | length), latest: $all[0:5]}'
+    raw="$(gh api --hostname github.com --paginate --slurp 'repos/jdx/mise/security-advisories?per_page=100')" && printf '%s' "$raw" | jq '((add // []) | map({repo:"jdx/mise", ghsa_id, severity, state, published_at, summary}) | sort_by(.published_at) | reverse) as $all | {repo:"jdx/mise", total: ($all | length), latest: $all[0:5]}'
 
 docs:
     uv run --no-sync zensical build --clean --strict
