@@ -140,6 +140,14 @@ ollama_linux_sha256 = { "ollama-linux-amd64.tar.zst" = "48dae470e2cf4a5d42d36dcf
 # Creating the virtual machine waits neither for that version nor for cooldown_complete_utc (ADR-0010).
 # The package alone does not fix `docker pull`, because Docker Engine has its own copy of the library (ADR-0010).
 containerd_io_upgrade = { minimum = "2.4.4", published_utc = "2026-12-22T21:31:15Z", cooldown_complete_utc = "2026-12-29T21:31:15Z", apt_checked_utc = "2026-12-26T02:05:00Z", security_patch_exemption = true, cves_fixed = ["CVE-2026-156993", "CVE-2026-156994", "CVE-2026-53490"] }
+# The copy of containerd's library in the pinned docker_ce. By our reading, CVE-2026-156994 and CVE-2026-53490 stay open on `docker pull` until an Engine release fixes them.
+# Both need this copy at 2.4.4 or newer. CVE-2026-53490 also needs destination-policy enforcement on the pull path (ADR-0010).
+docker_ce_pull_path_embedded_containerd = "2.4.2"
+# The pinned containerd_io also brings runc, built with the Go module moby/sys/user. A newer containerd_io proves neither fix, so check the packaged runc itself (ADR-0010).
+# runc 1.6.0 fails although it is newer than 1.5.4, so each branch has its own minimum. Check any other branch against its own fixes.
+# Do not install a separate runc package, because it conflicts with containerd_io.
+runc_upgrade = { bundled_in_pin = "1.5.3", minimum_by_branch = { "1.5" = "1.5.4", "1.6" = "1.6.1" }, cves_fixed = ["CVE-2026-151720"] }
+moby_sys_user_upgrade = { bundled_in_pin = "0.4.0", minimum = "0.5.1", cves_fixed = ["CVE-2026-135844"] }
 
 [banned_packages]
 names = [
