@@ -1,6 +1,8 @@
 ---
 status: accepted
+version: "1.0.0"
 date: 2026-12-26
+evidence_checked_utc: "2026-12-29T22:54:26Z"
 layer: L10-L11
 ---
 
