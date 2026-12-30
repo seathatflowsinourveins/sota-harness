@@ -5711,7 +5711,9 @@ def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
     dump = subprocess.check_output(
         [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
     )
-    recipes = json.loads(dump)["recipes"]
+    dumped = json.loads(dump)
+    recipes = dumped["recipes"]
+    aliases = dumped["aliases"]
     assert recipes["advisory-check"]["dependencies"] == []
     # Whole lines, so a missing, extra, or repeated upstream fails, and so does another command.
     assert recipes["advisory-check"]["body"] == [
@@ -5723,12 +5725,23 @@ def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
         dependencies = [dependency["recipe"] for dependency in recipes[name]["dependencies"]]
         return {name}.union(*map(reached_from, dependencies))
 
+    advisory_aliases = sorted(
+        name for name, alias in aliases.items() if alias["target"] == "advisory-check"
+    )
+    assert advisory_aliases == []
     gates = reached_from("check")
     assert {"lint", "policy", "security", "docs", "test"} <= gates
     assert "advisory-check" not in gates
-    # A gate must not start the recipe, or send its requests, from a command of its own either.
+    # Screen direct deps, aliases targeting advisory-check (`advisory_aliases`), and non-comment
+    # body lines. This is a text match, not a full Bash parse.
     advisory = re.compile(r"advisory-check|security-advisories")
-    assert [name for name in gates if advisory.search(json.dumps(recipes[name]["body"]))] == []
+    assert [
+        name
+        for name in gates
+        for line in recipes[name]["body"]
+        if not (line and isinstance(line[0], str) and line[0].lstrip().startswith("#"))
+        and advisory.search(json.dumps(line))
+    ] == []
 
 
 @pytest.mark.parametrize("fetched", [0, 1, len(ADVISORY_REPOS)])
