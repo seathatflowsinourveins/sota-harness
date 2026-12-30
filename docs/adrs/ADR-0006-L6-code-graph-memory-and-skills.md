@@ -1,6 +1,8 @@
 ---
 status: accepted
+version: "1.0.0"
 date: 2026-12-26
+evidence_checked_utc: "2026-12-30T04:55:05Z"
 layer: L6
 ---
 
@@ -79,3 +81,12 @@ First checked 2026-12-22 UTC. A row that was added or checked again later gives 
   - [obra/superpowers](https://github.com/obra/superpowers/releases/tag/v7.1.0) (`MIT`): the installed Antigravity plugin is `7.0.2-agy.a9b6a98c` (`version` in its `superpowers/plugin.json`), older than the latest upstream release `v7.1.0`, published `2026-12-12T00:03:32Z`.
   - [astral-sh/agent-plugins](https://github.com/astral-sh/agent-plugins/commit/5909ea5a409ca1c5cd089c5129fcd0c3467cf67f) (`Apache-2.0`): commit `5909ea5a409c` of `2026-12-03T22:27:43Z`.
 - Checked 2026-12-29 UTC: [agentskills/agentskills](https://github.com/agentskills/agentskills/commit/83021e2be457a9b6679148719c1f6074f0ad975e) (`Apache-2.0`) is not a skill installed on the workstation. It is the repository of the AAIF Agent Skills specification and its reference library `skills-ref`. The complete file tree of `main` commit `83021e2be457` of `2026-11-04T19:47:24Z` contains no `SKILL.md`.
+- Checked 2026-12-30T04:55:05Z (freshness and SPDX audit of workstation-only skills and their tools; no skill added here). This check covers only the 8 repositories below. Every other row and bullet of this section keeps its own earlier date.
+    - [obra/superpowers](https://github.com/obra/superpowers/releases/tag/v7.1.0) (`MIT`): the latest release is `v7.1.0`, published `2026-12-12T00:03:32Z`. The installed Antigravity plugin is `7.0.2-agy.a9b6a98c` (`superpowers/plugin.json`).
+    - [agentskills/agentskills](https://github.com/agentskills/agentskills/commit/83021e2be457a9b6679148719c1f6074f0ad975e) (`Apache-2.0`): no GitHub release (`404`). `main` is at commit `83021e2be457` of `2026-11-04T19:47:24Z`. It is the repository of the AAIF Agent Skills specification and `skills-ref`, not an installed skill, and has no `SKILL.md`.
+    - [astral-sh/agent-plugins](https://github.com/astral-sh/agent-plugins/commit/5909ea5a409ca1c5cd089c5129fcd0c3467cf67f) (`Apache-2.0`): no GitHub release (`404`). `main` is at commit `5909ea5a409c` of `2026-12-03T22:27:43Z`.
+    - [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) (`MIT`): the local `mise` `global` symlink points to `./1.54.0` (refreshed from `1.53.0`), and `fnox --version` prints `1.54.0`. That matches `fnox = "1.54.0"` in `mise.toml`. `v1.54.0` was published `2026-12-19T00:22:42Z`. The latest release is [`v1.58.0`](https://github.com/jdx/fnox/releases/tag/v1.58.0), published `2026-12-29T18:56:42Z`; its 7d cooldown completes at `2027-01-05T18:56:42Z`.
+    - [tt-a1i/archify](https://github.com/tt-a1i/archify/releases/tag/v3.5.0) (`Apache-2.0`): the latest release is `v3.5.0`, published `2026-12-27T16:30:05Z`; its 7d cooldown completes at `2027-01-03T16:30:05Z`.
+    - [pbakaus/impeccable](https://github.com/pbakaus/impeccable/releases/tag/engine-v0.1.58) (`Apache-2.0`): the latest release is `engine-v0.1.58`, published `2026-12-29T14:05:36Z`; its 7d cooldown completes at `2027-01-05T14:05:36Z`. [`skill-v4.13.22`](https://github.com/pbakaus/impeccable/releases/tag/skill-v4.13.22) was published `2026-12-28T01:32:18Z` (cooldown completes at `2027-01-04T01:32:18Z`) and [`cli-v4.13.22`](https://github.com/pbakaus/impeccable/releases/tag/cli-v4.13.22) `2026-12-28T01:32:20Z` (cooldown completes at `2027-01-04T01:32:20Z`).
+    - [anthropics/skills](https://github.com/anthropics/skills/commit/719bc4d77075) (repository-level SPDX `NONE`): `main` is at commit `719bc4d77075` of `2026-12-22T19:49:57Z`. It has no root `LICENSE` file, but it has `THIRD_PARTY_NOTICES.md` and `18` per-skill `LICENSE.txt` files. Under license-review hold: the license of each skill must be inspected before any adoption.
+    - [openai/skills](https://github.com/openai/skills/commit/49f948faa925) (repository-level SPDX `NONE`): `main` is at commit `49f948faa925` of `2026-06-24T02:36:12Z`. It has no root `LICENSE` file, but it has `44` per-skill `LICENSE.txt` or `LICENSE.TXT` files. Under the same license-review hold.

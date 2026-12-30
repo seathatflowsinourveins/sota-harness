@@ -1,6 +1,8 @@
 ---
 status: accepted
+version: "1.0.0"
 date: 2026-12-30
+evidence_checked_utc: "2026-12-30T04:55:51Z"
 layer: L1
 ---
 
@@ -47,7 +49,7 @@ For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_ro
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. Licenses are SPDX identifiers. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/), and none of those is OSI-approved. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum below, which was checked 2026-12-30T04:55:51Z. Every row outside that addendum was read again on 2026-12-25 UTC, at the time given above or later that day. Licenses are SPDX identifiers. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/), and none of those is OSI-approved. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 **Models in use.** The hosted models are proprietary services: see the terms of [Anthropic](https://www.anthropic.com/legal/commercial-terms), [OpenAI](https://openai.com/policies/services-agreement/), and [Google](https://aistudio.google.com/docs/terms). Google's dates and lifecycle states are from its [changelog](https://aistudio.google.com/docs/changelog) and its [lifecycle table](https://aistudio.google.com/docs/deprecations).
 
@@ -77,6 +79,33 @@ Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that t
 | [gemini-4-neon](https://aistudio.google.com/docs/models/gemini-4-neon) | 2026-11-18 | LicenseRef-Proprietary | **Adopted** as the Google primary. 46.2% and 65.2%. |
 | [gemini-4-carbon](https://aistudio.google.com/docs/models/gemini-4-carbon) | 2026-11-10 | LicenseRef-Proprietary | Rejected for this role, although Google calls it its "most capable reasoning model": it is slower than Neon and has no `xhigh` level. It stays approved as `google_long_horizon`. |
 | Anthropic's [most capable model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model). `test_harness_contracts.py` bans its name in this file. | 2026-11-09 | LicenseRef-Proprietary | Rejected: it scores lower than `claude-opus-5-6` on both benchmarks (50.2% and 68.0%) at [twice the price](https://platform.claude.com/docs/en/models/overview). Date from the [release notes](https://platform.claude.com/docs/en/release-notes/overview). |
+
+**2026 Independent Benchmark Addendum.** Checked 2026-12-30T04:55:51Z. It adds two public benchmark sources next to the launch-post scores above, and it changes no routing decision.
+
+The [Terminal-Bench 4.1 leaderboard](https://www.tbench.ai/?version=4.1) gives each score with its 95% confidence interval (`n=330` trials). Dates are the leaderboard's own. The one for `gemini-4-carbon` is earlier than its release date in the first table.
+
+| Rank | Model (effort) | Agent harness | Score | Date |
+| :--- | :--- | :--- | :--- | :--- |
+| `#1` | Copilot Fusion (`max`) | GitHub Copilot | 71.21% ± 2.88% | 2026-11-17 |
+| `#2` | `claude-opus-5-6` (`max`) | Claude Code | 70.3% ± 2.34% | 2026-12-21 |
+| `#3` | `claude-sonnet-5-6` (`max`) | Claude Code | 69.39% ± 2.66% | 2026-12-21 |
+| `#4` | `gpt-6.3-astra` (`max`) | Codex | 68.18% ± 2.1% | 2026-12-11 |
+| `#7` | `gemini-4-carbon` (`high`) | Antigravity CLI | 64.55% ± 3.23% | 2026-10-28 |
+| `#11` | `gemini-4-neon` (`xhigh`) | Antigravity CLI | 61.21% ± 2.85% | 2026-11-18 |
+
+Each score belongs to a model, an effort level, and an agent harness together, and both the effort levels and the harnesses differ between rows. The intervals of adjacent rows overlap, so a small gap does not settle which entry is better. The scores also differ from the launch-post scores above: 73.0% for `claude-opus-5-6`, 67.3% for `gpt-6.3-astra`, and 65.2% for `gemini-4-neon`. Rows of superseded models are left out, because `test_harness_contracts.py` bans their names in this file.
+
+[Artificial Analysis](https://artificialanalysis.ai/models) rates `105` models with its Intelligence Index `v5.1.1`. Output speed is its `outputSpeed` value.
+
+| Entry | Intelligence Index | Output speed | Output speed across effort levels |
+| :--- | :--- | :--- | :--- |
+| [Claude Opus 5.6 (Max, Default Fallback)](https://artificialanalysis.ai/models/claude-opus-5-6) | 65.23 (shown as 65), rank `#1` of `105` | 122.5 tok/s | 115.9–122.5 tok/s (`low`–`max`) |
+| [GPT-6.3 Astra (Max)](https://artificialanalysis.ai/models/gpt-6-3-astra) | 61.46 | 54.0 tok/s | 53.3–58.0 tok/s (`low`–`max`), with 56.3 at `high`, 53.3 at `xhigh`, and 54.2 persistent |
+| [Gemini 4 Neon (Xhigh)](https://artificialanalysis.ai/models/gemini-4-neon) | 59.39 | 109.4 tok/s | 109.4–121.9 tok/s (`low`–`xhigh`) |
+| [Claude Sonnet 5.6 (Max, Default Fallback)](https://artificialanalysis.ai/models/claude-sonnet-5-6) | 59.31 | 167.5 tok/s | 154.6–167.5 tok/s (`low`–`max`) |
+| [Gemini 4 Carbon (High)](https://artificialanalysis.ai/models/gemini-4-carbon) | 55.32 | 66.7 tok/s | 66.7–72.7 tok/s (`low`–`high`) |
+
+The index combines 9 evaluations: `AA-Briefcase v1.1`, `AutomationBench-AA v1.5`, `Terminal-Bench 4.1`, `FrontierCode-AA 2.0`, `AA-Omniscience v1.1`, `GDP.pdf v1.1`, `HLE-Diamond`, `FrontierPhysics`, and `Terminal-Bench-Science 0.1`. `Terminal-Bench 4.1` is one of them, so the two sources are not fully independent of each other. `outputSpeed` is the end-to-end output throughput, including reasoning tokens, on the benchmark harness of Artificial Analysis. It fluctuates across effort levels and provider endpoints. Both Anthropic entries carry the label `Default Fallback`.
 
 **2026 Focused Executor Primary-Source Falsification Table.** Released is the date in the vendor's changelog or model page. All are proprietary API models. What `AGY` offers is from its [model page](https://antigravity.google/docs/models/) and from `agy models` of the installed `AGY 1.6.1`.
 

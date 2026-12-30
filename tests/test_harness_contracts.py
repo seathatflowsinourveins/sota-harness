@@ -1014,6 +1014,9 @@ LEGACY_PROSE_RE = re.compile(
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
+# `[0-9]` instead of `\d`, which also matches the digits of other scripts.
+ADR_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+ADR_UTC_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
     "## Considered Options",
@@ -1289,13 +1292,14 @@ def _parse_frontmatter(
     return meta, body
 
 
-def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
-    """Return the layer, status, and ISO date of an ADR with valid frontmatter."""
+def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str, str]:
+    """Return the layer, status, version, ISO date, and evidence check time of a valid ADR."""
     metadata, _ = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
-    assert set(metadata) == {"status", "date", "layer"}, (
+    assert set(metadata) == {"status", "version", "date", "evidence_checked_utc", "layer"}, (
         f"Unexpected frontmatter keys in {label}: {sorted(map(str, metadata))}"
     )
     status, layer, date = metadata["status"], metadata["layer"], metadata.get("date")
+    version, evidence_checked_utc = metadata["version"], metadata["evidence_checked_utc"]
     assert status == "accepted", f"Status is not accepted in {label}: {status!r}"
     assert isinstance(layer, str) and layer.strip() == layer and bool(layer), (
         f"Invalid layer in {label}: {layer!r}"
@@ -1305,7 +1309,19 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
     assert type(date) is datetime.date, (
         f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {date!r}"
     )
-    return layer, "accepted", date.isoformat()
+    # YAML reads `1.0` as a float and `123` as an integer.
+    assert type(version) is str and ADR_VERSION_RE.fullmatch(version), (
+        f"Expected one MAJOR.MINOR.PATCH version in {label}, got {version!r}"
+    )
+    assert type(evidence_checked_utc) is str and ADR_UTC_TIME_RE.fullmatch(evidence_checked_utc), (
+        f"Expected one YYYY-MM-DDTHH:MM:SSZ time in {label}, got {evidence_checked_utc!r}"
+    )
+    # The pattern alone would accept a time that does not exist, such as February 30 or hour 24.
+    try:
+        datetime.datetime.fromisoformat(evidence_checked_utc)
+    except ValueError as exc:
+        raise ValueError(f"{exc} in {label}") from exc
+    return layer, "accepted", version, date.isoformat(), evidence_checked_utc
 
 
 def _loads_gateway_yaml_strict(text: str, label: str) -> object:
@@ -1805,13 +1821,14 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
     assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
     head, body = parser.rows["thead"], parser.rows["tbody"]
+    columns = ("ID", "Layer", "Status", "Version", "Title", "Date", "Evidence Checked (UTC)")
     assert [[(cell.tag, cell.opened_tags, cell.parts) for cell in row] for row in head] == [
-        [("th", [], [((), name)]) for name in ("ID", "Layer", "Status", "Title", "Date")]
+        [("th", [], [((), name)]) for name in columns]
     ], f"Unexpected CATALOG.md table header: {head}"
     assert len(body) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(body)}"
     for row in body:
-        assert [cell.tag for cell in row] == ["td"] * 5, f"Malformed CATALOG.md row: {row}"
-        adr, layer, status, title, date = row
+        assert [cell.tag for cell in row] == ["td"] * 7, f"Malformed CATALOG.md row: {row}"
+        adr, layer, status, version, title, date, evidence_checked_utc = row
         assert (
             adr.is_only("a")
             and re.fullmatch(r"ADR-[0-9]{4}", adr.text)
@@ -1820,7 +1837,12 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
         ), f"CATALOG.md ID / link mismatch: {adr}"
         # Text alone would hide markup that changes the meaning, such as a struck-through status.
         assert (
-            layer.is_only("code") and status.is_only() and title.is_only() and date.is_only("code")
+            layer.is_only("code")
+            and status.is_only()
+            and version.is_only("code")
+            and title.is_only()
+            and date.is_only("code")
+            and evidence_checked_utc.is_only("code")
         ), f"Unexpected markup in CATALOG.md row: {row}"
         assert title.text.strip(), f"Empty CATALOG.md title: {row}"
     return body
@@ -1831,9 +1853,10 @@ def _check_adr_catalog(catalog: str) -> None:
         (adr.name, *_validate_adr_frontmatter(adr.read_text(encoding="utf-8"), adr.name))
         for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     ]
+    rendered = _render_adr_catalog_rows(catalog)
     rows = [
-        (adr.href, layer.text, status.text, date.text)
-        for adr, layer, status, _, date in _render_adr_catalog_rows(catalog)
+        (adr.href, layer.text, status.text, version.text, date.text, evidence_checked_utc.text)
+        for adr, layer, status, version, _, date, evidence_checked_utc in rendered
     ]
     assert rows == expected, "CATALOG.md / ADR drift"
 
@@ -1857,11 +1880,19 @@ def _catalog_fixture() -> str:
     rows = []
     for idx, adr in enumerate(sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")), start=1):
         text = adr.read_text(encoding="utf-8")
-        layer, status, date = _validate_adr_frontmatter(text, adr.name)
+        layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
+            text, adr.name
+        )
         # Fixed plain titles, so Markdown in an ADR heading cannot change what the tests check.
         adr_id, title = f"ADR-{idx:04d}", f"Decision {idx:02d}"
-        rows.append(f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | {title} | `{date}` |")
-    header = "| ID | Layer | Status | Title | Date |\n| :--- | :--- | :--- | :--- | :--- |"
+        rows.append(
+            f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} | `{date}` "
+            f"| `{evidence_checked_utc}` |"
+        )
+    header = (
+        "| ID | Layer | Status | Version | Title | Date | Evidence Checked (UTC) |\n"
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
+    )
     return "\n".join(("# ADR Catalog\n\nOne row for each ADR.\n", header, *rows))
 
 
@@ -1876,7 +1907,9 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
     intro, table = catalog.split("\n\n| ID |")
     table = f"| ID |{table}"
     row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
-    link, layer, status, title, date = (cell.strip() for cell in row.strip("|").split("|"))
+    link, layer, status, version, title, date, evidence_checked_utc = (
+        cell.strip() for cell in row.strip("|").split("|")
+    )
     href = link.partition("(")[2].removesuffix(")")
     duplicate = "  " + row.replace("| accepted |", "| proposed |")
     assert "| proposed |" in duplicate
@@ -1896,6 +1929,16 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
         (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
         (catalog.replace("| Status |", "| ~~Status~~ |"), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| SemVer |"), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| `Version` |"), "Unexpected CATALOG.md table header"),
+        (
+            catalog.replace("| Evidence Checked (UTC) |", "| Evidence Checked |"),
+            "Unexpected CATALOG.md table header",
+        ),
+        (
+            catalog.replace("| Evidence Checked (UTC) |", "| ~~Evidence Checked (UTC)~~ |"),
+            "Unexpected CATALOG.md table header",
+        ),
         (with_cell(link, f"see {link}"), "ID / link mismatch"),
         (with_cell(link, link.replace("[ADR-0009]", "[ADR-0008]")), "ID / link mismatch"),
         (
@@ -1907,8 +1950,13 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (with_cell(status, f"{status}<span></span>"), "Unexpected markup"),
         (with_cell(title, f"~~{title}~~"), "Unexpected markup"),
         (with_cell(date, date.strip("`")), "Unexpected markup"),
+        (with_cell(version, version.strip("`")), "Unexpected markup"),
+        (with_cell(evidence_checked_utc, evidence_checked_utc.strip("`")), "Unexpected markup"),
         (with_cell(status, "proposed"), "ADR drift"),
         (with_cell(layer, "`L8`"), "ADR drift"),
+        # No ADR ever has these two values, because versions start at 1.0.0 and times only grow.
+        (with_cell(version, "`0.0.0`"), "ADR drift"),
+        (with_cell(evidence_checked_utc, "`2026-12-29T00:00:00Z`"), "ADR drift"),
     ):
         assert broken != catalog
         with pytest.raises(AssertionError, match=error):
@@ -1941,16 +1989,22 @@ def test_adr_catalog_decodes_character_references() -> None:
     title = "Decision 09"
     assert catalog.count(title) == 1
     escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
-    assert _render_adr_catalog_rows(escaped)[8][3].text == "Logs & Docs \u2014 <strict>"
+    assert _render_adr_catalog_rows(escaped)[8][4].text == "Logs & Docs \u2014 <strict>"
 
 
-VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n\n# ADR\n"
+ADR_FRONTMATTER_LINES = (
+    'status: accepted\nversion: "1.0.0"\ndate: 2026-12-23\n'
+    'evidence_checked_utc: "2026-12-23T01:02:03Z"\nlayer: L0\n'
+)
+VALID_ADR_FRONTMATTER = f"---\n{ADR_FRONTMATTER_LINES}---\n\n# ADR\n"
 
 
 @pytest.mark.parametrize(
     ("old", "new", "error"),
     [
         ("status: accepted\n", "", "Unexpected frontmatter keys"),
+        ('version: "1.0.0"\n', "", "Unexpected frontmatter keys"),
+        ('evidence_checked_utc: "2026-12-23T01:02:03Z"\n', "", "Unexpected frontmatter keys"),
         ("status: accepted", "status: proposed", "Status is not accepted"),
         ("layer: L0", 'layer: ""', "Invalid layer"),
         ("layer: L0", "layer:", "Invalid layer"),
@@ -1964,28 +2018,101 @@ VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---
         ("date: 2026-12-23", 'date: !!timestamp "2026-12-23"', "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-02-30", "day .* in ADR-test.md"),
         ("date: 2026-12-23", "date: 2026-12-23\ndate: 2026-12-23", "Duplicate YAML mapping key"),
-        ("status: accepted\ndate: 2026-12-23\nlayer: L0\n", "", "Empty or misclosed"),
+        ('"1.0.0"', '"1.0.0"\nversion: "1.0.0"', "Duplicate YAML mapping key"),
+        (
+            '"2026-12-23T01:02:03Z"',
+            '"2026-12-23T01:02:03Z"\nevidence_checked_utc: "2026-12-23T01:02:03Z"',
+            "Duplicate YAML mapping key",
+        ),
+        *(
+            ('"1.0.0"', version, "Expected one MAJOR.MINOR.PATCH version")
+            for version in (
+                "",
+                "123",
+                "1.0",
+                '""',
+                '"1.0"',
+                '"1.0.0.0"',
+                "v1.0.0",
+                '"v1.0.0"',
+                '"01.0.0"',
+                '"1.00.0"',
+                '"1.0.00"',
+                '"1.0.0-rc.1"',
+                '"1.0.0+build"',
+                '" 1.0.0"',
+                r'"1.0.0\n"',
+                '"\u0661.0.0"',
+            )
+        ),
+        *(
+            ('"2026-12-23T01:02:03Z"', time, "Expected one YYYY-MM-DDTHH:MM:SSZ time")
+            for time in (
+                "",
+                "2026-12-23",
+                '""',
+                '"2026-12-23"',
+                '"2026-12-23T01:02Z"',
+                '"2026-12-23T01:02:03"',
+                '"2026-12-23 01:02:03Z"',
+                '"2026-12-23t01:02:03z"',
+                '"2026-12-23T01:02:03.000Z"',
+                '"2026-12-23T01:02:03+00:00"',
+                '"2026-12-23T01:02:03+05:00"',
+                '"2026-12-23T01:02:03-05:00"',
+                r'"2026-12-23T01:02:03Z\n"',
+                '"\uff12026-12-23T01:02:03Z"',
+            )
+        ),
+        # YAML reads these two as timestamps, so the loader refuses them before any other check.
+        *(
+            ('"2026-12-23T01:02:03Z"', time, "Expected one YYYY-MM-DD date")
+            for time in ("2026-12-23T01:02:03Z", '!!timestamp "2026-12-23T01:02:03Z"')
+        ),
+        ('"2026-12-23T01:02:03Z"', '"2026-02-29T00:00:00Z"', "day .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-02-30T00:00:00Z"', "day .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-12-23T24:00:00Z"', "hour .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-12-23T23:59:60Z"', "second .* in ADR-test.md"),
+        (ADR_FRONTMATTER_LINES, "", "Empty or misclosed"),
         ("---\nstatus", "status", "Missing YAML frontmatter"),
     ],
 )
 def test_malformed_adr_frontmatter_is_refused(old: str, new: str, error: str) -> None:
     assert VALID_ADR_FRONTMATTER.count(old) == 1
     # The body repeats valid lines, so a check that searches the whole file would accept them.
-    body = "\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n"
+    body = f"\n{ADR_FRONTMATTER_LINES}---\n"
     text = VALID_ADR_FRONTMATTER.replace(old, new) + body
     with pytest.raises((AssertionError, ValueError), match=error):
         _validate_adr_frontmatter(text, "ADR-test.md")
 
 
 def test_valid_adr_frontmatter_spellings_are_accepted(tmp_path: Path) -> None:
-    expected = ("L0", "accepted", "2026-12-23")
+    expected = ("L0", "accepted", "1.0.0", "2026-12-23", "2026-12-23T01:02:03Z")
     quoted = VALID_ADR_FRONTMATTER.replace("status: accepted", 'status: "accepted"')
-    commented = VALID_ADR_FRONTMATTER.replace("2026-12-23", "2026-12-23 # decision day")
+    single_quoted = VALID_ADR_FRONTMATTER.replace('"', "'")
+    commented_date = VALID_ADR_FRONTMATTER.replace("2026-12-23\n", "2026-12-23 # decision day\n")
+    commented_check = VALID_ADR_FRONTMATTER.replace('03Z"\n', '03Z" # last check\n')
     crlf = tmp_path / "ADR-crlf.md"
     crlf.write_bytes(VALID_ADR_FRONTMATTER.replace("\n", "\r\n").encode())
     # `read_text` normalizes the line endings, as it does for the tracked ADRs.
-    for text in (VALID_ADR_FRONTMATTER, quoted, commented, crlf.read_text(encoding="utf-8")):
+    for text in (
+        VALID_ADR_FRONTMATTER,
+        quoted,
+        single_quoted,
+        commented_date,
+        commented_check,
+        crlf.read_text(encoding="utf-8"),
+    ):
         assert _validate_adr_frontmatter(text, "ADR-test.md") == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("1.0.0", "0.10.20"), ("2026-12-23T01:02:03Z", "2024-02-29T23:59:59Z")],
+)
+def test_other_valid_adr_versions_and_times_are_accepted(old: str, new: str) -> None:
+    text = VALID_ADR_FRONTMATTER.replace(old, new)
+    assert new in _validate_adr_frontmatter(text, "ADR-test.md")
 
 
 def _nav_entries(node: object) -> list[str]:
