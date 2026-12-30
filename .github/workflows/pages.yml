@@ -73,7 +73,13 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+
+      - name: Verify Harden runner initialized
+        shell: bash
+        run: systemctl is-active --quiet agent.service && dir="$(systemctl show -p WorkingDirectory --value agent.service)" && test -n "$dir" && test "$(cat "$dir/agent.status")" = "Initialized" && grep -Fq "Allowed domains:" "$dir/agent.log"
 
       - name: Deploy to GitHub Pages
         id: deployment
