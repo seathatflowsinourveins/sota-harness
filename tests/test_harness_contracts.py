@@ -1023,6 +1023,17 @@ LEGACY_PROSE_RE = re.compile(
     r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
+# Both CI jobs and `just policy` run this exact jq program on the output of Syft, which exits 0
+# without any artifact on an empty or malformed uv.lock.
+SYFT_LOCK_DEPS_JQ = (
+    'if (type == "object") and (.artifacts | type == "array" and length > 0) '
+    'then [.artifacts[] | select(.type == "python") | .name '
+    r'| if type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0) then . '
+    'else error("invalid python artifact name in uv.lock SBOM") end] '
+    "| if length > 0 then unique "
+    'else error("syft extracted zero python artifacts from uv.lock") end '
+    'else error("syft produced empty or invalid uv.lock SBOM") end'
+)
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
@@ -5243,7 +5254,7 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         return found[0]
 
     linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
-    macos_args = "python opa just yq fnox prek gitleaks lychee"
+    macos_args = "python opa just yq fnox prek syft gitleaks lychee"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -5648,7 +5659,8 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     layers["L3_L4"]["winners"] += ["daytona/clients", "ag2ai/ag2"]
     layers["L7"]["winners"].append("slsa-framework/verifier")
     # Neither is a bare name under any key, because it names no repo. `[banned_packages]` and OPA
-    # refuse some names, such as `pyautogen`, in the four dependency fields of pyproject.toml.
+    # refuse some names, such as `pyautogen`, in the four dependency fields of pyproject.toml and
+    # among the packages of uv.lock.
     layers["L0"]["winners"] += ["mkdocs", " mkdocs "]
     layers["L3_L4"]["pins"] |= {"daytona": "2.23.0", "daytona_api_client": "0.244.0"}
     layers["L3_L4"]["pins"] |= {"autogen_magentic_one": "0.0.1", "autogenstudio": "0.4.2"}
@@ -6080,9 +6092,8 @@ def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
     assert ci_accepts()
 
 
-def test_opa_live_policy_allows_repo() -> None:
-    opa = shutil.which("opa")
-    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
+def _pyproject_dependency_names() -> list[str]:
+    """Return the names in the four dependency fields of pyproject.toml that CI sends to OPA."""
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
@@ -6090,7 +6101,12 @@ def test_opa_live_policy_allows_repo() -> None:
         raw_deps.extend(grp)
     for grp in pyproj.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
-    deps = sorted({Requirement(item).name for item in raw_deps})
+    return sorted({Requirement(item).name for item in raw_deps})
+
+
+def test_opa_live_policy_allows_repo() -> None:
+    opa = shutil.which("opa")
+    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
 
     hosts: set[str] = set()
     ports: set[int] = set()
@@ -6161,7 +6177,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     payload = {
         "non_test_script_files": _non_test_script_files(),
-        "dependencies": deps,
+        "dependencies": _pyproject_dependency_names(),
         "bind_hosts": sorted(hosts),
         "bound_ports": sorted(ports),
         "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
@@ -6184,6 +6200,146 @@ def test_opa_live_policy_allows_repo() -> None:
         check=True,
     )
     assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
+
+
+def _run_syft_lock_jq(sbom: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [_tool("jq"), "-ec", SYFT_LOCK_DEPS_JQ],
+        input=sbom,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _syft_locked_names(lock: str) -> list[str]:
+    """Return the locked package names exactly as CI and `just policy` get them from Syft."""
+    sbom = subprocess.run(
+        [_tool("syft"), f"file:{lock}", "-o", "json", "-q"],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout
+    res = _run_syft_lock_jq(sbom)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+def test_syft_uv_lock_passes_opa_policy() -> None:
+    locked = _syft_locked_names("uv.lock")
+    assert len(locked) > 0
+    verdict = _opa_verdict(dependencies=sorted({*_pyproject_dependency_names(), *locked}))
+    assert verdict["deny"] == []
+    assert verdict["allow"] is True
+
+
+@pytest.mark.parametrize("banned", ["litellm", "yfinance"])
+def test_syft_uv_lock_negative_control_rejects_banned_package(tmp_path: Path, banned: str) -> None:
+    lock_copy = tmp_path / "uv.lock"
+    shutil.copyfile(REPO_ROOT / "uv.lock", lock_copy)
+    with lock_copy.open("a", encoding="utf-8") as lock:
+        lock.write(f'\n[[package]]\nname = "{banned}"\nversion = "1.0.0"\n')
+    names = _syft_locked_names(str(lock_copy))
+    assert banned in names
+    verdict = _opa_verdict(dependencies=names)
+    assert verdict["allow"] is False
+    assert verdict["deny"] == [f"banned package in dependencies: {banned}"]
+
+
+def test_syft_uv_lock_jq_extractor_fails_closed() -> None:
+    bad_sboms: list[object] = [
+        {},
+        {"artifacts": []},
+        {"artifacts": [{"type": "rpm", "name": "foo"}]},
+        {"artifacts": [{"type": "python", "name": ""}]},
+        {"artifacts": [{"type": "python", "name": "   "}]},
+        {"artifacts": [{"type": "python", "name": 123}]},
+        {"artifacts": [{"type": "python"}]},
+    ]
+    for text in ("", *map(json.dumps, bad_sboms)):
+        res = _run_syft_lock_jq(text)
+        assert res.returncode != 0, f"Accepted {text!r}: {res.stdout!r}"
+        assert res.stdout == "", text
+    found = [("python", "pytest"), ("rpm", "foo"), ("python", "attrs"), ("python", "pytest")]
+    good = {"artifacts": [{"type": kind, "name": name} for kind, name in found]}
+    res = _run_syft_lock_jq(json.dumps(good))
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == ["attrs", "pytest"]
+
+
+def test_ci_and_just_policy_invoke_syft_uv_lock_gate(tmp_path: Path) -> None:
+    def untracked() -> set[str]:
+        command = ["git", "ls-files", "--others", "--exclude-standard", "-z"]
+        return set(
+            subprocess.check_output(command, cwd=REPO_ROOT, env=_clean_git_env(), text=True).split(
+                "\0"
+            )
+        )
+
+    jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
+    scripts = {}
+    for job in ("linux-gates", "macos-arm64-native"):
+        runs = [s["run"] for s in jobs[job]["steps"] if "opa eval " in s.get("run", "")]
+        assert len(runs) == 1, f"Expected exactly one OPA evaluation step in {job}"
+        scripts[job] = runs[0]
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    body = json.loads(dump)["recipes"]["policy"]["body"]
+    assert body[0] == ["#!/usr/bin/env bash"]
+    scripts["just policy"] = "".join(f"{''.join(line)}\n" for line in body[1:])
+    # The recipe runs below, so equal lines also cover the macOS step.
+    assert scripts["just policy"] == scripts["macos-arm64-native"]
+
+    lock_deps = f"LOCK_DEPS=\"$(syft file:uv.lock -o json -q | jq -ec '{SYFT_LOCK_DEPS_JQ}')\""
+    for label, script in scripts.items():
+        assert script.startswith("set -euo pipefail\n"), label
+        assert lock_deps in script.splitlines(), label
+        source = "DEPS" if label == "linux-gates" else "PYPROJECT_DEPS"
+        union = (
+            f'DEPS="$(jq -nc --argjson pyproject "${source}" --argjson lock "$LOCK_DEPS" '
+            "'($pyproject + $lock) | unique')\""
+        )
+        assert union in script.splitlines(), label
+        assert '--argjson dependencies "$DEPS"' in script, label
+        assert "opa eval " in script.partition(union)[2], label
+    fields = {
+        program
+        for script in scripts.values()
+        for program in re.findall(r"yq -o=json pyproject\.toml \| jq -e?c '([^']+)'", script)
+    }
+    assert len(fields) == 1, "The jobs and the recipe read different fields of pyproject.toml"
+
+    before = untracked()
+    res = subprocess.run(
+        [_real_just(), "policy"],
+        cwd=REPO_ROOT,
+        env=_clean_just_env(),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert untracked() - before == set(), "`just policy` left files behind"
+
+    # The same recipe has to fail in a folder whose uv.lock has a banned package.
+    shutil.copytree(REPO_ROOT / "policy", tmp_path / "policy")
+    shutil.copy(REPO_ROOT / "pyproject.toml", tmp_path)
+    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    lock += '\n[[package]]\nname = "litellm"\nversion = "1.0.0"\n'
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    folders = [str(Path(_tool(name)).parent) for name in ("opa", "yq", "jq", "syft")]
+    just = [_real_just(), "--justfile", str(REPO_ROOT / "justfile")]
+    res = subprocess.run(
+        [*just, "--working-directory", str(tmp_path), "policy"],
+        env={**_clean_just_env(), "PATH": os.pathsep.join([*folders, os.environ["PATH"]])},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "banned package in dependencies: litellm" in res.stderr
 
 
 def test_adr0008_live_eval_is_only_the_recipe() -> None:
