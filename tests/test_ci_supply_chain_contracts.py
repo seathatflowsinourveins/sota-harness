@@ -33,6 +33,7 @@ JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
     "codeql.yml": {"analyze": {"contents": "read", "security-events": "write"}},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
+    "zizmor-online.yml": {"zizmor-online": READ_ONLY},
 }
 # The comment names a full version, because a tag such as `v7` moves from release to release. The
 # value stands on its own line, so an anchor before it or a flow mapping around it is refused.
