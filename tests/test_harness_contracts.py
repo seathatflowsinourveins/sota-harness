@@ -5451,7 +5451,9 @@ FIREWALL_FILE_LICENSES = {
 # now point to separate unarchived daytona/clients, not daytonaio/daytona; peernagy/LOBS5 has
 # `releases = 0` and its setup.py uses `name="S5"`, vendored from separate unarchived
 # lindermanlab/S5, but PyPI `LOBS5` returns 404 and PyPI `s5` is the unrelated SciNet Super Simple
-# Secrets Server).
+# Secrets Server). `pyautogen` is excluded too, because separate unarchived ag2ai/ag2 also published
+# it (`v0.9.0`, PyPI `0.9`). `[banned_packages]` and OPA still refuse it in the four checked
+# pyproject.toml tables.
 FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
     "minio/minio": (),
     "tensorzero/tensorzero": ("tensorzero",),
@@ -5468,7 +5470,6 @@ FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
         "component-schema-gen",
         "magentic-one",
         "magentic-one-cli",
-        "pyautogen",
     ),
     "daytonaio/daytona": (),
     "slsa-framework/slsa-github-generator": (),
@@ -5699,9 +5700,13 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     layers = manifest["layers"]
     # A longer name and another repo of the same owner are no hits.
     layers["L0"]["winners"] += ["squidfunk/mkdocs-material", "minio/mc"]
-    # Neither are the separate unarchived repos, nor the bare names that they use too.
+    # Neither are the separate unarchived repos, nor the bare names that they use too. Of these,
+    # `[banned_packages]` and OPA still refuse `pyautogen` in the four checked pyproject.toml
+    # tables.
     layers["L3_L4"]["winners"] += ["minio/minio-py", "lindermanlab/S5", "daytona/clients"]
+    layers["L3_L4"]["winners"].append("ag2ai/ag2")
     layers["L3_L4"]["pins"] |= {"daytona": "2.23.0", "daytona_api_client": "0.244.0"}
+    layers["L3_L4"]["pins"]["pyautogen"] = "0.9"
     for layer in ("L3_L4", "L10_L11"):
         layers[layer]["pins"] |= {"minio": "7.2.20", "S5": "0.1"}
     layers["L7"]["winners"].append("slsa-framework/verifier")
@@ -5749,6 +5754,10 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         ("S5", "https://github.com/lindermanlab/S5.git"),
         ("daytona", "https://github.com/daytona/clients.git"),
         ("daytona-api-client", "https://github.com/daytona/clients.git"),
+        (
+            "pyautogen",
+            "https://github.com/ag2ai/ag2.git?tag=v0.9.0#cf7b05f963b807bced001391595a1651c8ba7cfa",
+        ),
         ("unrelated", "https://evil.github.com/peernagy/LOBS5.git"),
         ("unrelated", "https://example.com/minio/minio.git"),
         ("unrelated", "https://github.com/peernagy/LOBS5%2Fextra.git"),
