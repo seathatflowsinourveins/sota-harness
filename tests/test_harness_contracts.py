@@ -5687,6 +5687,103 @@ def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         shutil.rmtree(stub_dir)
 
 
+# The upstreams of `just advisory-check`, in the order of its lines. ADR-0007 gives the reasons.
+ADVISORY_REPOS = (
+    "pydantic/httpx2",
+    "pydantic/pydantic-ai",
+    "agentgateway/agentgateway",
+    "UKGovernmentBEIS/inspect_ai",
+    "urllib3/urllib3",
+    "jdx/mise",
+)
+# The whole line for one upstream. `jq` starts only after `gh` has fetched every page.
+ADVISORY_COMMAND = """\
+raw="$(gh api --hostname github.com --paginate --slurp \
+'repos/OWNER/REPO/security-advisories?per_page=100')" \
+&& printf '%s' "$raw" \
+| jq '((add // []) \
+| map({repo:"OWNER/REPO", ghsa_id, severity, state, published_at, summary}) \
+| sort_by(.published_at) | reverse) as $all \
+| {repo:"OWNER/REPO", total: ($all | length), latest: $all[0:5]}'"""
+
+
+def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    dumped = json.loads(dump)
+    recipes = dumped["recipes"]
+    aliases = dumped["aliases"]
+    assert recipes["advisory-check"]["dependencies"] == []
+    # Whole lines, so a missing, extra, or repeated upstream fails, and so does another command.
+    assert recipes["advisory-check"]["body"] == [
+        [ADVISORY_COMMAND.replace("OWNER/REPO", repo)] for repo in ADVISORY_REPOS
+    ]
+
+    def reached_from(name: str) -> set[str]:
+        """Return the recipe and all it depends on. `just` refuses circular dependencies."""
+        dependencies = [dependency["recipe"] for dependency in recipes[name]["dependencies"]]
+        return {name}.union(*map(reached_from, dependencies))
+
+    advisory_aliases = sorted(
+        name for name, alias in aliases.items() if alias["target"] == "advisory-check"
+    )
+    assert advisory_aliases == []
+    gates = reached_from("check")
+    assert {"lint", "policy", "security", "docs", "test"} <= gates
+    assert "advisory-check" not in gates
+    # Screen direct deps, aliases targeting advisory-check (`advisory_aliases`), and non-comment
+    # body lines. This is a text match, not a full Bash parse.
+    advisory = re.compile(r"advisory-check|security-advisories")
+    assert [
+        name
+        for name in gates
+        for line in recipes[name]["body"]
+        if not (line and isinstance(line[0], str) and line[0].lstrip().startswith("#"))
+        and advisory.search(json.dumps(line))
+    ] == []
+
+
+@pytest.mark.parametrize("fetched", [0, 1, len(ADVISORY_REPOS)])
+def test_advisory_check_summarizes_only_completely_fetched_lists(
+    tmp_path: Path, fetched: int
+) -> None:
+    def advisory(day: int) -> dict[str, str]:
+        return {
+            "ghsa_id": f"GHSA-{day}",
+            "severity": "high",
+            "state": "published",
+            "published_at": f"2026-12-0{day}T00:00:00Z",
+            "summary": f"Advisory {day}",
+        }
+
+    log, pages = tmp_path / "calls", tmp_path / "pages"
+    lists = [[advisory(day) for day in page] for page in ((3, 6, 1), (5, 2, 4))]
+    pages.write_text(json.dumps(lists), encoding="utf-8")
+    # Every call prints the same two valid pages, but only the first `fetched` calls succeed.
+    stub = (
+        'echo "$*" >>"$STUB_LOG"\ncat "$STUB_PAGES"\n'
+        '[ $(wc -l <"$STUB_LOG") -le "$STUB_FETCHED" ] || exit 4'
+    )
+    env = {"STUB_LOG": str(log), "STUB_PAGES": str(pages), "STUB_FETCHED": str(fetched)}
+    res = _run_just_with_stubs("advisory-check", tmp_path, {"gh": stub}, env)
+    assert res.returncode == (0 if fetched == len(ADVISORY_REPOS) else 4), res.stderr
+    query = "api --hostname github.com --paginate --slurp repos/{}/security-advisories?per_page=100"
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        query.format(repo) for repo in ADVISORY_REPOS[: fetched + 1]
+    ]
+    # The output has one summary for each complete list, and nothing of the list that failed.
+    summaries = [
+        {
+            "repo": repo,
+            "total": 6,
+            "latest": [{"repo": repo, **advisory(day)} for day in (6, 5, 4, 3, 2)],
+        }
+        for repo in ADVISORY_REPOS[:fetched]
+    ]
+    assert res.stdout == "".join(f"{json.dumps(summary, indent=2)}\n" for summary in summaries)
+
+
 def test_freeze_lift_command_jq_filter() -> None:
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0010-*.md")).read_text(encoding="utf-8")
     assert "Its output counts only if it exits with `0`" in adr
