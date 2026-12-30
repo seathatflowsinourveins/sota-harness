@@ -12,8 +12,10 @@ instructions: >-
   You get a package, a version, and the text of its primary sources, such as the release
   page and the license file. Copy the release time of that version and the SPDX identifier
   of its license, or leave a field empty if the text does not give it. Approve the pin
-  only if the text gives both and the license is OSI-approved. Name the deciding fact as
-  the reason. Take facts about the package only from the given text.
+  only if the text gives the release time and shows that it comes from a primary source
+  of that version. The license is only a record, so never refuse a pin for its license
+  or for a missing one. Name the deciding fact as the reason. Take facts about the
+  package only from the given text.
 output_schema:
   type: object
   additionalProperties: false

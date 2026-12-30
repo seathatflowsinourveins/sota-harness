@@ -14,9 +14,9 @@ Every pull request merging into `main` must pass:
    - Exit criterion: `P0 = 0 AND P1 = 0`.
 3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping. A fix round is one push that answers a failed review or CI run, so the first review is not a fix round. A PR that replaces a closed PR says `Replaces #<N>` and inherits its open `P0` and `P1` findings and its count of fix rounds. The count restarts only if the new PR removes the design those findings are about; the first reviewer checks this. If the inherited count is used up, the work stops until the owner decides.
 4. **Adversarial Focus Checklist:**
-   - Install, integrate, and reference verified OSI SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`). The only license exceptions are the three named below.
+   - Install, integrate, and reference verified SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`).
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
-   - Zero legacy model slugs, retired bot names, or non-OSI dependencies introduced, apart from the three bounded personal-workspace `license_exceptions` recorded in `UPSTREAM_MANIFEST.toml`: `just` (`CC0-1.0`, ADR-0001), the `xerj` prebuilt binary (ADR-0006), and `openssh-server` (`SSH-OpenSSH`, `SOTA-Harness-VM` guest SSH server only, ADR-0010).
+   - Zero legacy model slugs, retired bot names, or dependencies introduced that do not pass the fail-closed Personal Experimental Quality, SOTAness & Active-Maintenance Gate (`personal_experimental_quality_first`: never reject SOTA repos solely on license; record SPDX/terms for provenance transparency only; reject archived, stale/unmaintained, or low-quality/low-adoption wrapper repos). `UPSTREAM_MANIFEST.toml` records the terms as `license_notes` and the rejected repos in `[quality_maintenance_firewall]`.
    - Zero secret, token, email, or host-specific home-path literals.
    - Zero wildcard (`0.0.0.0`) binds (for a container, see **Binds** below) or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
    - Exact `10` bounded MADR 4.0 ADRs (`ADR-0001`..`ADR-0010`) with strict `zensical build --clean --strict`.
@@ -29,7 +29,8 @@ Every pull request merging into `main` must pass:
 - **Binds:** a listener or management endpoint outside `127.0.0.1` / `::1`, or on a forbidden port; only two bounded host-bind exceptions apply, never `0.0.0.0` or a LAN address: (1) the Mac Orca desktop runtime pinned via `--bind` to the host's private Tailscale `utun` interface (Tailscale CGNAT `100.64.0.0/10:6768`) solely for paired Mac↔WSL remote orchestration ([ADR-0003](docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md)), and (2) the key-only `openssh-server` of `SOTA-Harness-VM` on `192.168.77.2:22` on the Hyper-V internal switch `SOTA-Internal` ([ADR-0010](docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md)), post-freeze only, after the `noesis#622` freeze-lift comment, independent out-of-band owner confirmation, an `L11` maintenance window, the `15` ACL deny rules, and the `3` Defender Firewall blocks. A container may also listen on an address inside its own bridge network, but only if an ADR records that listener, every published port names `127.0.0.1` or `::1` as its host address, and no other machine can reach the container directly. Host, `macvlan`, `ipvlan`, and routed networks are therefore never allowed. The forbidden ports stay forbidden inside a container too.
 - **Gates:** a check that was weakened, skipped, or can no longer fail. Tests cover only parts of the gate definitions (`ci.yml`, `justfile`, scanner rules, ignore files, tool settings) and no ignore comments, so compare the old and the new version of each one.
 - **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
-- **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), an SPDX license, proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
+- **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), its archive and maintenance status, its adoption, an SPDX license (for provenance only), proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
+- **Quality and maintenance:** a new dependency, action, image, or tool that is archived, stale or unmaintained, or a low-quality or low-adoption wrapper; an adopted winner that `[quality_maintenance_firewall]` rejects; or license terms that the evidence or `license_notes` leave out or get wrong. The license itself is never a reason to reject.
 - **`L11` boundary:** wording that weakens the `noesis#622` freeze signal, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.
 
 Report each finding with a severity (`P0`, `P1`, `P2`), a `file:line`, and a failure someone else can reproduce. In `/code-review`, `P0` and `P1` are Important and `P2` is a Nit.
@@ -40,7 +41,7 @@ The automated checks are there to catch mistakes. Judging intent is the job of t
 
 - **`P0`:** a leaked secret, a breach, data loss, or a way to reach live trading or a broker port.
 - **`P1`:** any of these:
-  - a change that breaks a rule of the Adversarial Focus Checklist or of Always Check, for example a non-test script, a non-OSI dependency, or a pin that changed in only some of the places
+  - a change that breaks a rule of the Adversarial Focus Checklist or of Always Check, for example a non-test script, an archived, stale, or low-quality wrapper dependency, or a pin that changed in only some of the places
   - a bug, a vulnerability, or a broken config, or something that worked on `main` and no longer does
   - a gate that catches less than it does on `main`
   - a gate that misses an honest mistake of the kind it says it catches, such as a typo or a stale value
@@ -55,7 +56,7 @@ If the PR under review contains a crafted edit that gets past a check, that edit
 This list never overrides the gates or the Always Check rules above, and never hides a `P0` or `P1`.
 
 - Formatting, lint, type, and file-syntax problems that CI already reports.
-- Routine resolver version bumps in `uv.lock` and `mise.lock`. Still report a changed digest or URL for an unchanged version, a hand edit, or a new banned or non-OSI package.
+- Routine resolver version bumps in `uv.lock` and `mise.lock`. Still report a changed digest or URL for an unchanged version, a hand edit, or a new package that is banned, archived, stale, or a low-quality wrapper.
 - Banned names and wildcard binds used on purpose as negative fixtures in `tests/`, `policy/`, and `rules/`.
-- Existing use of the three recorded `license_exceptions` and of the first-party vendor CLIs listed in ADR-0003.
+- The license of a repo by itself, such as the terms recorded in `license_notes` or those of the first-party vendor CLIs listed in ADR-0003. A missing or wrong record of those terms is still a finding.
 - Style, naming, or refactoring preferences that do not change behavior or meaning.
