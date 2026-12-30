@@ -5439,10 +5439,10 @@ FIREWALL_FIELDS = {
     "stale": {"last_activity", "latest_release_date", "spdx"},
 }
 # GitHub's `spdx` for these differs from the actual license file or is missing, so their entries
-# also need the reviewed license from that file.
+# also need the reviewed license from that file. Daytona's Python SDKs have a license of their own.
 FIREWALL_FILE_LICENSES = {
     "microsoft/autogen": {"code_spdx": "MIT"},
-    "daytonaio/daytona": {"release_spdx": "AGPL-3.0"},
+    "daytonaio/daytona": {"release_spdx": "AGPL-3.0", "python_sdk_spdx": "Apache-2.0"},
     "peernagy/LOBS5": {"code_spdx": "MIT"},
 }
 # Reviewed Python distribution names published from each firewalled repo (verified from each
@@ -5476,6 +5476,34 @@ FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
     "mkdocs/mkdocs": ("mkdocs",),
 }
 FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
+# The backends that `mise backends` lists, and two more prefixes: `pipx` (ADR-0001) and `ubi`.
+MISE_BACKENDS = frozenset(
+    {
+        "aqua",
+        "asdf",
+        "cargo",
+        "conda",
+        "core",
+        "dotnet",
+        "forgejo",
+        "gem",
+        "github",
+        "gitlab",
+        "go",
+        "http",
+        "npm",
+        "packslip",
+        "pipx",
+        "pypi",
+        "s3",
+        "spinel",
+        "spm",
+        "ubi",
+        "vfox",
+    }
+)
+# The manifest tables that pin only Python packages, so their keys are names from PyPI.
+PYTHON_PIN_TABLES = frozenset({"L3_L4.pins", "L5.pins", "L8.pins"})
 
 
 def _check_firewall_facts(
@@ -5549,6 +5577,8 @@ def test_quality_firewall_entries_are_complete() -> None:
         (("daytonaio/daytona", "spdx"), None),
         (("daytonaio/daytona", "release_spdx"), None),
         (("daytonaio/daytona", "release_spdx"), ""),
+        (("daytonaio/daytona", "python_sdk_spdx"), None),
+        (("daytonaio/daytona", "python_sdk_spdx"), ""),
         # Added to `evidence_updated_at`, so that a later evidence check can't make this date valid.
         (("daytonaio/daytona", "last_pushed"), datetime.timedelta(days=1)),
         (("peernagy/LOBS5", "releases"), -1),
@@ -5602,14 +5632,35 @@ def _firewalled_python_distributions() -> set[str]:
     }
 
 
+def _normalized_manifest_entry(entry: str) -> str:
+    """Return the entry in lowercase, without outer whitespace and without its `mise` backend."""
+    normalized = entry.strip().casefold()
+    prefix, sep, rest = normalized.partition(":")
+    if sep and prefix in MISE_BACKENDS:
+        rest = rest.strip()
+        if rest.startswith("github.com/"):
+            # `go` and `packslip` put the host before the repo, and `go` can add a path after it.
+            normalized = "/".join(rest.removeprefix("github.com/").split("/")[:2])
+        elif rest:
+            normalized = rest
+    return normalized
+
+
 def _firewalled_manifest_entries(manifest: dict[str, Any]) -> list[str]:
-    """Return every winner, pin, and version in the layers that names a firewalled repo."""
-    blocked_names = _firewalled_names(manifest)
+    """Return every winner, pin, and version in the layers that names a firewalled repo.
+
+    One of the repo's Python packages counts too. In a table of Python pins, the repo's name without
+    its owner does not, because the package with that name can come from another repo.
+    """
     blocked_repos = _firewalled_repos(manifest)
+    blocked_dists = _firewalled_python_distributions()
+    blocked_names = _firewalled_names(manifest) | blocked_dists
 
     def search(table: dict[str, Any], path: str) -> list[str]:
         hits = []
         for key, value in table.items():
+            table_path = f"{path}{key}"
+            blocked = blocked_dists if table_path in PYTHON_PIN_TABLES else blocked_names
             entries: list[str] = []
             if key in {"winners", "visualization_winners", "store_winner"}:
                 entries = [value] if isinstance(value, str) else value
@@ -5620,12 +5671,11 @@ def _firewalled_manifest_entries(manifest: dict[str, Any]) -> list[str]:
                 # A pin outside a table has its tool in the key, as in `agentgateway_version`.
                 entries = [key.removesuffix("_version")]
             elif isinstance(value, dict):
-                hits += search(value, f"{path}{key}.")
+                hits += search(value, f"{table_path}.")
             for entry in entries:
-                # A `mise` pin can name its GitHub repo, as in `github:owner/repo`.
-                normalized = entry.casefold().removeprefix("github:")
-                if normalized in blocked_repos or canonicalize_name(normalized) in blocked_names:
-                    hits.append(f"{path}{key}: {entry}")
+                normalized = _normalized_manifest_entry(entry)
+                if normalized in blocked_repos or canonicalize_name(normalized) in blocked:
+                    hits.append(f"{table_path}: {entry}")
         return hits
 
     return search(manifest["layers"], "")
@@ -5651,13 +5701,22 @@ def _firewalled_lockfile_packages(manifest: dict[str, Any], uv_lock: dict[str, A
 
 
 def _declared_dependency_names(pyproject: dict[str, Any]) -> list[str]:
-    """Return the name of every runtime, build, optional, and group dependency."""
+    """Return the name of every runtime, build, optional, group, and `tool.uv` dependency."""
     raw_deps = list(pyproject.get("project", {}).get("dependencies", []))
     raw_deps.extend(pyproject.get("build-system", {}).get("requires", []))
     for grp in pyproject.get("project", {}).get("optional-dependencies", {}).values():
         raw_deps.extend(grp)
     for grp in pyproject.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
+    uv = pyproject.get("tool", {}).get("uv", {})
+    raw_deps.extend(uv.get("dev-dependencies", []))
+    for deps in uv.get("extra-build-dependencies", {}).values():
+        # An item is a requirement or a table with one, as in `{ requirement = "torch" }`.
+        items = [i.get("requirement") if isinstance(i, dict) else i for i in deps]
+        raw_deps.extend(i for i in items if isinstance(i, str))
+    for meta in uv.get("dependency-metadata", []):
+        if isinstance(meta, dict):
+            raw_deps.extend(meta.get("requires-dist", []))
     return sorted({Requirement(item).name for item in raw_deps})
 
 
@@ -5667,41 +5726,81 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     blocked_dists = _firewalled_python_distributions()
 
-    def declared() -> list[str]:
-        names = _declared_dependency_names(pyproject)
+    def declared(project: dict[str, Any]) -> list[str]:
+        names = _declared_dependency_names(project)
         return [name for name in names if canonicalize_name(name) in blocked_dists]
 
     assert _firewalled_manifest_entries(manifest) == []
     assert _firewalled_lockfile_packages(manifest, uv_lock) == []
-    assert declared() == []
+    assert declared(pyproject) == []
 
     layers = manifest["layers"]
     # A longer name and another repo of the same owner are no hits.
-    layers["L0"]["winners"] += ["squidfunk/mkdocs-material", "minio/mc", "github:minio/mc"]
+    layers["L0"]["winners"] += [
+        "squidfunk/mkdocs-material",
+        "minio/mc",
+        "github:minio/mc",
+        "aqua:minio/mc",
+        "go:github.com/minio/mc/v2",
+    ]
+    # PyPI's `minio` has the name of a firewalled repo, but it comes from minio/minio-py.
+    layers["L3_L4"]["winners"].append("minio/minio-py")
+    layers["L3_L4"]["pins"]["minio"] = "7.2.20"
     assert _firewalled_manifest_entries(manifest) == []
 
-    layers["L0"]["winners"] += ["mkdocs", "microsoft/autogen"]
+    layers["L0"]["winners"] += ["mkdocs", " mkdocs ", "microsoft/autogen", "tensorzero/tensorzero "]
     layers["L0"]["pins"]["slsa_verifier"] = "2.7.1"
+    # A table of Python pins refuses the packages of a firewalled repo, and still the repo itself.
+    layers["L3_L4"]["pins"] |= {
+        "daytona_api_client": "0.190.0",
+        "autogenstudio": "0.4.2",
+        "S5": "0.1",
+        "mkdocs": "1.6.1",
+        "pipx:mkdocs": "1.6.1",
+        "microsoft/autogen": "0.7.5",
+    }
     layers["L5"]["tensorzero_version"] = "2026.6.0"
     layers["L6"]["observed_versions"]["htmltest"] = "0.17.0"
-    layers["L7"]["pins"]["github:slsa-framework/slsa-verifier"] = "2.7.1"
+    # `mise` has several names for a tool from the same GitHub repo.
+    verifier = "slsa-framework/slsa-verifier"
+    mise_names = [
+        f"github:{verifier}",
+        f" github:{verifier} ",
+        f"aqua:{verifier}",
+        f"go:github.com/{verifier}/v2/cli/slsa-verifier",
+        f"packslip:github.com/{verifier}",
+    ]
+    layers["L7"]["pins"] |= dict.fromkeys(mise_names, "2.7.1")
+    # Other tables hold Python packages and other tools, so both kinds of names are refused there.
+    layers["L9"]["pins"]["autogenstudio"] = "0.4.2"
+    layers["L10_L11"]["pins"]["minio"] = "RELEASE.2025-10-15T17-29-55Z"
     layers["L10_L11"]["visualization_winners"].append("peernagy/LOBS5")
     # A single winner is a string, not a list.
     layers["L10_L11"]["store_winner"] = "minio/minio"
     layers["L10_L11"]["sota_harness_vm"]["apt_versions"]["daytona"] = "0.190.0"
     assert set(_firewalled_manifest_entries(manifest)) == {
         "L0.winners: mkdocs",
+        "L0.winners:  mkdocs ",
         "L0.winners: microsoft/autogen",
+        "L0.winners: tensorzero/tensorzero ",
         "L0.pins: slsa_verifier",
+        "L3_L4.pins: daytona_api_client",
+        "L3_L4.pins: autogenstudio",
+        "L3_L4.pins: S5",
+        "L3_L4.pins: mkdocs",
+        "L3_L4.pins: pipx:mkdocs",
+        "L3_L4.pins: microsoft/autogen",
         "L5.tensorzero_version: tensorzero",
         "L6.observed_versions: htmltest",
-        "L7.pins: github:slsa-framework/slsa-verifier",
+        *(f"L7.pins: {name}" for name in mise_names),
+        "L9.pins: autogenstudio",
+        "L10_L11.pins: minio",
         "L10_L11.visualization_winners: peernagy/LOBS5",
         "L10_L11.store_winner: minio/minio",
         "L10_L11.sota_harness_vm.apt_versions: daytona",
     }
 
-    # PyPI's `minio` has the name of a firewalled repo, but it comes from minio/minio-py.
+    # The lockfile has PyPI names too, so `minio` is allowed there as well.
     minio_py = "https://github.com/minio/minio-py.git"
     uv_lock["package"] += [
         {"name": "minio", "version": "7.2.20"},
@@ -5724,11 +5823,16 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     ]
 
     # A build requirement is a declared dependency too.
-    requires = pyproject.setdefault("build-system", {}).setdefault("requires", [])
-    requires.append("minio>=7")
-    assert declared() == []
-    requires.append("mkdocs==1.6.1")
-    assert declared() == ["mkdocs"]
+    for requires, hits in ((["minio>=7"], []), (["minio>=7", "mkdocs==1.6.1"], ["mkdocs"])):
+        assert declared({**pyproject, "build-system": {"requires": requires}}) == hits
+    # So is a requirement in one of these tables of `uv`. Each case is a new copy of the project.
+    for table, value, hit in (
+        ("dev-dependencies", ["mkdocs==1.6.1"], "mkdocs"),
+        ("extra-build-dependencies", {"pyyaml": ["mkdocs==1.6.1"]}, "mkdocs"),
+        ("extra-build-dependencies", {"pyyaml": [{"requirement": "S5==0.1"}]}, "S5"),
+        ("dependency-metadata", [{"name": "foo", "requires-dist": ["daytona>=0.1"]}], "daytona"),
+    ):
+        assert declared({**pyproject, "tool": {"uv": {table: value}}}) == [hit], table
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
