@@ -31,7 +31,7 @@ evals = [
     "alembic>=1.20.1",
     "inspect-ai>=0.3.298",
     "mlflow-skinny>=3.19.0",
-    "openai>=3.75.0,<4",
+    "openai>=3.76.1,<4",
     "sqlalchemy>=2.1.10",
 ]
 
