@@ -5607,13 +5607,20 @@ def _github_repo_slug(url: str) -> str | None:
     cleaned = _decode_unreserved(url.strip().removeprefix("git+"))
     if "://" in cleaned:
         parsed = urlsplit(cleaned)
-        host, path = (parsed.hostname or "").casefold(), parsed.path.strip("/")
-    elif cleaned.casefold().startswith("git@github.com:"):
-        host, path = "github.com", cleaned.split(":", 1)[1].strip("/")
+        # A fully qualified host name can end with a dot, as in `github.com.`.
+        host, path = (parsed.hostname or "").casefold().removesuffix("."), parsed.path.strip("/")
+    elif cleaned.casefold().startswith(("git@github.com:", "git@ssh.github.com:")):
+        host = cleaned.split(":", 1)[0].split("@", 1)[1].casefold()
+        path = cleaned.split(":", 1)[1].strip("/")
     else:
         return None
     parts = path.split("/")
-    if host not in {"github.com", "www.github.com"} or len(parts) < 2 or not all(parts[:2]):
+    # `ssh.github.com` is GitHub's own host for SSH over port 443.
+    if (
+        host not in {"github.com", "www.github.com", "ssh.github.com"}
+        or len(parts) < 2
+        or not all(parts[:2])
+    ):
         return None
     owner, repo_part = parts[0], parts[1]
     # The path can end with `@ref`, and the path of a `git@` address also with a query or fragment.
@@ -5721,6 +5728,7 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
             "https://github.com/ag2ai/ag2.git?tag=v0.9.0#cf7b05f963b807bced001391595a1651c8ba7cfa",
         ),
         ("unrelated", "https://evil.github.com/peernagy/LOBS5.git"),
+        ("unrelated", "ssh://git@evil.ssh.github.com:443/mkdocs/mkdocs.git"),
         ("unrelated", "https://example.com/minio/minio.git"),
         ("unrelated", "https://github.com/peernagy/LOBS5%2Fextra.git"),
     )
@@ -5729,7 +5737,7 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     ]
     assert _firewalled_lockfile_packages(manifest, uv_lock) == []
 
-    lobs5_urls = (
+    blocked_urls = (
         "https://github.com/peernagy/LOBS5.git?rev=aa36029e9d348a017d00efc37c6b6dda89fab150",
         "https://github.com/peernagy/LOBS5/archive/refs/heads/main.tar.gz",
         "https://github.com/%70eernagy/LOBS5.git",
@@ -5741,14 +5749,21 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         " git+git@github.com:peernagy/LOBS5.git?rev=main",
         "https://www.github.com/PeerNagy/LOBS5@main",
         "git+https://github.com/peernagy/LOBS5.git",
+        (
+            "ssh://git@ssh.github.com:443/mkdocs/mkdocs.git?tag=1.6.1"
+            "#bb7e8b62185b11d9f59bb7f50b13c15134f62f8a"
+        ),
+        "git+ssh://git@ssh.github.com:443/peernagy/LOBS5.git",
+        "git@ssh.github.com:peernagy/LOBS5.git",
+        "https://github.com./mkdocs/mkdocs.git",
     )
     uv_lock["package"] += [
         {"name": f"{key}-source", "source": {key: url}}
-        for url in lobs5_urls
+        for url in blocked_urls
         for key in ("git", "url")
     ]
     assert _firewalled_lockfile_packages(manifest, uv_lock) == [
-        f"uv.lock: {key}-source ({url})" for url in lobs5_urls for key in ("git", "url")
+        f"uv.lock: {key}-source ({url})" for url in blocked_urls for key in ("git", "url")
     ]
 
 
