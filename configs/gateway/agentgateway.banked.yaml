@@ -88,7 +88,8 @@ llm:
         # An empty key would otherwise accept an empty bearer token over HTTP/2.
         - require: 'apiKey.key.unredacted().trim() != ""'
         # The gateway takes only the bearer key off a request. A key in one of these headers would go on to the
-        # provider, so such a request is refused, whatever the value.
+        # provider, so such a request is refused, whatever the valid UTF-8 value (on 1.8.1, invalid UTF-8 hides the
+        # header from CEL; see GHSA-p599-486r-7964 in ADR-0005).
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
         # The reply to a background request comes before the work is done, so it has no usage to count.
         - require: 'default(llmRequest.background, false) == false'
