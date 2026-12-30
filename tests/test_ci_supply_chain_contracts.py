@@ -45,6 +45,35 @@ EGRESS_POLICIES = {
     "trivy-images.yml": {"discover": "block", "scan": "block"},
     "zizmor-online.yml": {"zizmor-online": "block"},
 }
+# A run with a warm cache can pass without these, so it wouldn't show that one was removed.
+REQUIRED_BLOCK_ENDPOINTS: dict[tuple[str, str], frozenset[str]] = {
+    ("ci.yml", "linux-gates"): frozenset(
+        {
+            "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
+            "get.trivy.dev:443",
+            "mirror.gcr.io:443",
+            "mise-versions.jdx.dev:443",
+            "release-assets.githubusercontent.com:443",
+            "tuf-repo-cdn.sigstore.dev:443",
+        }
+    ),
+    ("codeql.yml", "analyze"): frozenset({"release-assets.githubusercontent.com:443"}),
+    ("trivy-images.yml", "discover"): frozenset(
+        {
+            "mise-versions.jdx.dev:443",
+            "release-assets.githubusercontent.com:443",
+            "tuf-repo-cdn.sigstore.dev:443",
+        }
+    ),
+    ("trivy-images.yml", "scan"): frozenset(
+        {
+            "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
+            "get.trivy.dev:443",
+            "mirror.gcr.io:443",
+            "release-assets.githubusercontent.com:443",
+        }
+    ),
+}
 TRIVY = "aquasecurity/trivy-action"
 ZIZMOR = "zizmorcore/zizmor-action"
 _DELETE = object()
@@ -55,6 +84,10 @@ PINNED_IMAGE = re.compile(r"[\w./:-]+@sha256:[0-9a-f]{64}", re.ASCII)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 HARDENED = {"uses": f"step-security/harden-runner@{SHA}", "with": {"egress-policy": "audit"}}
 BLOCK = {"egress-policy": "block", "allowed-endpoints": "api.github.com:443 github.com:443"}
+JOB_CONTAINER = (
+    "ghcr.io/mlflow/mlflow:v3.19.0"
+    "@sha256:a4d5f76fe30e96644497b5d9ec8956364b73f4a5e6164806df1536926437a056"
+)
 # harden-runner passes even when its agent times out, so the next step has to fail then.
 VERIFY_INIT_STEP = {
     "name": "Verify Harden runner initialized",
@@ -195,9 +228,17 @@ def _block_enforced(job: dict[str, Any]) -> bool:
     return (
         # harden-runner can't block on macOS or Windows, and other labels need a review here first.
         job.get("runs-on") == "ubuntu-latest"
+        # harden-runner doesn't install its agent when the job runs in a container.
+        and "container" not in job
+        # The workflow could pass even when the check fails.
+        and "continue-on-error" not in job
         # An exact match also refuses `if`, `continue-on-error`, and any other key.
         and job["steps"][1:2] == [VERIFY_INIT_STEP]
     )
+
+
+def _missing_required_endpoints(key: tuple[str, str], allowed: str) -> frozenset[str]:
+    return REQUIRED_BLOCK_ENDPOINTS[key] - set(allowed.split(" "))
 
 
 def _starts_hardened(job: dict[str, Any]) -> bool:
@@ -422,6 +463,19 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
     assert policies == EGRESS_POLICIES[name]
 
 
+def test_block_jobs_include_required_cold_cache_and_aws_endpoints() -> None:
+    for key, required in REQUIRED_BLOCK_ENDPOINTS.items():
+        name, job = key
+        assert EGRESS_POLICIES[name][job] == "block"
+        first = _workflow(WORKFLOWS[name])["jobs"][job]["steps"][0]
+        allowed = first["with"]["allowed-endpoints"]
+        assert _missing_required_endpoints(key, allowed) == set(), key
+        # Each endpoint counts, so the removal of any single one is found.
+        for endpoint in required:
+            rest = " ".join(other for other in allowed.split(" ") if other != endpoint)
+            assert _missing_required_endpoints(key, rest) == {endpoint}
+
+
 @pytest.mark.parametrize(
     "job",
     [
@@ -473,6 +527,11 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
             _block_job() | {"runs-on": runner}
             for runner in ("macos-15", "windows-latest", "ubuntu-slim")
         ),
+        *(
+            _block_job() | {"container": container}
+            for container in (JOB_CONTAINER, {"image": JOB_CONTAINER}, None)
+        ),
+        *(_block_job() | {"continue-on-error": value} for value in (True, False, "${{ true }}")),
         {"runs-on": "ubuntu-latest", "steps": _block_job()["steps"][:1]},
         {"runs-on": "ubuntu-latest", "steps": [HARDENED | {"with": BLOCK}, {"run": "true"}]},
         # The check comes too late when another step runs before it.
