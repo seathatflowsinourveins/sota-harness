@@ -33,6 +33,7 @@ JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
     "codeql.yml": {"analyze": {"contents": "read", "security-events": "write"}},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
+    "zizmor-online.yml": {"zizmor-online": READ_ONLY},
 }
 # The comment names a full version, because a tag such as `v7` moves from release to release. The
 # value stands on its own line, so an anchor before it or a flow mapping around it is refused.
@@ -77,6 +78,31 @@ def _firewalled_workflow_uses(text: str, blocked_repos: set[str]) -> list[str]:
         if sep and repo and f"{owner}/{repo}".casefold() in blocked_repos:
             hits.append(use)
     return hits
+
+
+def _zizmor_action_versions(text: str) -> list[Any]:
+    """Return the `version` input of every zizmor-action step, or None where it is missing."""
+    versions: list[Any] = []
+
+    def walk(steps: Any) -> None:
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict):
+                continue
+            uses, inputs = step.get("uses"), step.get("with")
+            # GitHub ignores the case of an owner and repository name.
+            if isinstance(uses, str) and uses.strip().casefold().startswith(
+                "zizmorcore/zizmor-action@"
+            ):
+                versions.append(inputs.get("version") if isinstance(inputs, dict) else None)
+            walk(step.get("parallel"))
+
+    for job in _workflow(text)["jobs"].values():
+        walk(job.get("steps"))
+    return versions
+
+
+def _zizmor_version_drifts(text: str, expected: str) -> list[Any]:
+    return [version for version in _zizmor_action_versions(text) if version != expected]
 
 
 def _runs_on_pull_request_target(text: str) -> bool:
@@ -183,6 +209,40 @@ def test_no_workflow_uses_a_firewalled_repository() -> None:
     ):
         changed = workflow.replace(_uses(workflow)[0], use, 1)
         assert _firewalled_workflow_uses(changed, blocked_repos) == [use]
+
+
+def test_every_zizmor_action_matches_manifest_pin() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    expected = manifest["layers"]["L7"]["pins"]["zizmor"]
+    found = {name: _zizmor_action_versions(text) for name, text in WORKFLOWS.items()}
+    assert found["ci.yml"] == [expected]
+    assert found["zizmor-online.yml"] == [expected]
+    # Every workflow counts, so a new one can't bring its own zizmor version.
+    assert all(_zizmor_version_drifts(text, expected) == [] for text in WORKFLOWS.values())
+
+
+@pytest.mark.parametrize(
+    "replacement", ['version: "1.33.0"', 'version: "latest"', 'version: "v1.33.1"', ""]
+)
+def test_zizmor_online_version_drift_is_refused(replacement: str) -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    expected = manifest["layers"]["L7"]["pins"]["zizmor"]
+    workflow = WORKFLOWS["zizmor-online.yml"]
+    mutated = workflow.replace(f'version: "{expected}"', replacement, 1)
+    assert mutated != workflow, "The replacement changed nothing"
+    assert len(_zizmor_version_drifts(mutated, expected)) == 1
+
+
+def test_zizmor_version_drift_is_found_in_any_case_and_in_parallel_steps() -> None:
+    text = f"""
+jobs:
+  a:
+    steps:
+      - parallel:
+          - uses: ZizmorCore/zizmor-action@{SHA}
+            with: {{version: "1.33.0"}}
+"""
+    assert _zizmor_version_drifts(text, "1.33.1") == ["1.33.0"]
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
