@@ -36,6 +36,15 @@ JOB_PERMISSIONS = {
     "trivy-images.yml": {"discover": READ_ONLY, "scan": READ_ONLY},
     "zizmor-online.yml": {"zizmor-online": READ_ONLY},
 }
+# `audit` doesn't enforce an allowlist. macOS runners can't block, and the Pages build runs only on
+# main, so no pull request can test its endpoints with a cold cache.
+EGRESS_POLICIES = {
+    "ci.yml": {"linux-gates": "block", "macos-arm64-native": "audit"},
+    "codeql.yml": {"analyze": "block"},
+    "pages.yml": {"build": "audit", "deploy": "block"},
+    "trivy-images.yml": {"discover": "block", "scan": "block"},
+    "zizmor-online.yml": {"zizmor-online": "block"},
+}
 TRIVY = "aquasecurity/trivy-action"
 ZIZMOR = "zizmorcore/zizmor-action"
 _DELETE = object()
@@ -45,6 +54,11 @@ PINNED_USE = re.compile(r"""(["']?)[\w-]+/[\w./-]+@[0-9a-f]{40}\1 +# v\d+\.\d+\.
 PINNED_IMAGE = re.compile(r"[\w./:-]+@sha256:[0-9a-f]{64}", re.ASCII)
 SHA = "0123456789abcdef0123456789abcdef01234567"
 HARDENED = {"uses": f"step-security/harden-runner@{SHA}", "with": {"egress-policy": "audit"}}
+BLOCK = {"egress-policy": "block", "allowed-endpoints": "api.github.com:443 github.com:443"}
+# A lowercase host name and a port, so no scheme, path, wildcard, or trailing dot.
+ENDPOINT = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]:([1-9][0-9]{0,4})"
+)
 
 
 def _workflow(text: str) -> dict[Any, Any]:
@@ -135,15 +149,35 @@ def _runs_on_pull_request_target(text: str) -> bool:
     return "pull_request_target" in (workflow.get(True) or workflow["on"])
 
 
+def _valid_allowed_endpoints(value: object) -> bool:
+    """Accept sorted, unique `host:port` endpoints with one space between them."""
+    # harden-runner splits only at spaces, so a tab or newline would join two endpoints.
+    endpoints = value.split(" ") if isinstance(value, str) else []
+    ports = [found[1] for found in map(ENDPOINT.fullmatch, endpoints) if found]
+    return (
+        0 < len(ports) == len(endpoints)
+        and all(int(port) <= 65535 for port in ports)
+        and endpoints == sorted(set(endpoints))
+    )
+
+
 def _starts_hardened(job: dict[str, Any]) -> bool:
     first = (job.get("steps") or [{}])[0]
+    inputs = first.get("with") or {}
     return (
         first.get("uses", "").startswith("step-security/harden-runner@")
         # `if` could skip the step, `continue-on-error` would hide that it failed, and `background`
         # would start the next step too early. Any other key needs a review here first.
         and first.keys() <= {"name", "uses", "with"}
-        # harden-runner accepts no other value.
-        and (first.get("with") or {}).get("egress-policy") in {"audit", "block"}
+        # harden-runner accepts no other policy, and `audit` would ignore a list of endpoints.
+        and (
+            inputs == {"egress-policy": "audit"}
+            or (
+                inputs.keys() == BLOCK.keys()
+                and inputs["egress-policy"] == "block"
+                and _valid_allowed_endpoints(inputs["allowed-endpoints"])
+            )
+        )
     )
 
 
@@ -324,10 +358,18 @@ def test_only_reviewed_jobs_may_write() -> None:
     } == JOB_PERMISSIONS
 
 
+def test_every_reviewed_job_has_an_egress_policy() -> None:
+    assert set(EGRESS_POLICIES) == set(JOB_PERMISSIONS)
+    for name, jobs in JOB_PERMISSIONS.items():
+        assert set(EGRESS_POLICIES[name]) == set(jobs), name
+
+
 @pytest.mark.parametrize("name", WORKFLOWS)
 def test_every_job_starts_with_harden_runner(name: str) -> None:
     jobs = _workflow(WORKFLOWS[name])["jobs"]
     assert jobs and [job for job, spec in jobs.items() if not _starts_hardened(spec)] == []
+    policies = {job: spec["steps"][0]["with"]["egress-policy"] for job, spec in jobs.items()}
+    assert policies == EGRESS_POLICIES[name]
 
 
 @pytest.mark.parametrize(
@@ -346,12 +388,38 @@ def test_every_job_starts_with_harden_runner(name: str) -> None:
         {"steps": [HARDENED | {"continue-on-error": True}]},
         {"steps": [HARDENED | {"background": True}]},
         {"steps": [{"parallel": [HARDENED]}]},
+        {"steps": [HARDENED | {"with": {"egress-policy": "block"}}]},
+        {"steps": [HARDENED | {"with": BLOCK | {"egress-policy": "audit"}}]},
+        {"steps": [HARDENED | {"with": BLOCK | {"disable-sudo": True}}]},
+        {"steps": [HARDENED | {"with": {"egress-policy": "audit", "disable-sudo": True}}]},
+        *(
+            {"steps": [HARDENED | {"with": BLOCK | {"allowed-endpoints": endpoints}}]}
+            for endpoints in (
+                None,
+                ["github.com:443"],
+                "",
+                "*.github.com:443",
+                "https://github.com:443",
+                "github.com:443/a",
+                "github.com",
+                "github.com:0",
+                "github.com:65536",
+                "github.com.:443",
+                "GitHub.com:443",
+                "g\u0456thub.com:443",
+                " github.com:443",
+                "github.com:443 ",
+                "github.com:443\n",
+                "github.com:443 github.com:443",
+                "github.com:443 api.github.com:443",
+                "api.github.com:443  github.com:443",
+            )
+        ),
     ],
 )
 def test_a_job_that_does_not_start_with_harden_runner_is_refused(job: dict[str, Any]) -> None:
-    for policy in ("audit", "block"):
-        first = HARDENED | {"with": {"egress-policy": policy}}
-        assert _starts_hardened({"steps": [first, {"run": "true"}]})
+    for inputs in (HARDENED["with"], BLOCK, BLOCK | {"allowed-endpoints": "a.b-c.io:65535"}):
+        assert _starts_hardened({"steps": [HARDENED | {"with": inputs}, {"run": "true"}]})
     assert not _starts_hardened(job)
 
 

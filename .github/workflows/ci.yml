@@ -29,7 +29,24 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
-          egress-policy: audit
+          egress-policy: block
+          # mirror.gcr.io:443 and tuf-repo-cdn.sigstore.dev:443 cover cold Trivy DB and mise-action Sigstore cache misses.
+          allowed-endpoints: >-
+            api.osv.dev:443
+            auth.docker.io:443
+            check.trivy.dev:443
+            files.pythonhosted.org:443
+            ghcr.io:443
+            github.com:443
+            mirror.gcr.io:443
+            mise-versions.jdx.dev:443
+            pkg-containers.githubusercontent.com:443
+            production.cloudfront.docker.com:443
+            pypi.org:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+            releases.astral.sh:443
+            tuf-repo-cdn.sigstore.dev:443
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
