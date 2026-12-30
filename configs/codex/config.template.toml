@@ -1,11 +1,11 @@
 # Pure-upstream Codex CLI template (normal-speed Standard service).
 # Task-matched profiles are the <name>.config.toml files next to this one. A [profiles.<name>]
-# table here makes Codex 0.179.0 refuse `-p <name>`.
+# table here makes Codex 0.180.0 refuse `-p <name>`.
 model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 service_tier = "default"
 # If this is unset, openai/codex 0.180.0 (PR #68884) defaults eligible OpenAI `workspace-write` sessions
-# to `auto_review`. Codex 0.179.0 accepts "user".
+# to `auto_review`. Both 0.179.0 and 0.180.0 accept "user".
 approvals_reviewer = "user"
 
 [features]
@@ -16,6 +16,6 @@ max_goal_token_budget = 2000000
 
 [agents]
 default_subagent_model = "gpt-6.3-astra"
-# For a spawn that names no effort. Codex 0.179.0 also loads a misspelled value without an error.
+# For a spawn that names no effort. Codex 0.180.0 also loads a misspelled value without an error.
 default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 6
