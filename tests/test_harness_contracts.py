@@ -5447,9 +5447,11 @@ FIREWALL_FILE_LICENSES = {
 }
 # Reviewed Python distribution names published from each firewalled repo (verified from each
 # repo's pyproject.toml/setup.py or PyPI metadata; minio/minio publishes no Python package —
-# PyPI `minio` comes from separate unarchived minio/minio-py; peernagy/LOBS5 has `releases = 0` and
-# its setup.py uses `name="S5"`, vendored from separate unarchived lindermanlab/S5, but PyPI
-# `LOBS5` returns 404 and PyPI `s5` is the unrelated SciNet Super Simple Secrets Server).
+# PyPI `minio` comes from separate unarchived minio/minio-py; all five Daytona distributions on PyPI
+# now point to separate unarchived daytona/clients, not daytonaio/daytona; peernagy/LOBS5 has
+# `releases = 0` and its setup.py uses `name="S5"`, vendored from separate unarchived
+# lindermanlab/S5, but PyPI `LOBS5` returns 404 and PyPI `s5` is the unrelated SciNet Super Simple
+# Secrets Server).
 FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
     "minio/minio": (),
     "tensorzero/tensorzero": ("tensorzero",),
@@ -5458,32 +5460,29 @@ FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
         "autogen-agentchat",
         "autogen-core",
         "autogen-ext",
+        "autogen-magentic-one",
         "autogen-test-utils",
+        "autogenbench",
+        "autogencap",
         "autogenstudio",
         "component-schema-gen",
+        "magentic-one",
         "magentic-one-cli",
         "pyautogen",
     ),
-    "daytonaio/daytona": (
-        "daytona",
-        "daytona-api-client",
-        "daytona-api-client-async",
-        "daytona-toolbox-api-client",
-        "daytona-toolbox-api-client-async",
-    ),
+    "daytonaio/daytona": (),
     "slsa-framework/slsa-github-generator": (),
     "slsa-framework/slsa-verifier": (),
     "peernagy/LOBS5": (),
     "wjdp/htmltest": (),
     "mkdocs/mkdocs": ("mkdocs",),
 }
-# Canonicalized names of firewalled tools that are blocked by name alone. Bare `minio` and `s5` are
-# left out on purpose: PyPI `minio` comes from separate unarchived minio/minio-py, while
-# peernagy/LOBS5 has no releases and `S5`/`s5` collide with separate unarchived lindermanlab/S5 and
-# unrelated PyPI `s5` (SciNet Super Simple Secrets Server).
-FIREWALL_UNAMBIGUOUS_TOOLS = frozenset(
-    {"htmltest", "lobs5", "slsa-github-generator", "slsa-verifier"}
-)
+# Canonicalized names of firewalled tools that are blocked by name alone. Names that a separate
+# unarchived repo also uses are left out on purpose: bare `minio` (minio/minio-py), `s5`
+# (lindermanlab/S5, and unrelated PyPI `s5`, SciNet Super Simple Secrets Server), `daytona` and its
+# four `daytona-*` client and toolbox packages (daytona/clients), and `slsa-verifier` (the binary of
+# slsa-framework/verifier).
+FIREWALL_UNAMBIGUOUS_TOOLS = frozenset({"htmltest", "lobs5", "slsa-github-generator"})
 FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
 
 
@@ -5642,9 +5641,19 @@ def _firewalled_manifest_entries(manifest: dict[str, Any]) -> list[str]:
     return search(manifest["layers"], "")
 
 
+def _decode_unreserved(text: str) -> str:
+    """Decode percent-encoded unreserved characters (RFC 3986 §2.3). Others, like `%2F`, stay."""
+
+    def decode(match: re.Match[str]) -> str:
+        char = chr(int(match[1], 16))
+        return char if re.fullmatch(r"[A-Za-z0-9._~-]", char) else match[0]
+
+    return re.sub(r"%([0-9A-Fa-f]{2})", decode, text)
+
+
 def _github_repo_slug(url: str) -> str | None:
     """Return the lowercase `owner/repo` of a GitHub URL, or None if it is no such URL."""
-    cleaned = url.strip().removeprefix("git+")
+    cleaned = _decode_unreserved(url.strip().removeprefix("git+"))
     if "://" in cleaned:
         parsed = urlsplit(cleaned)
         host, path = (parsed.hostname or "").casefold(), parsed.path.strip("/")
@@ -5690,15 +5699,20 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     layers = manifest["layers"]
     # A longer name and another repo of the same owner are no hits.
     layers["L0"]["winners"] += ["squidfunk/mkdocs-material", "minio/mc"]
-    # Neither are bare minio (from minio/minio-py) or S5 (separate repo; unrelated PyPI s5).
-    layers["L3_L4"]["winners"] += ["minio/minio-py", "lindermanlab/S5"]
+    # Neither are the separate unarchived repos, nor the bare names that they use too.
+    layers["L3_L4"]["winners"] += ["minio/minio-py", "lindermanlab/S5", "daytona/clients"]
+    layers["L3_L4"]["pins"] |= {"daytona": "2.23.0", "daytona_api_client": "0.244.0"}
     for layer in ("L3_L4", "L10_L11"):
         layers[layer]["pins"] |= {"minio": "7.2.20", "S5": "0.1"}
+    layers["L7"]["winners"].append("slsa-framework/verifier")
+    layers["L7"]["pins"]["slsa_verifier"] = "0.1.4"
+    layers["L10_L11"]["sota_harness_vm"]["apt_versions"]["daytona"] = "2.23.0"
     assert _firewalled_manifest_entries(manifest) == []
 
     layers["L0"]["winners"] += ["mkdocs", " mkdocs ", "microsoft/autogen", "tensorzero/tensorzero "]
-    layers["L0"]["pins"]["slsa_verifier"] = "2.7.1"
-    layers["L3_L4"]["pins"] |= {"daytona_api_client": "0.190.0", "autogenstudio": "0.4.2"}
+    # The archived repo itself stays blocked, even though the bare name `daytona` is allowed.
+    layers["L0"]["pins"]["daytonaio/daytona"] = "0.190.0"
+    layers["L3_L4"]["pins"] |= {"autogen_magentic_one": "0.0.1", "autogenstudio": "0.4.2"}
     layers["L5"]["tensorzero_version"] = "2026.6.0"
     layers["L6"]["observed_versions"]["htmltest"] = "0.17.0"
     layers["L7"]["pins"] |= {
@@ -5709,14 +5723,14 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     layers["L10_L11"]["visualization_winners"].append("peernagy/LOBS5")
     # A single winner is a string, not a list.
     layers["L10_L11"]["store_winner"] = "minio/minio"
-    layers["L10_L11"]["sota_harness_vm"]["apt_versions"]["daytona"] = "0.190.0"
+    layers["L10_L11"]["sota_harness_vm"]["apt_versions"]["mkdocs"] = "1.6.1"
     assert set(_firewalled_manifest_entries(manifest)) == {
         "L0.winners: mkdocs",
         "L0.winners:  mkdocs ",
         "L0.winners: microsoft/autogen",
         "L0.winners: tensorzero/tensorzero ",
-        "L0.pins: slsa_verifier",
-        "L3_L4.pins: daytona_api_client",
+        "L0.pins: daytonaio/daytona",
+        "L3_L4.pins: autogen_magentic_one",
         "L3_L4.pins: autogenstudio",
         "L5.tensorzero_version: tensorzero",
         "L6.observed_versions: htmltest",
@@ -5725,15 +5739,19 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         "L10_L11.pins: lobs5",
         "L10_L11.visualization_winners: peernagy/LOBS5",
         "L10_L11.store_winner: minio/minio",
-        "L10_L11.sota_harness_vm.apt_versions: daytona",
+        "L10_L11.sota_harness_vm.apt_versions: mkdocs",
     }
 
-    # Each URL is tried in both source fields. The same path on another host is no hit.
+    # Each URL is tried in both source fields. The same path on another host is no hit, and an
+    # encoded slash does not end the name of a repo.
     allowed = (
         ("minio", "https://github.com/minio/minio-py.git"),
         ("S5", "https://github.com/lindermanlab/S5.git"),
+        ("daytona", "https://github.com/daytona/clients.git"),
+        ("daytona-api-client", "https://github.com/daytona/clients.git"),
         ("unrelated", "https://evil.github.com/peernagy/LOBS5.git"),
         ("unrelated", "https://example.com/minio/minio.git"),
+        ("unrelated", "https://github.com/peernagy/LOBS5%2Fextra.git"),
     )
     uv_lock["package"] += [
         {"name": name, "source": {key: url}} for name, url in allowed for key in ("git", "url")
@@ -5743,6 +5761,9 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     lobs5_urls = (
         "https://github.com/peernagy/LOBS5.git?rev=aa36029e9d348a017d00efc37c6b6dda89fab150",
         "https://github.com/peernagy/LOBS5/archive/refs/heads/main.tar.gz",
+        "https://github.com/%70eernagy/LOBS5.git",
+        "https://github.com/peernagy/%4COBS5/archive/refs/heads/main.zip",
+        "https://github.com/peernagy/LOBS5%2Egit",
         "ssh://git@github.com/peernagy/LOBS5.git",
         "git@github.com:peernagy/LOBS5.git",
         "git@github.com:peernagy/LOBS5.git#main",
@@ -5751,7 +5772,10 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     )
     uv_lock["package"] += [
         {"name": "mkdocs", "version": "1.6.1"},
-        {"name": "daytona_api_client", "version": "0.190.0"},
+        {"name": "autogen-magentic-one", "version": "0.0.1"},
+        {"name": "autogenbench", "version": "0.0.3"},
+        {"name": "autogencap", "version": "0.0.11"},
+        {"name": "magentic-one", "version": "0.0.1"},
         *(
             {"name": f"{key}-source", "source": {key: url}}
             for url in lobs5_urls
@@ -5760,7 +5784,10 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     ]
     assert _firewalled_lockfile_packages(manifest, uv_lock) == [
         "uv.lock: mkdocs",
-        "uv.lock: daytona_api_client",
+        "uv.lock: autogen-magentic-one",
+        "uv.lock: autogenbench",
+        "uv.lock: autogencap",
+        "uv.lock: magentic-one",
         *(f"uv.lock: {key}-source ({url})" for url in lobs5_urls for key in ("git", "url")),
     ]
 
