@@ -33,8 +33,12 @@ JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
     "codeql.yml": {"analyze": {"contents": "read", "security-events": "write"}},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
+    "trivy-images.yml": {"discover": READ_ONLY, "scan": READ_ONLY},
     "zizmor-online.yml": {"zizmor-online": READ_ONLY},
 }
+TRIVY = "aquasecurity/trivy-action"
+ZIZMOR = "zizmorcore/zizmor-action"
+_DELETE = object()
 # The comment names a full version, because a tag such as `v7` moves from release to release. The
 # value stands on its own line, so an anchor before it or a flow mapping around it is refused.
 PINNED_USE = re.compile(r"""(["']?)[\w-]+/[\w./-]+@[0-9a-f]{40}\1 +# v\d+\.\d+\.\d+ *""", re.ASCII)
@@ -80,29 +84,49 @@ def _firewalled_workflow_uses(text: str, blocked_repos: set[str]) -> list[str]:
     return hits
 
 
-def _zizmor_action_versions(text: str) -> list[Any]:
-    """Return the `version` input of every zizmor-action step, or None where it is missing."""
-    versions: list[Any] = []
+def _action_steps(workflow: dict[Any, Any], repo: str) -> Iterator[dict[str, Any]]:
+    """Yield every step that uses the action, also inside `parallel` groups."""
 
-    def walk(steps: Any) -> None:
+    def walk(steps: Any) -> Iterator[dict[str, Any]]:
         for step in steps if isinstance(steps, list) else []:
             if not isinstance(step, dict):
                 continue
-            uses, inputs = step.get("uses"), step.get("with")
+            uses = step.get("uses")
             # GitHub ignores the case of an owner and repository name.
-            if isinstance(uses, str) and uses.strip().casefold().startswith(
-                "zizmorcore/zizmor-action@"
-            ):
-                versions.append(inputs.get("version") if isinstance(inputs, dict) else None)
-            walk(step.get("parallel"))
+            if isinstance(uses, str) and uses.strip().casefold().startswith(f"{repo}@".casefold()):
+                yield step
+            yield from walk(step.get("parallel"))
 
-    for job in _workflow(text)["jobs"].values():
-        walk(job.get("steps"))
-    return versions
+    yield from (step for job in workflow["jobs"].values() for step in walk(job.get("steps")))
 
 
-def _zizmor_version_drifts(text: str, expected: str) -> list[Any]:
-    return [version for version in _zizmor_action_versions(text) if version != expected]
+def _action_versions(text: str, repo: str) -> list[Any]:
+    """Return the `version` input of every step of the action, or None where it is missing."""
+    inputs = [step.get("with") for step in _action_steps(_workflow(text), repo)]
+    return [found.get("version") if isinstance(found, dict) else None for found in inputs]
+
+
+def _version_drifts(text: str, repo: str, expected: str) -> list[Any]:
+    return [version for version in _action_versions(text, repo) if version != expected]
+
+
+def _with_version(text: str, repo: str, value: object) -> str:
+    """Return the workflow with another `version` in its only step of the action."""
+    workflow = _workflow(text)
+    steps = list(_action_steps(workflow, repo))
+    assert len(steps) == 1, f"Expected exactly one {repo} step, got {len(steps)}"
+    if value is _DELETE:
+        del steps[0]["with"]["version"]
+    else:
+        steps[0]["with"]["version"] = value
+    # PyYAML reads a bare `on` as True and would write it back as `true`.
+    renamed = {"on" if key is True else key: item for key, item in workflow.items()}
+    return yaml.safe_dump(renamed, sort_keys=False)
+
+
+def _l7_pin(tool: str) -> str:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    return manifest["layers"]["L7"]["pins"][tool]
 
 
 def _runs_on_pull_request_target(text: str) -> bool:
@@ -212,25 +236,50 @@ def test_no_workflow_uses_a_firewalled_repository() -> None:
 
 
 def test_every_zizmor_action_matches_manifest_pin() -> None:
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    expected = manifest["layers"]["L7"]["pins"]["zizmor"]
-    found = {name: _zizmor_action_versions(text) for name, text in WORKFLOWS.items()}
-    assert found["ci.yml"] == [expected]
-    assert found["zizmor-online.yml"] == [expected]
+    expected = _l7_pin("zizmor")
+    assert _action_versions(WORKFLOWS["ci.yml"], ZIZMOR) == [expected]
+    assert _action_versions(WORKFLOWS["zizmor-online.yml"], ZIZMOR) == [expected]
     # Every workflow counts, so a new one can't bring its own zizmor version.
-    assert all(_zizmor_version_drifts(text, expected) == [] for text in WORKFLOWS.values())
+    assert all(_version_drifts(text, ZIZMOR, expected) == [] for text in WORKFLOWS.values())
 
 
-@pytest.mark.parametrize(
-    "replacement", ['version: "1.33.0"', 'version: "latest"', 'version: "v1.33.1"', ""]
-)
-def test_zizmor_online_version_drift_is_refused(replacement: str) -> None:
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    expected = manifest["layers"]["L7"]["pins"]["zizmor"]
-    workflow = WORKFLOWS["zizmor-online.yml"]
-    mutated = workflow.replace(f'version: "{expected}"', replacement, 1)
-    assert mutated != workflow, "The replacement changed nothing"
-    assert len(_zizmor_version_drifts(mutated, expected)) == 1
+def test_every_trivy_action_matches_manifest_pin() -> None:
+    expected = f"v{_l7_pin('trivy')}"
+    assert _action_versions(WORKFLOWS["ci.yml"], TRIVY) == [expected]
+    assert _action_versions(WORKFLOWS["trivy-images.yml"], TRIVY) == [expected]
+    assert all(_version_drifts(text, TRIVY, expected) == [] for text in WORKFLOWS.values())
+
+
+@pytest.mark.parametrize("value", ["1.33.0", "latest", "v1.33.1", None, _DELETE])
+def test_zizmor_online_version_drift_is_refused(value: object) -> None:
+    mutated = _with_version(WORKFLOWS["zizmor-online.yml"], ZIZMOR, value)
+    drifts = _version_drifts(mutated, ZIZMOR, _l7_pin("zizmor"))
+    assert drifts == [None if value is _DELETE else value]
+
+
+@pytest.mark.parametrize("value", ["v0.76.0", "0.77.0", "latest", None, _DELETE])
+def test_trivy_images_version_drift_is_refused(value: object) -> None:
+    mutated = _with_version(WORKFLOWS["trivy-images.yml"], TRIVY, value)
+    drifts = _version_drifts(mutated, TRIVY, f"v{_l7_pin('trivy')}")
+    assert drifts == [None if value is _DELETE else value]
+
+
+@pytest.mark.parametrize("version", ['"1.33.1"', "'1.33.1'", "1.33.1", '"1.33.1" # pinned'])
+def test_version_mutation_ignores_yaml_quotes_and_comments(version: str) -> None:
+    text = f"""
+on: push
+jobs:
+  a:
+    steps:
+      - parallel:
+          - uses: ZizmorCore/zizmor-action@{SHA}
+            with:
+              version: {version}
+"""
+    assert _version_drifts(text, ZIZMOR, "1.33.1") == []
+    mutated = _with_version(text, ZIZMOR, "1.33.0")
+    assert _workflow(mutated)["on"] == "push"
+    assert _version_drifts(mutated, ZIZMOR, "1.33.1") == ["1.33.0"]
 
 
 def test_zizmor_version_drift_is_found_in_any_case_and_in_parallel_steps() -> None:
@@ -242,7 +291,7 @@ jobs:
           - uses: ZizmorCore/zizmor-action@{SHA}
             with: {{version: "1.33.0"}}
 """
-    assert _zizmor_version_drifts(text, "1.33.1") == ["1.33.0"]
+    assert _version_drifts(text, ZIZMOR, "1.33.1") == ["1.33.0"]
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
