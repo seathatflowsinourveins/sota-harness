@@ -69,6 +69,7 @@ REQUIRED_BLOCK_ENDPOINTS: dict[tuple[str, str], frozenset[str]] = {
         {
             "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
             "get.trivy.dev:443",
+            "github.com:443",
             "mirror.gcr.io:443",
             "release-assets.githubusercontent.com:443",
         }
