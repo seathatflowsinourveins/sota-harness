@@ -1027,9 +1027,10 @@ LEGACY_PROSE_RE = re.compile(
 # without any artifact on an empty or malformed uv.lock.
 SYFT_LOCK_DEPS_JQ = (
     'if (type == "object") and (.artifacts | type == "array" and length > 0) '
-    'then [.artifacts[] | select(.type == "python") | .name '
-    r'| if type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0) then . '
-    'else error("invalid python artifact name in uv.lock SBOM") end] '
+    'then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0) '
+    r'and (.name | type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0)) '
+    'then select(.type == "python") | .name '
+    'else error("invalid artifact record in uv.lock SBOM") end] '
     "| if length > 0 then unique "
     'else error("syft extracted zero python artifacts from uv.lock") end '
     'else error("syft produced empty or invalid uv.lock SBOM") end'
@@ -6217,6 +6218,7 @@ def _syft_locked_names(lock: str) -> list[str]:
     sbom = subprocess.run(
         [_tool("syft"), f"file:{lock}", "-o", "json", "-q"],
         cwd=REPO_ROOT,
+        env={**os.environ, "SYFT_CHECK_FOR_APP_UPDATE": "false"},
         text=True,
         capture_output=True,
         check=True,
@@ -6228,7 +6230,8 @@ def _syft_locked_names(lock: str) -> list[str]:
 
 def test_syft_uv_lock_passes_opa_policy() -> None:
     locked = _syft_locked_names("uv.lock")
-    assert len(locked) > 0
+    packages = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    assert packages and set(locked) == {pkg["name"] for pkg in packages}
     verdict = _opa_verdict(dependencies=sorted({*_pyproject_dependency_names(), *locked}))
     assert verdict["deny"] == []
     assert verdict["allow"] is True
@@ -6256,6 +6259,11 @@ def test_syft_uv_lock_jq_extractor_fails_closed() -> None:
         {"artifacts": [{"type": "python", "name": "   "}]},
         {"artifacts": [{"type": "python", "name": 123}]},
         {"artifacts": [{"type": "python"}]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"name": "litellm"}]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "", "name": "pytest"}]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": 123, "name": "pytest"}]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "rpm", "name": "  "}]},
+        {"artifacts": [{"type": "python", "name": "pytest"}, "pytest"]},
     ]
     for text in ("", *map(json.dumps, bad_sboms)):
         res = _run_syft_lock_jq(text)
@@ -6292,7 +6300,8 @@ def test_ci_and_just_policy_invoke_syft_uv_lock_gate(tmp_path: Path) -> None:
     # The recipe runs below, so equal lines also cover the macOS step.
     assert scripts["just policy"] == scripts["macos-arm64-native"]
 
-    lock_deps = f"LOCK_DEPS=\"$(syft file:uv.lock -o json -q | jq -ec '{SYFT_LOCK_DEPS_JQ}')\""
+    syft = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q"
+    lock_deps = f"LOCK_DEPS=\"$({syft} | jq -ec '{SYFT_LOCK_DEPS_JQ}')\""
     for label, script in scripts.items():
         assert script.startswith("set -euo pipefail\n"), label
         assert lock_deps in script.splitlines(), label

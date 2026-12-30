@@ -21,7 +21,7 @@ policy:
     opa test --fail-on-empty policy -v
     PYPROJECT_DEPS="$(yq -o=json pyproject.toml | jq -ec '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
     # Syft exits 0 without artifacts on a malformed lockfile, so jq refuses that.
-    LOCK_DEPS="$(syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | select(.type == "python") | .name | if type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0) then . else error("invalid python artifact name in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
+    LOCK_DEPS="$(SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0) and (.name | type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0)) then select(.type == "python") | .name else error("invalid artifact record in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
     DEPS="$(jq -nc --argjson pyproject "$PYPROJECT_DEPS" --argjson lock "$LOCK_DEPS" '($pyproject + $lock) | unique')"
     # Only `dependencies` holds live values here. The other 5 fields are a valid baseline, because
     # test_opa_live_policy_allows_repo and the Linux CI job evaluate them on the repository.
@@ -63,7 +63,7 @@ sync-all:
     uv sync --locked --all-groups --no-progress
 
 sbom:
-    syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
+    SYFT_CHECK_FOR_APP_UPDATE=false syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
 
 eval-promptfoo:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share
