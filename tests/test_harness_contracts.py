@@ -24,7 +24,7 @@ from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import pytest
 import tomli
@@ -5355,14 +5355,39 @@ def test_ci_link_check_runs_the_locked_lychee(tmp_path: Path) -> None:
         assert res.returncode == status and reported in res.stdout, f"{html}: {res}"
 
 
+def _retired_manifest_fields(text: str, manifest: dict[str, Any]) -> list[str]:
+    """Return every field of the retired license gate that the text or a decoded key contains.
+
+    The text has the comments too, but it doesn't show a key that is spelled with TOML escapes.
+    """
+
+    def keys(value: object) -> list[str]:
+        if isinstance(value, dict):
+            return [*value, *keys(list(value.values()))]
+        return [key for item in value for key in keys(item)] if isinstance(value, list) else []
+
+    searched = [text, *keys(manifest)]
+    return [
+        retired
+        for retired in ("license_exceptions", "non_osi_excluded")
+        if any(retired in part for part in searched)
+    ]
+
+
 def test_manifest_policy_fields_have_the_reviewed_values() -> None:
     text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
     manifest = tomllib.loads(text)
     layers = manifest["layers"]
     assert manifest["license_policy"] == "personal_experimental_quality_first_transparency_only"
-    # Searching the text covers every table at any depth, and the comments too.
-    for retired in ("license_exceptions", "non_osi_excluded"):
-        assert retired not in text, f"Retired license gate in UPSTREAM_MANIFEST.toml: {retired}"
+    assert _retired_manifest_fields(text, manifest) == []
+    # An escaped key, one in a table inside a list, and a comment.
+    for line, retired in (
+        ('"non\\u005fosi_excluded" = ["mksglu/context-mode"]', "non_osi_excluded"),
+        ('notes = [{ "license\\u005fexceptions" = "just" }]', "license_exceptions"),
+        ("# See license_exceptions.", "license_exceptions"),
+    ):
+        broken = text.replace("[layers.L6]\n", f"[layers.L6]\n{line}\n")
+        assert _retired_manifest_fields(broken, tomllib.loads(broken)) == [retired], line
     assert layers["L0"]["license_notes"] == {
         "just": {"spdx": "CC0-1.0", "note": "public_domain_dedication_provenance_only"}
     }
@@ -5420,6 +5445,36 @@ FIREWALL_FILE_LICENSES = {
     "daytonaio/daytona": {"release_spdx": "AGPL-3.0"},
     "peernagy/LOBS5": {"code_spdx": "MIT"},
 }
+# Reviewed Python distribution names published from each firewalled repo (verified from each
+# repo's pyproject.toml/setup.py or PyPI metadata; minio/minio publishes no Python package —
+# PyPI `minio` comes from separate unarchived minio/minio-py).
+FIREWALL_PYTHON_DISTRIBUTIONS: dict[str, tuple[str, ...]] = {
+    "minio/minio": (),
+    "tensorzero/tensorzero": ("tensorzero",),
+    "microsoft/autogen": (
+        "agbench",
+        "autogen-agentchat",
+        "autogen-core",
+        "autogen-ext",
+        "autogen-test-utils",
+        "autogenstudio",
+        "component-schema-gen",
+        "magentic-one-cli",
+        "pyautogen",
+    ),
+    "daytonaio/daytona": (
+        "daytona",
+        "daytona-api-client",
+        "daytona-api-client-async",
+        "daytona-toolbox-api-client",
+        "daytona-toolbox-api-client-async",
+    ),
+    "slsa-framework/slsa-github-generator": (),
+    "slsa-framework/slsa-verifier": (),
+    "peernagy/LOBS5": ("s5",),
+    "wjdp/htmltest": (),
+    "mkdocs/mkdocs": ("mkdocs",),
+}
 FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
 
 
@@ -5445,6 +5500,7 @@ def _check_quality_firewall(manifest: dict[str, Any]) -> None:
     evidence_date = manifest["evidence_updated_at"]
     statuses = {slug: entry.get("status") for slug, entry in firewall.items()}
     assert statuses == FIREWALL_STATUS
+    assert FIREWALL_PYTHON_DISTRIBUTIONS.keys() == FIREWALL_STATUS.keys()
     for slug, status in FIREWALL_STATUS.items():
         facts = {field: value for field, value in firewall[slug].items() if field != "status"}
         licenses = FIREWALL_FILE_LICENSES.get(slug, {})
@@ -5527,18 +5583,29 @@ def test_a_broken_quality_firewall_is_refused(path: tuple[str, ...], value: obje
         _check_quality_firewall(manifest)
 
 
+def _firewalled_repos(manifest: dict[str, Any]) -> set[str]:
+    return {
+        repo.casefold()
+        for repo in manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
+    }
+
+
 def _firewalled_names(manifest: dict[str, Any]) -> set[str]:
-    repos = manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
-    return {canonicalize_name(repo.rpartition("/")[2]) for repo in repos}
+    return {canonicalize_name(repo.rpartition("/")[2]) for repo in _firewalled_repos(manifest)}
+
+
+def _firewalled_python_distributions() -> set[str]:
+    return {
+        canonicalize_name(name)
+        for dists in FIREWALL_PYTHON_DISTRIBUTIONS.values()
+        for name in dists
+    }
 
 
 def _firewalled_manifest_entries(manifest: dict[str, Any]) -> list[str]:
     """Return every winner, pin, and version in the layers that names a firewalled repo."""
     blocked_names = _firewalled_names(manifest)
-    blocked_repos = {
-        repo.casefold()
-        for repo in manifest["quality_maintenance_firewall"].keys() - {"maintenance_watch"}
-    }
+    blocked_repos = _firewalled_repos(manifest)
 
     def search(table: dict[str, Any], path: str) -> list[str]:
         hits = []
@@ -5554,44 +5621,70 @@ def _firewalled_manifest_entries(manifest: dict[str, Any]) -> list[str]:
                 entries = [key.removesuffix("_version")]
             elif isinstance(value, dict):
                 hits += search(value, f"{path}{key}.")
-            hits += [
-                f"{path}{key}: {entry}"
-                for entry in entries
-                if entry.casefold() in blocked_repos or canonicalize_name(entry) in blocked_names
-            ]
+            for entry in entries:
+                # A `mise` pin can name its GitHub repo, as in `github:owner/repo`.
+                normalized = entry.casefold().removeprefix("github:")
+                if normalized in blocked_repos or canonicalize_name(normalized) in blocked_names:
+                    hits.append(f"{path}{key}: {entry}")
         return hits
 
     return search(manifest["layers"], "")
 
 
 def _firewalled_lockfile_packages(manifest: dict[str, Any], uv_lock: dict[str, Any]) -> list[str]:
-    """Return every locked package with the name of a firewalled repo.
+    """Return every locked package that a firewalled repo publishes, or whose Git source is one.
 
     `uv lock --check` in `just check` and CI keeps the lockfile in line with `pyproject.toml`.
     """
-    blocked_names = _firewalled_names(manifest)
-    return [
-        f"uv.lock: {pkg['name']}"
-        for pkg in uv_lock.get("package", [])
-        if canonicalize_name(pkg["name"]) in blocked_names
-    ]
+    blocked_dists = _firewalled_python_distributions()
+    blocked_repos = _firewalled_repos(manifest)
+    hits = []
+    for pkg in uv_lock.get("package", []):
+        if canonicalize_name(pkg["name"]) in blocked_dists:
+            hits.append(f"uv.lock: {pkg['name']}")
+        git_url = (pkg.get("source") or {}).get("git")
+        if isinstance(git_url, str):
+            path = urlsplit(git_url).path.strip("/").removesuffix(".git").casefold()
+            if path in blocked_repos:
+                hits.append(f"uv.lock: {pkg['name']} ({git_url})")
+    return hits
+
+
+def _declared_dependency_names(pyproject: dict[str, Any]) -> list[str]:
+    """Return the name of every runtime, build, optional, and group dependency."""
+    raw_deps = list(pyproject.get("project", {}).get("dependencies", []))
+    raw_deps.extend(pyproject.get("build-system", {}).get("requires", []))
+    for grp in pyproject.get("project", {}).get("optional-dependencies", {}).values():
+        raw_deps.extend(grp)
+    for grp in pyproject.get("dependency-groups", {}).values():
+        raw_deps.extend(i for i in grp if isinstance(i, str))
+    return sorted({Requirement(item).name for item in raw_deps})
 
 
 def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    blocked_dists = _firewalled_python_distributions()
+
+    def declared() -> list[str]:
+        names = _declared_dependency_names(pyproject)
+        return [name for name in names if canonicalize_name(name) in blocked_dists]
+
     assert _firewalled_manifest_entries(manifest) == []
     assert _firewalled_lockfile_packages(manifest, uv_lock) == []
+    assert declared() == []
 
     layers = manifest["layers"]
     # A longer name and another repo of the same owner are no hits.
-    layers["L0"]["winners"] += ["squidfunk/mkdocs-material", "minio/mc"]
+    layers["L0"]["winners"] += ["squidfunk/mkdocs-material", "minio/mc", "github:minio/mc"]
     assert _firewalled_manifest_entries(manifest) == []
 
     layers["L0"]["winners"] += ["mkdocs", "microsoft/autogen"]
     layers["L0"]["pins"]["slsa_verifier"] = "2.7.1"
     layers["L5"]["tensorzero_version"] = "2026.6.0"
     layers["L6"]["observed_versions"]["htmltest"] = "0.17.0"
+    layers["L7"]["pins"]["github:slsa-framework/slsa-verifier"] = "2.7.1"
     layers["L10_L11"]["visualization_winners"].append("peernagy/LOBS5")
     # A single winner is a string, not a list.
     layers["L10_L11"]["store_winner"] = "minio/minio"
@@ -5602,19 +5695,40 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
         "L0.pins: slsa_verifier",
         "L5.tensorzero_version: tensorzero",
         "L6.observed_versions: htmltest",
+        "L7.pins: github:slsa-framework/slsa-verifier",
         "L10_L11.visualization_winners: peernagy/LOBS5",
         "L10_L11.store_winner: minio/minio",
         "L10_L11.sota_harness_vm.apt_versions: daytona",
     }
 
+    # PyPI's `minio` has the name of a firewalled repo, but it comes from minio/minio-py.
+    minio_py = "https://github.com/minio/minio-py.git"
+    uv_lock["package"] += [
+        {"name": "minio", "version": "7.2.20"},
+        {"name": "unrelated", "version": "0.1", "source": {"git": minio_py}},
+    ]
+    assert _firewalled_lockfile_packages(manifest, uv_lock) == []
+
+    lobs5 = "https://github.com/peernagy/LOBS5.git?rev=aa36029e9d348a017d00efc37c6b6dda89fab150"
     uv_lock["package"] += [
         {"name": "mkdocs", "version": "1.6.1"},
-        {"name": "slsa_verifier", "version": "1.0.0"},
+        {"name": "S5", "version": "0.1"},
+        {"name": "daytona_api_client", "version": "0.190.0"},
+        {"name": "unrelated", "version": "0.1", "source": {"git": lobs5}},
     ]
     assert _firewalled_lockfile_packages(manifest, uv_lock) == [
         "uv.lock: mkdocs",
-        "uv.lock: slsa_verifier",
+        "uv.lock: S5",
+        "uv.lock: daytona_api_client",
+        f"uv.lock: unrelated ({lobs5})",
     ]
+
+    # A build requirement is a declared dependency too.
+    requires = pyproject.setdefault("build-system", {}).setdefault("requires", [])
+    requires.append("minio>=7")
+    assert declared() == []
+    requires.append("mkdocs==1.6.1")
+    assert declared() == ["mkdocs"]
 
 
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
@@ -5942,13 +6056,7 @@ def test_opa_live_policy_allows_repo() -> None:
     opa = shutil.which("opa")
     assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
     pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
-    raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
-    for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
-        raw_deps.extend(grp)
-    for grp in pyproj.get("dependency-groups", {}).values():
-        raw_deps.extend(i for i in grp if isinstance(i, str))
-    deps = sorted({Requirement(item).name for item in raw_deps})
+    deps = _declared_dependency_names(pyproj)
 
     hosts: set[str] = set()
     ports: set[int] = set()
