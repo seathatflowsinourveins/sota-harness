@@ -37,14 +37,22 @@ AGENT_ANSWERS: dict[str, list[dict[str, object]]] = {
         {"supported": True, "quote": "The license is MIT."},
         {"supported": False, "quote": ""},
     ],
+    # The license never decides: the first two are approved with a restrictive and with no license,
+    # and the last one is refused with a permissive one.
     "pin-verifier": [
         {
             "released_at": "2026-12-15T17:00:03Z",
-            "spdx_license": "MIT",
+            "spdx_license": "BUSL-1.1",
             "approved": True,
-            "reason": "MIT is OSI-approved.",
+            "reason": "The release page of this version gives the time.",
         },
-        {"released_at": "", "spdx_license": "", "approved": False, "reason": "No license."},
+        {
+            "released_at": "2026-12-15T17:00:03Z",
+            "spdx_license": "",
+            "approved": True,
+            "reason": "The release page of this version gives the time.",
+        },
+        {"released_at": "", "spdx_license": "MIT", "approved": False, "reason": "No release time."},
     ],
     "review-triager": [
         {"severity": "P0", "file_path": "justfile", "blocking": True, "rationale": "A secret."},
@@ -291,8 +299,10 @@ def test_l3_pin_verifier_spec_uses_the_banked_gateway() -> None:
           You get a package, a version, and the text of its primary sources, such as the release
           page and the license file. Copy the release time of that version and the SPDX identifier
           of its license, or leave a field empty if the text does not give it. Approve the pin
-          only if the text gives both and the license is OSI-approved. Name the deciding fact as
-          the reason. Take facts about the package only from the given text.
+          only if the text gives the release time and shows that it comes from a primary source
+          of that version. The license is only a record, so never refuse a pin for its license
+          or for a missing one. Name the deciding fact as the reason. Take facts about the
+          package only from the given text.
         output_schema:
           type: object
           additionalProperties: false
