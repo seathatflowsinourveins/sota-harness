@@ -622,6 +622,9 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
                 }
             }
         },
+        "processors": {
+            "memory_limiter": {"check_interval": "1s", "limit_mib": 750, "spike_limit_mib": 150}
+        },
         "exporters": {
             "otlp_http/mlflow": {
                 "endpoint": "http://mlflow:5000",
@@ -631,7 +634,13 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
         },
         "service": {
             "telemetry": {"metrics": {"level": "none"}},
-            "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
+            "pipelines": {
+                "traces": {
+                    "receivers": ["otlp"],
+                    "processors": ["memory_limiter"],
+                    "exporters": ["otlp_http/mlflow"],
+                }
+            },
         },
     }
     compose = _load("observability/compose.yaml")
@@ -639,9 +648,10 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
     # Any other key could change the network, the command or the environment of the collector.
     assert set(compose) == {"name", "services", "volumes", "secrets"}
     assert set(service) == {
-        *("cap_drop", "cpus", "depends_on", "hostname", "image", "logging", "mem_limit"),
-        *("pids_limit", "ports", "read_only", "restart", "security_opt", "volumes"),
+        *("cap_drop", "cpus", "depends_on", "environment", "hostname", "image", "logging"),
+        *("mem_limit", "pids_limit", "ports", "read_only", "restart", "security_opt", "volumes"),
     }
+    assert service["environment"] == {"GOMEMLIMIT": "600MiB"}
     assert service["ports"] == [
         {"host_ip": "127.0.0.1", "published": "4317", "target": 4317},
         {"host_ip": "127.0.0.1", "published": "4318", "target": 4318},

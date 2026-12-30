@@ -384,6 +384,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ),
             "hostname": "otel-collector",
             "read_only": True,
+            "environment": {"GOMEMLIMIT": "600MiB"},
             "mem_limit": "1g",
             "cpus": 2,
             "pids_limit": 200,
@@ -552,6 +553,9 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
             }
         }
     },
+    "processors": {
+        "memory_limiter": {"check_interval": "1s", "limit_mib": 750, "spike_limit_mib": 150}
+    },
     "exporters": {
         "otlp_http/mlflow": {
             "endpoint": "http://mlflow:5000",
@@ -561,7 +565,13 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
     },
     "service": {
         "telemetry": {"metrics": {"level": "none"}},
-        "pipelines": {"traces": {"receivers": ["otlp"], "exporters": ["otlp_http/mlflow"]}},
+        "pipelines": {
+            "traces": {
+                "receivers": ["otlp"],
+                "processors": ["memory_limiter"],
+                "exporters": ["otlp_http/mlflow"],
+            }
+        },
     },
 }
 EXPECTED_GRAFANA_DATASOURCE: dict[str, Any] = {
