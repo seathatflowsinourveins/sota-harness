@@ -5308,6 +5308,11 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         r'^ *echo "(\S+)  /usr/local/bin/opa" \| sha256sum -c -$', opa[0]["run"], re.MULTILINE
     ) == [digest("opa", "linux-x64")], "OPA checksum drift"
     assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
+    zizmor_online = _load_yaml_mapping(".github/workflows/zizmor-online.yml")["jobs"]
+    assert (
+        action_inputs(zizmor_online["zizmor-online"], "zizmorcore/zizmor-action")["version"]
+        == l7["zizmor"]
+    )
     assert action_inputs(linux, "aquasecurity/trivy-action")["version"] == f"v{l7['trivy']}"
 
 
