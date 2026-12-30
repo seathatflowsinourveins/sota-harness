@@ -1324,6 +1324,19 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str
     return layer, "accepted", version, date.isoformat(), evidence_checked_utc
 
 
+def _extract_adr_title(text: str, label: str) -> str:
+    """Return the title in the `# ADR-NNNN: Title` heading that opens the body of an ADR."""
+    _, body = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
+    # Only the first line with text counts, so a heading in a comment or code block cannot match.
+    heading = next((line for line in body.split("\n") if line.strip()), "")
+    match = re.fullmatch(r"# (ADR-[0-9]{4}): (.+)", heading)
+    assert match, f"Expected a `# ADR-NNNN: Title` heading first in {label}, got {heading!r}"
+    adr_id, title = match.groups()
+    assert label.startswith(f"{adr_id}-"), f"The heading in {label} names {adr_id}"
+    assert title == title.strip() and bool(title), f"Invalid title in {label}: {title!r}"
+    return title
+
+
 def _loads_gateway_yaml_strict(text: str, label: str) -> object:
     try:
         return yaml.load(text, Loader=_GatewaySafeLoader)  # noqa: S506
@@ -1752,6 +1765,8 @@ class _TableParser(HTMLParser):
         "th": ("tr",),
         "td": ("tr",),
     }
+    # Zensical writes one of these styles on each cell of an aligned column.
+    ALIGNMENTS = ("text-align: left;", "text-align: center;", "text-align: right;")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -1765,6 +1780,15 @@ class _TableParser(HTMLParser):
         # A browser keeps the first of two equal attributes, but `dict(attrs)` keeps the last.
         names = [name for name, _ in attrs]
         assert len(names) == len(set(names)), f"Duplicate HTML attribute on <{tag}>: {attrs}"
+        if tag in self.PARENTS or self.cell:
+            # Any other attribute or style, such as `hidden`, can change what a reader sees.
+            extra = [
+                (name, value)
+                for name, value in attrs
+                if (tag, name) != ("a", "href")
+                and not (tag in ("th", "td") and name == "style" and value in self.ALIGNMENTS)
+            ]
+            assert not extra, f"Unexpected HTML attribute on <{tag}>: {extra}"
         if tag in self.PARENTS:
             assert not self.inline_stack, f"Unexpected <{tag}> inside <{self.inline_stack[-1]}>"
             parent = self.open_tags[-1] if self.open_tags else None
@@ -1849,14 +1873,33 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
 
 
 def _check_adr_catalog(catalog: str) -> None:
-    expected = [
-        (adr.name, *_validate_adr_frontmatter(adr.read_text(encoding="utf-8"), adr.name))
-        for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
-    ]
+    expected = []
+    for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")):
+        text = adr.read_text(encoding="utf-8")
+        layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
+            text, adr.name
+        )
+        title = _extract_adr_title(text, adr.name)
+        expected.append((adr.name, layer, status, version, title, date, evidence_checked_utc))
     rendered = _render_adr_catalog_rows(catalog)
+    # Zensical silently drops every cell after the seventh, so count the cells in the source too.
+    # Only a newline ends a Markdown row, but `splitlines` also splits at characters like U+2028.
+    lines = [line for line in catalog.split("\n") if re.match(r"\s*\| \[ADR-[0-9]{4}\]\(", line)]
+    assert len(lines) == 10, f"Expected exactly 10 CATALOG.md source rows, got {len(lines)}"
+    for line in lines:
+        cells = re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))
+        assert len(cells) == 7, f"Expected exactly 7 CATALOG.md cells, got {len(cells)}: {line}"
     rows = [
-        (adr.href, layer.text, status.text, version.text, date.text, evidence_checked_utc.text)
-        for adr, layer, status, version, _, date, evidence_checked_utc in rendered
+        (
+            adr.href,
+            layer.text,
+            status.text,
+            version.text,
+            title.text,
+            date.text,
+            evidence_checked_utc.text,
+        )
+        for adr, layer, status, version, title, date, evidence_checked_utc in rendered
     ]
     assert rows == expected, "CATALOG.md / ADR drift"
 
@@ -1883,8 +1926,7 @@ def _catalog_fixture() -> str:
         layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
             text, adr.name
         )
-        # Fixed plain titles, so Markdown in an ADR heading cannot change what the tests check.
-        adr_id, title = f"ADR-{idx:04d}", f"Decision {idx:02d}"
+        adr_id, title = f"ADR-{idx:04d}", _extract_adr_title(text, adr.name)
         rows.append(
             f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} | `{date}` "
             f"| `{evidence_checked_utc}` |"
@@ -1952,8 +1994,18 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (with_cell(date, date.strip("`")), "Unexpected markup"),
         (with_cell(version, version.strip("`")), "Unexpected markup"),
         (with_cell(evidence_checked_utc, evidence_checked_utc.strip("`")), "Unexpected markup"),
+        (with_cell(version, "<code hidden>1.0.0</code>"), "Unexpected HTML attribute on <code>"),
+        (with_cell(link, f"{link}{{ hidden=hidden }}"), "Unexpected HTML attribute on <a>"),
+        (
+            with_cell(status, f'{status} {{ style="display: none" }}'),
+            "Unexpected HTML attribute on <td>",
+        ),
+        (catalog.replace(row, f"{row} `2026-12-29T00:00:00Z` |"), "7 CATALOG.md cells, got 8"),
+        (catalog.replace(row, f"{row}\u2028| extra |"), "7 CATALOG.md cells, got 9"),
         (with_cell(status, "proposed"), "ADR drift"),
         (with_cell(layer, "`L8`"), "ADR drift"),
+        (with_cell(title, "Toolchain, Secrets, and Zero Self-Invention"), "ADR drift"),
+        (with_cell(date, "`2026-12-27`"), "ADR drift"),
         # No ADR ever has these two values, because versions start at 1.0.0 and times only grow.
         (with_cell(version, "`0.0.0`"), "ADR drift"),
         (with_cell(evidence_checked_utc, "`2026-12-29T00:00:00Z`"), "ADR drift"),
@@ -1986,7 +2038,8 @@ def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
 
 def test_adr_catalog_decodes_character_references() -> None:
     catalog = _catalog_fixture()
-    title = "Decision 09"
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0009-*.md"))
+    title = _extract_adr_title(adr.read_text(encoding="utf-8"), adr.name)
     assert catalog.count(title) == 1
     escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
     assert _render_adr_catalog_rows(escaped)[8][4].text == "Logs & Docs \u2014 <strict>"
