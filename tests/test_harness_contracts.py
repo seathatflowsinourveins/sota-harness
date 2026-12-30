@@ -19,11 +19,13 @@ import sys
 import tempfile
 import textwrap
 import tomllib
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Sequence
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
+from unittest import mock
 from urllib.parse import urlparse
 
 import pytest
@@ -32,6 +34,7 @@ import yaml
 import yaml.resolver
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from markdown.extensions.tables import TableProcessor
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from zensical.config import parse_config
@@ -1014,6 +1017,13 @@ LEGACY_PROSE_RE = re.compile(
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
+# Any blank lines, then the heading that opens the text: `# Title` or a title over `===` or `---`.
+OPENING_HEADING_RE = re.compile(
+    r"((?:[ \t]*\n)*) {0,3}(?:#{1,6}[^\n]*|\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*(?=\n|\Z))"
+)
+# `[0-9]` instead of `\d`, which also matches the digits of other scripts.
+ADR_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+ADR_UTC_TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 REQUIRED_MADR_SECTIONS = (
     "## Context and Problem Statement",
     "## Considered Options",
@@ -1289,13 +1299,14 @@ def _parse_frontmatter(
     return meta, body
 
 
-def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
-    """Return the layer, status, and ISO date of an ADR with valid frontmatter."""
+def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str, str]:
+    """Return the layer, status, version, ISO date, and evidence check time of a valid ADR."""
     metadata, _ = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
-    assert set(metadata) == {"status", "date", "layer"}, (
+    assert set(metadata) == {"status", "version", "date", "evidence_checked_utc", "layer"}, (
         f"Unexpected frontmatter keys in {label}: {sorted(map(str, metadata))}"
     )
     status, layer, date = metadata["status"], metadata["layer"], metadata.get("date")
+    version, evidence_checked_utc = metadata["version"], metadata["evidence_checked_utc"]
     assert status == "accepted", f"Status is not accepted in {label}: {status!r}"
     assert isinstance(layer, str) and layer.strip() == layer and bool(layer), (
         f"Invalid layer in {label}: {layer!r}"
@@ -1305,7 +1316,91 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str]:
     assert type(date) is datetime.date, (
         f"Expected one YYYY-MM-DD date in the frontmatter of {label}, got {date!r}"
     )
-    return layer, "accepted", date.isoformat()
+    # YAML reads `1.0` as a float and `123` as an integer.
+    assert type(version) is str and ADR_VERSION_RE.fullmatch(version), (
+        f"Expected one MAJOR.MINOR.PATCH version in {label}, got {version!r}"
+    )
+    assert type(evidence_checked_utc) is str and ADR_UTC_TIME_RE.fullmatch(evidence_checked_utc), (
+        f"Expected one YYYY-MM-DDTHH:MM:SSZ time in {label}, got {evidence_checked_utc!r}"
+    )
+    # The pattern alone would accept a time that does not exist, such as February 30 or hour 24.
+    try:
+        datetime.datetime.fromisoformat(evidence_checked_utc)
+    except ValueError as exc:
+        raise ValueError(f"{exc} in {label}") from exc
+    return layer, "accepted", version, date.isoformat(), evidence_checked_utc
+
+
+def _render_adr_page(markdown: str, name: str) -> str:
+    """Return the HTML that Zensical renders for one page in docs/adrs."""
+    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
+    # Each pytest-xdist worker is a separate process, and only this function uses that global.
+    parse_config(str(REPO_ROOT / "zensical.toml"))
+    return render(markdown, f"adrs/{name}", f"adrs/{name.removesuffix('.md')}.html")["content"]
+
+
+class _TokenParser(HTMLParser):
+    """List every tag, comment, and run of decoded text in rendered HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tokens: list[tuple[str, Any]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tokens.append((f"<{tag}>", attrs))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.tokens.append((f"</{tag}>", None))
+
+    def handle_comment(self, data: str) -> None:
+        self.tokens.append(("comment", data))
+
+    def handle_data(self, data: str) -> None:
+        self.tokens.append(("text", data))
+
+
+def _has_invalid_title_chars(title: str) -> bool:
+    """Return whether a title has a character of Unicode category C, or none outside category Z."""
+    # C is control, format (such as a zero-width space), surrogate, private-use, and unassigned
+    # characters. Z is spaces and other separators.
+    categories = {unicodedata.category(char)[0] for char in title}
+    return "C" in categories or categories <= {"Z"}
+
+
+# Cached, because rendering an ADR is slow and one test compares all ten with dozens of catalogs.
+@functools.cache
+def _extract_adr_title(text: str, label: str) -> str:
+    """Return the title that a reader sees in the `ADR-NNNN: Title` heading that opens an ADR."""
+    _, body = _parse_frontmatter(text, label, loader=_AdrFrontmatterSafeLoader)
+    html = _render_adr_page(body, label)
+    parser = _TokenParser()
+    parser.feed(html)
+    parser.close()
+    kinds = [kind for kind, _ in parser.tokens]
+    count = kinds.count("<h1>")
+    assert count == 1, f"Expected exactly 1 <h1> in {label}, got {count}"
+    # Zensical ends each heading with a link to it. No other tag may be in the heading or before it.
+    assert kinds[:6] == ["<h1>", "text", "<a>", "text", "</a>", "</h1>"], (
+        f"Expected a plain text heading first in {label}, got {parser.tokens[:6]}"
+    )
+    # `HTMLParser` lowercases every tag name, but Zensical's `partials/content.html` adds a second
+    # title to each page that has no lowercase `<h1`.
+    assert html.startswith("<h1 "), f"Expected `<h1 ` first in {label}, got {html[:80]!r}"
+    (_, attrs), (_, heading), (_, link), (_, sign) = parser.tokens[:4]
+    # Any other attribute, such as `hidden`, can change what a reader sees.
+    assert [name for name, _ in attrs] == ["id"], (
+        f"Unexpected HTML attribute on <h1> in {label}: {attrs}"
+    )
+    permalink = [("class", "headerlink"), ("href", f"#{attrs[0][1]}"), ("title", "Permanent link")]
+    assert (link, sign) == (permalink, "\u00b6"), f"Unexpected link in {label}: {link} {sign!r}"
+    match = re.fullmatch(r"(ADR-[0-9]{4}): (.+)", heading)
+    assert match, f"Expected an `ADR-NNNN: Title` heading in {label}, got {heading!r}"
+    adr_id, title = match.groups()
+    assert label.startswith(f"{adr_id}-"), f"The heading in {label} names {adr_id}"
+    assert title == title.strip() and not _has_invalid_title_chars(title), (
+        f"Invalid title in {label}: {title!r}"
+    )
+    return title
 
 
 def _loads_gateway_yaml_strict(text: str, label: str) -> object:
@@ -1736,6 +1831,8 @@ class _TableParser(HTMLParser):
         "th": ("tr",),
         "td": ("tr",),
     }
+    # Zensical writes one of these styles on each cell of an aligned column.
+    ALIGNMENTS = ("text-align: left;", "text-align: center;", "text-align: right;")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -1749,6 +1846,15 @@ class _TableParser(HTMLParser):
         # A browser keeps the first of two equal attributes, but `dict(attrs)` keeps the last.
         names = [name for name, _ in attrs]
         assert len(names) == len(set(names)), f"Duplicate HTML attribute on <{tag}>: {attrs}"
+        if tag in self.PARENTS or self.cell:
+            # Any other attribute or style, such as `hidden`, can change what a reader sees.
+            extra = [
+                (name, value)
+                for name, value in attrs
+                if (tag, name) != ("a", "href")
+                and not (tag in ("th", "td") and name == "style" and value in self.ALIGNMENTS)
+            ]
+            assert not extra, f"Unexpected HTML attribute on <{tag}>: {extra}"
         if tag in self.PARENTS:
             assert not self.inline_stack, f"Unexpected <{tag}> inside <{self.inline_stack[-1]}>"
             parent = self.open_tags[-1] if self.open_tags else None
@@ -1795,23 +1901,33 @@ class _TableParser(HTMLParser):
 
 def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
     """Return the body rows of the one table that Zensical renders from CATALOG.md."""
-    # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and no other test uses that global.
-    parse_config(str(REPO_ROOT / "zensical.toml"))
+    build_row = TableProcessor._build_row
+    seen_rows: list[tuple[int, int, str]] = []
+
+    def record_row(
+        self: TableProcessor, row: str, parent: Any, align: Sequence[str | None]
+    ) -> None:
+        cells = self._split_row(row)
+        seen_rows.append((len(cells), len(align), row))
+        build_row(self, row, parent, align)
+
+    with mock.patch.object(TableProcessor, "_build_row", record_row):
+        html = _render_adr_page(catalog, "CATALOG.md")
     parser = _TableParser()
-    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
+    parser.feed(html)
     # With `convert_charrefs`, the parser holds back trailing text until it is closed.
     parser.close()
     assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
     assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
     head, body = parser.rows["thead"], parser.rows["tbody"]
+    columns = ("ID", "Layer", "Status", "Version", "Title", "Date", "Evidence Checked (UTC)")
     assert [[(cell.tag, cell.opened_tags, cell.parts) for cell in row] for row in head] == [
-        [("th", [], [((), name)]) for name in ("ID", "Layer", "Status", "Title", "Date")]
+        [("th", [], [((), name)]) for name in columns]
     ], f"Unexpected CATALOG.md table header: {head}"
     assert len(body) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(body)}"
     for row in body:
-        assert [cell.tag for cell in row] == ["td"] * 5, f"Malformed CATALOG.md row: {row}"
-        adr, layer, status, title, date = row
+        assert [cell.tag for cell in row] == ["td"] * 7, f"Malformed CATALOG.md row: {row}"
+        adr, layer, status, version, title, date, evidence_checked_utc = row
         assert (
             adr.is_only("a")
             and re.fullmatch(r"ADR-[0-9]{4}", adr.text)
@@ -1820,20 +1936,44 @@ def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
         ), f"CATALOG.md ID / link mismatch: {adr}"
         # Text alone would hide markup that changes the meaning, such as a struck-through status.
         assert (
-            layer.is_only("code") and status.is_only() and title.is_only() and date.is_only("code")
+            layer.is_only("code")
+            and status.is_only()
+            and version.is_only("code")
+            and title.is_only()
+            and date.is_only("code")
+            and evidence_checked_utc.is_only("code")
         ), f"Unexpected markup in CATALOG.md row: {row}"
-        assert title.text.strip(), f"Empty CATALOG.md title: {row}"
+        assert not _has_invalid_title_chars(title.text), f"Empty or invalid CATALOG.md title: {row}"
+    # Zensical drops every cell after the seventh, so the HTML alone cannot show an extra one.
+    assert seen_rows, "Expected a Markdown table in CATALOG.md, got only HTML"
+    for cell_count, align_count, row in seen_rows:
+        assert cell_count == 7 and align_count == 7, (
+            f"Expected exactly 7 CATALOG.md cells, got {cell_count} (align {align_count}): {row!r}"
+        )
     return body
 
 
 def _check_adr_catalog(catalog: str) -> None:
-    expected = [
-        (adr.name, *_validate_adr_frontmatter(adr.read_text(encoding="utf-8"), adr.name))
-        for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
-    ]
+    expected = []
+    for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")):
+        text = adr.read_text(encoding="utf-8")
+        layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
+            text, adr.name
+        )
+        title = _extract_adr_title(text, adr.name)
+        expected.append((adr.name, layer, status, version, title, date, evidence_checked_utc))
+    rendered = _render_adr_catalog_rows(catalog)
     rows = [
-        (adr.href, layer.text, status.text, date.text)
-        for adr, layer, status, _, date in _render_adr_catalog_rows(catalog)
+        (
+            adr.href,
+            layer.text,
+            status.text,
+            version.text,
+            title.text,
+            date.text,
+            evidence_checked_utc.text,
+        )
+        for adr, layer, status, version, title, date, evidence_checked_utc in rendered
     ]
     assert rows == expected, "CATALOG.md / ADR drift"
 
@@ -1857,12 +1997,54 @@ def _catalog_fixture() -> str:
     rows = []
     for idx, adr in enumerate(sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")), start=1):
         text = adr.read_text(encoding="utf-8")
-        layer, status, date = _validate_adr_frontmatter(text, adr.name)
-        # Fixed plain titles, so Markdown in an ADR heading cannot change what the tests check.
-        adr_id, title = f"ADR-{idx:04d}", f"Decision {idx:02d}"
-        rows.append(f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | {title} | `{date}` |")
-    header = "| ID | Layer | Status | Title | Date |\n| :--- | :--- | :--- | :--- | :--- |"
+        layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
+            text, adr.name
+        )
+        adr_id, title = f"ADR-{idx:04d}", _extract_adr_title(text, adr.name)
+        # Escaped, so a character like `<` or `|` in a title cannot change what the tests check.
+        title = re.sub(r"[^A-Za-z0-9 ,-]", lambda found: f"&#{ord(found[0])};", title)
+        rows.append(
+            f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} | `{date}` "
+            f"| `{evidence_checked_utc}` |"
+        )
+    header = (
+        "| ID | Layer | Status | Version | Title | Date | Evidence Checked (UTC) |\n"
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
+    )
     return "\n".join(("# ADR Catalog\n\nOne row for each ADR.\n", header, *rows))
+
+
+def _replace_catalog_cell(catalog: str, adr_id: str, col_index: int, new_cell: str) -> str:
+    """Replace one cell in the row of one ADR, and keep every other cell and line."""
+    lines = catalog.split("\n")
+    found = [idx for idx, line in enumerate(lines) if line.startswith(f"| [{adr_id}]")]
+    assert len(found) == 1, f"Expected exactly 1 {adr_id} row, got {len(found)}"
+    cells = lines[found[0]].removeprefix("|").removesuffix("|").split("|")
+    assert len(cells) == 7 and 0 <= col_index < 7, (
+        f"Expected cell {col_index} of exactly 7 in the {adr_id} row, got {len(cells)} cells"
+    )
+    cells[col_index] = f" {new_cell} "
+    lines[found[0]] = f"|{'|'.join(cells)}|"
+    return "\n".join(lines)
+
+
+def _replace_opening_adr_heading(text: str, new_heading: str) -> str:
+    """Replace the heading that opens an ADR, whatever its Markdown style, and keep the rest."""
+    match = FRONTMATTER_RE.fullmatch(text)
+    assert match, f"Expected YAML frontmatter, got {text[:80]!r}"
+    body = match[2]
+    heading = OPENING_HEADING_RE.match(body)
+    assert heading, f"Expected an opening heading after the frontmatter, got {body[:80]!r}"
+    return f"{text[: match.start(2)]}{heading[1]}{new_heading}{body[heading.end() :]}"
+
+
+@pytest.fixture
+def adr_0009(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point REPO_ROOT at a copy of the ADRs, and return the path of its ADR-0009."""
+    shutil.copy(REPO_ROOT / "zensical.toml", tmp_path)
+    shutil.copytree(REPO_ROOT / "docs" / "adrs", tmp_path / "docs" / "adrs")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    return next((tmp_path / "docs" / "adrs").glob("ADR-0009-*.md"))
 
 
 def test_adr_catalog_accepts_a_footer_paragraph() -> None:
@@ -1871,12 +2053,42 @@ def test_adr_catalog_accepts_a_footer_paragraph() -> None:
     _check_adr_catalog(f"{fixture}\n\nDates are UTC.\n")
 
 
+def test_adr_catalog_accepts_equivalent_markdown() -> None:
+    fixture = _catalog_fixture()
+    icon = fixture.replace("One row", ":material-check: One<br>row")
+    assert "<path " in _render_adr_page(icon, "CATALOG.md")
+    for same in (
+        fixture.replace("| [ADR-0001]", "|  [ADR-0001]"),
+        fixture.replace("| [ADR-0001]", "[ADR-0001]"),
+        f"{fixture}  ",
+        icon,
+    ):
+        assert same != fixture
+        _check_adr_catalog(same)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<ul><li>Date<li>Version</ul>",
+        '<svg viewBox="0 0 8 8"><g><path d="M0 0L8 8"/></g></svg>',
+        "<svg><line/></svg>",
+    ],
+)
+def test_adr_catalog_accepts_html_before_the_table(html: str) -> None:
+    catalog = _catalog_fixture().replace("\n\n| ID |", f"\n\n{html}\n\n| ID |")
+    assert html in _render_adr_page(catalog, "CATALOG.md")
+    _check_adr_catalog(catalog)
+
+
 def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
     catalog = _catalog_fixture()
     intro, table = catalog.split("\n\n| ID |")
     table = f"| ID |{table}"
     row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
-    link, layer, status, title, date = (cell.strip() for cell in row.strip("|").split("|"))
+    link, layer, status, version, title, date, evidence_checked_utc = (
+        cell.strip() for cell in row.strip("|").split("|")
+    )
     href = link.partition("(")[2].removesuffix(")")
     duplicate = "  " + row.replace("| accepted |", "| proposed |")
     assert "| proposed |" in duplicate
@@ -1896,6 +2108,16 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
         (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
         (catalog.replace("| Status |", "| ~~Status~~ |"), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| SemVer |"), "Unexpected CATALOG.md table header"),
+        (catalog.replace("| Version |", "| `Version` |"), "Unexpected CATALOG.md table header"),
+        (
+            catalog.replace("| Evidence Checked (UTC) |", "| Evidence Checked |"),
+            "Unexpected CATALOG.md table header",
+        ),
+        (
+            catalog.replace("| Evidence Checked (UTC) |", "| ~~Evidence Checked (UTC)~~ |"),
+            "Unexpected CATALOG.md table header",
+        ),
         (with_cell(link, f"see {link}"), "ID / link mismatch"),
         (with_cell(link, link.replace("[ADR-0009]", "[ADR-0008]")), "ID / link mismatch"),
         (
@@ -1907,8 +2129,37 @@ def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
         (with_cell(status, f"{status}<span></span>"), "Unexpected markup"),
         (with_cell(title, f"~~{title}~~"), "Unexpected markup"),
         (with_cell(date, date.strip("`")), "Unexpected markup"),
+        (with_cell(version, version.strip("`")), "Unexpected markup"),
+        (with_cell(evidence_checked_utc, evidence_checked_utc.strip("`")), "Unexpected markup"),
+        (with_cell(version, "<code hidden>1.0.0</code>"), "Unexpected HTML attribute on <code>"),
+        (with_cell(link, f"{link}{{ hidden=hidden }}"), "Unexpected HTML attribute on <a>"),
+        (
+            with_cell(status, f'{status} {{ style="display: none" }}'),
+            "Unexpected HTML attribute on <td>",
+        ),
+        (catalog.replace(row, f"{row} `2026-12-29T00:00:00Z` |"), "7 CATALOG.md cells, got 8"),
+        (catalog.replace(row, f"{row}\u2028| extra |"), "7 CATALOG.md cells, got 9"),
+        # These characters are invisible, but one after the last `|` makes an eighth cell.
+        *(
+            (catalog.replace(row, f"{row}{space}"), "7 CATALOG.md cells, got 8")
+            for space in ("\u00a0", "\u2028", "\u2009")
+        ),
+        # An intact copy of a broken row in a code block must not count instead of that row.
+        *(
+            (
+                f"{catalog.replace(row, f'{start}{row[2:]} extra |')}\n\n```\n{row}\n```\n",
+                "7 CATALOG.md cells, got 8",
+            )
+            for start in ("|  ", "")
+        ),
+        (_render_adr_page(catalog, "CATALOG.md"), "Expected a Markdown table"),
         (with_cell(status, "proposed"), "ADR drift"),
         (with_cell(layer, "`L8`"), "ADR drift"),
+        (with_cell(title, "Toolchain, Secrets, and Zero Self-Invention"), "ADR drift"),
+        (with_cell(date, "`2026-12-27`"), "ADR drift"),
+        # No ADR ever has these two values, because versions start at 1.0.0 and times only grow.
+        (with_cell(version, "`0.0.0`"), "ADR drift"),
+        (with_cell(evidence_checked_utc, "`2026-12-29T00:00:00Z`"), "ADR drift"),
     ):
         assert broken != catalog
         with pytest.raises(AssertionError, match=error):
@@ -1937,20 +2188,148 @@ def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
 
 
 def test_adr_catalog_decodes_character_references() -> None:
+    entities = "Logs &amp; Docs &#8212; &lt;strict&gt;"
+    escaped = _replace_catalog_cell(_catalog_fixture(), "ADR-0009", 4, entities)
+    assert _render_adr_catalog_rows(escaped)[8][4].text == "Logs & Docs \u2014 <strict>"
+
+
+def test_adr_title_uses_rendered_heading(adr_0009: Path) -> None:
     catalog = _catalog_fixture()
-    title = "Decision 09"
-    assert catalog.count(title) == 1
-    escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
-    assert _render_adr_catalog_rows(escaped)[8][3].text == "Logs & Docs \u2014 <strict>"
+    text = adr_0009.read_text(encoding="utf-8")
+    entities = "Logs &amp; Docs &#8212; &lt;strict&gt;"
+    for heading, title, cell, drifts in (
+        # Zensical drops a `#` at the end of a heading, but not at the end of a table cell.
+        ("Observability with C#", "Observability with C", "Observability with C#", True),
+        ("Observability with C#", "Observability with C", "Observability with C", False),
+        (r"Observability with C\#", "Observability with C#", "Observability with C#", False),
+        (entities, "Logs & Docs \u2014 <strict>", entities, False),
+    ):
+        changed = _replace_opening_adr_heading(text, f"# ADR-0009: {heading}")
+        adr_0009.write_text(changed, encoding="utf-8")
+        assert _extract_adr_title(changed, adr_0009.name) == title
+        expected = pytest.raises(AssertionError, match="ADR drift")
+        with expected if drifts else contextlib.nullcontext():
+            _check_adr_catalog(_replace_catalog_cell(catalog, "ADR-0009", 4, cell))
+    # The other tests use this fixture, so it must stay valid for a title with special characters.
+    _check_adr_catalog(_catalog_fixture())
 
 
-VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n\n# ADR\n"
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        # The header cell `Evidence Checked (UTC)` starts with this title.
+        ("# ADR-0009: Evidence", "Evidence"),
+        ("#  ADR-0009: Observability", "Observability"),
+        ("ADR-0009: Observability\n=======================", "Observability"),
+    ],
+    ids=["title-in-table-header", "two-spaces", "setext"],
+)
+def test_adr_title_checks_accept_any_valid_heading(
+    heading: str, title: str, adr_0009: Path
+) -> None:
+    catalog = _replace_catalog_cell(_catalog_fixture(), "ADR-0009", 4, title)
+    text = adr_0009.read_text(encoding="utf-8")
+    changed = _replace_opening_adr_heading(text, heading)
+    adr_0009.write_text(changed, encoding="utf-8")
+    assert _extract_adr_title(changed, adr_0009.name) == title
+    _check_adr_catalog(catalog)
+    references = "".join(f"&#{ord(char)};" for char in title)
+    escaped = _replace_catalog_cell(catalog, "ADR-0009", 4, references)
+    assert "| Evidence Checked (UTC) |" in escaped
+    _check_adr_catalog(escaped)
+    # The result of a replacement must not depend on the heading or the title that it replaces.
+    other = "# ADR-0009: Logs"
+    assert _replace_opening_adr_heading(changed, other) == _replace_opening_adr_heading(text, other)
+    with pytest.raises(AssertionError, match="ADR drift"):
+        _check_adr_catalog(_replace_catalog_cell(catalog, "ADR-0009", 4, "Logs"))
+
+
+def test_opening_adr_heading_is_replaced_in_any_style() -> None:
+    frontmatter, rest = "---\nlayer: '# Old'\n---\n", "\n\n# Old\n\nOld\n===\n"
+    for blank in ("", "\n", " \n\n"):
+        for old in ("# Old", "#Old", "#  Old ##", "   # Old", "Old\n===", "Old\n---"):
+            changed = _replace_opening_adr_heading(f"{frontmatter}{blank}{old}{rest}", "# New")
+            assert changed == f"{frontmatter}{blank}# New{rest}"
+    for body in ("", "\nOld\n\n# Old\n", "    # Old\n", "```\n# Old\n```\n"):
+        with pytest.raises(AssertionError, match="Expected an opening heading"):
+            _replace_opening_adr_heading(f"{frontmatter}{body}", "# New")
+
+
+@pytest.mark.parametrize("title", ["\u200b", "Obs\u200bervability"])
+def test_adr_title_with_an_invisible_character_is_refused(title: str, adr_0009: Path) -> None:
+    catalog = _replace_catalog_cell(_catalog_fixture(), "ADR-0009", 4, title)
+    with pytest.raises(AssertionError, match="Empty or invalid CATALOG.md title"):
+        _render_adr_catalog_rows(catalog)
+    text = adr_0009.read_text(encoding="utf-8")
+    changed = _replace_opening_adr_heading(text, f"# ADR-0009: {title}")
+    adr_0009.write_text(changed, encoding="utf-8")
+    # The heading and the cell are equal, so the drift check alone would accept them.
+    with pytest.raises(AssertionError, match="Invalid title"):
+        _check_adr_catalog(catalog)
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ("Observability\n", "exactly 1 <h1> .* got 0"),
+        ("<!--\n# ADR-0009: Observability\n-->\n", "exactly 1 <h1> .* got 0"),
+        ("```\n# ADR-0009: Observability\n```\n", "exactly 1 <h1> .* got 0"),
+        ("# ADR-0009: Observability\n\n# ADR-0009: Observability\n", "exactly 1 <h1> .* got 2"),
+        ("Draft\n\n# ADR-0009: Observability\n", "Expected a plain text heading first"),
+        (
+            '<div markdown="1" hidden>\n\n# ADR-0009: Observability\n\n</div>\n',
+            "Expected a plain text heading first",
+        ),
+        ("# ADR-0009: ~~Observability~~\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability<br>\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability<!-- x -->\n", "Expected a plain text heading first"),
+        ("# ADR-0009: Observability { hidden }\n", "Unexpected HTML attribute on <h1>"),
+        (
+            '<h1 id="a" id="b">ADR-0009: Observability<a class="headerlink" href="#a" '
+            'title="Permanent link">&para;</a></h1>\n',
+            "Unexpected HTML attribute on <h1>",
+        ),
+        (
+            '<H1 id="a">ADR-0009: Observability<a class="headerlink" href="#a" '
+            'title="Permanent link">&para;</a></H1>\n',
+            "Expected `<h1 ` first",
+        ),
+        (
+            '<h1 id="a">ADR-0009: Observability<a class="headerlink" href="#a" '
+            'title="Permanent link"> and Docs</a></h1>\n',
+            "Unexpected link",
+        ),
+        (
+            '<h1 id="a">ADR-0009: Observability<a class="headerlink" href="#a" hidden '
+            'title="Permanent link">&para;</a></h1>\n',
+            "Unexpected link",
+        ),
+        ("# Observability\n", "Expected an `ADR-NNNN: Title` heading"),
+        ("# ADR-0008: Observability\n", "names ADR-0008"),
+        ("# ADR-0009: Observability&nbsp;\n", "Invalid title"),
+        ("# ADR-0009: \u200b\n", "Invalid title"),
+        ("# ADR-0009: Obs\u200bervability\n", "Invalid title"),
+    ],
+)
+def test_malformed_adr_heading_is_refused(body: str, error: str) -> None:
+    text = f"---\n{ADR_FRONTMATTER_LINES}---\n\n{body}"
+    with pytest.raises(AssertionError, match=error):
+        _extract_adr_title(text, "ADR-0009-test.md")
+
+
+ADR_FRONTMATTER_LINES = (
+    'status: accepted\nversion: "1.0.0"\ndate: 2026-12-23\n'
+    'evidence_checked_utc: "2026-12-23T01:02:03Z"\nlayer: L0\n'
+)
+VALID_ADR_FRONTMATTER = f"---\n{ADR_FRONTMATTER_LINES}---\n\n# ADR\n"
 
 
 @pytest.mark.parametrize(
     ("old", "new", "error"),
     [
         ("status: accepted\n", "", "Unexpected frontmatter keys"),
+        ('version: "1.0.0"\n', "", "Unexpected frontmatter keys"),
+        ('evidence_checked_utc: "2026-12-23T01:02:03Z"\n', "", "Unexpected frontmatter keys"),
         ("status: accepted", "status: proposed", "Status is not accepted"),
         ("layer: L0", 'layer: ""', "Invalid layer"),
         ("layer: L0", "layer:", "Invalid layer"),
@@ -1964,28 +2343,101 @@ VALID_ADR_FRONTMATTER = "---\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---
         ("date: 2026-12-23", 'date: !!timestamp "2026-12-23"', "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-02-30", "day .* in ADR-test.md"),
         ("date: 2026-12-23", "date: 2026-12-23\ndate: 2026-12-23", "Duplicate YAML mapping key"),
-        ("status: accepted\ndate: 2026-12-23\nlayer: L0\n", "", "Empty or misclosed"),
+        ('"1.0.0"', '"1.0.0"\nversion: "1.0.0"', "Duplicate YAML mapping key"),
+        (
+            '"2026-12-23T01:02:03Z"',
+            '"2026-12-23T01:02:03Z"\nevidence_checked_utc: "2026-12-23T01:02:03Z"',
+            "Duplicate YAML mapping key",
+        ),
+        *(
+            ('"1.0.0"', version, "Expected one MAJOR.MINOR.PATCH version")
+            for version in (
+                "",
+                "123",
+                "1.0",
+                '""',
+                '"1.0"',
+                '"1.0.0.0"',
+                "v1.0.0",
+                '"v1.0.0"',
+                '"01.0.0"',
+                '"1.00.0"',
+                '"1.0.00"',
+                '"1.0.0-rc.1"',
+                '"1.0.0+build"',
+                '" 1.0.0"',
+                r'"1.0.0\n"',
+                '"\u0661.0.0"',
+            )
+        ),
+        *(
+            ('"2026-12-23T01:02:03Z"', time, "Expected one YYYY-MM-DDTHH:MM:SSZ time")
+            for time in (
+                "",
+                "2026-12-23",
+                '""',
+                '"2026-12-23"',
+                '"2026-12-23T01:02Z"',
+                '"2026-12-23T01:02:03"',
+                '"2026-12-23 01:02:03Z"',
+                '"2026-12-23t01:02:03z"',
+                '"2026-12-23T01:02:03.000Z"',
+                '"2026-12-23T01:02:03+00:00"',
+                '"2026-12-23T01:02:03+05:00"',
+                '"2026-12-23T01:02:03-05:00"',
+                r'"2026-12-23T01:02:03Z\n"',
+                '"\uff12026-12-23T01:02:03Z"',
+            )
+        ),
+        # YAML reads these two as timestamps, so the loader refuses them before any other check.
+        *(
+            ('"2026-12-23T01:02:03Z"', time, "Expected one YYYY-MM-DD date")
+            for time in ("2026-12-23T01:02:03Z", '!!timestamp "2026-12-23T01:02:03Z"')
+        ),
+        ('"2026-12-23T01:02:03Z"', '"2026-02-29T00:00:00Z"', "day .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-02-30T00:00:00Z"', "day .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-12-23T24:00:00Z"', "hour .* in ADR-test.md"),
+        ('"2026-12-23T01:02:03Z"', '"2026-12-23T23:59:60Z"', "second .* in ADR-test.md"),
+        (ADR_FRONTMATTER_LINES, "", "Empty or misclosed"),
         ("---\nstatus", "status", "Missing YAML frontmatter"),
     ],
 )
 def test_malformed_adr_frontmatter_is_refused(old: str, new: str, error: str) -> None:
     assert VALID_ADR_FRONTMATTER.count(old) == 1
     # The body repeats valid lines, so a check that searches the whole file would accept them.
-    body = "\nstatus: accepted\ndate: 2026-12-23\nlayer: L0\n---\n"
+    body = f"\n{ADR_FRONTMATTER_LINES}---\n"
     text = VALID_ADR_FRONTMATTER.replace(old, new) + body
     with pytest.raises((AssertionError, ValueError), match=error):
         _validate_adr_frontmatter(text, "ADR-test.md")
 
 
 def test_valid_adr_frontmatter_spellings_are_accepted(tmp_path: Path) -> None:
-    expected = ("L0", "accepted", "2026-12-23")
+    expected = ("L0", "accepted", "1.0.0", "2026-12-23", "2026-12-23T01:02:03Z")
     quoted = VALID_ADR_FRONTMATTER.replace("status: accepted", 'status: "accepted"')
-    commented = VALID_ADR_FRONTMATTER.replace("2026-12-23", "2026-12-23 # decision day")
+    single_quoted = VALID_ADR_FRONTMATTER.replace('"', "'")
+    commented_date = VALID_ADR_FRONTMATTER.replace("2026-12-23\n", "2026-12-23 # decision day\n")
+    commented_check = VALID_ADR_FRONTMATTER.replace('03Z"\n', '03Z" # last check\n')
     crlf = tmp_path / "ADR-crlf.md"
     crlf.write_bytes(VALID_ADR_FRONTMATTER.replace("\n", "\r\n").encode())
     # `read_text` normalizes the line endings, as it does for the tracked ADRs.
-    for text in (VALID_ADR_FRONTMATTER, quoted, commented, crlf.read_text(encoding="utf-8")):
+    for text in (
+        VALID_ADR_FRONTMATTER,
+        quoted,
+        single_quoted,
+        commented_date,
+        commented_check,
+        crlf.read_text(encoding="utf-8"),
+    ):
         assert _validate_adr_frontmatter(text, "ADR-test.md") == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("1.0.0", "0.10.20"), ("2026-12-23T01:02:03Z", "2024-02-29T23:59:59Z")],
+)
+def test_other_valid_adr_versions_and_times_are_accepted(old: str, new: str) -> None:
+    text = VALID_ADR_FRONTMATTER.replace(old, new)
+    assert new in _validate_adr_frontmatter(text, "ADR-test.md")
 
 
 def _nav_entries(node: object) -> list[str]:
