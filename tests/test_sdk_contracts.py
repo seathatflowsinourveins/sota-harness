@@ -277,6 +277,7 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
           timeout: 300
           # By default, the client repeats a request up to twice after errors such as 429 or 500.
           max_retries: 0
+          max_tokens: 8192
         retries: 1
     """
     path = _reviewed_config("agents/claim-checker.yaml", reviewed)
@@ -316,6 +317,7 @@ def test_l3_pin_verifier_spec_uses_the_banked_gateway() -> None:
           timeout: 300
           # By default, the client repeats a request up to twice after errors such as 429 or 500.
           max_retries: 0
+          max_tokens: 8192
         retries: 1
     """
     path = _reviewed_config("agents/pin-verifier.yaml", reviewed)
@@ -353,6 +355,7 @@ def test_l3_review_triager_spec_uses_the_banked_gateway() -> None:
           timeout: 300
           # By default, the client repeats a request up to twice after errors such as 429 or 500.
           max_retries: 0
+          max_tokens: 8192
         retries: 1
     """
     path = _reviewed_config("agents/review-triager.yaml", reviewed)
@@ -379,7 +382,7 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     }
     # Compared as JSON text, because Python treats False == 0 and True == 1.
     limits = json.dumps([spec["retries"], spec["model_settings"]], sort_keys=True)
-    assert limits == '[1, {"max_retries": 0, "timeout": 300}]'
+    assert limits == '[1, {"max_retries": 0, "max_tokens": 8192, "timeout": 300}]'
     code = """
         import json, os, sys
         import httpx2
@@ -391,8 +394,14 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
                 raise RuntimeError(f"Unexpected network access: {event}")
 
         async def answer_500(transport, request):
-            tools = json.loads(request.content)["tools"]
-            sent.append([str(request.url), request.extensions["timeout"]["read"], tools])
+            body = json.loads(request.content)
+            sent.append([
+                str(request.url),
+                request.extensions["timeout"]["read"],
+                body["tools"],
+                body.get("max_completion_tokens"),
+                "max_tokens" in body,
+            ])
             return httpx2.Response(500)
 
         os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
@@ -412,10 +421,12 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     """
     requests = json.loads(_run_isolated(code, str(CONFIGS / f"agents/{name}.yaml")))
     assert len(requests) == 1
-    [[url, read_timeout, [tool]]] = requests
+    [[url, read_timeout, [tool], max_completion_tokens, has_max_tokens]] = requests
     assert url == "http://127.0.0.1:20128/v1/chat/completions"
     assert read_timeout == 300
     assert tool["function"]["parameters"] == spec["output_schema"]
+    assert max_completion_tokens == 8192
+    assert has_max_tokens is False
 
 
 @pytest.mark.parametrize("name", AGENT_ANSWERS)
