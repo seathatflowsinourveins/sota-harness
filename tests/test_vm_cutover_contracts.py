@@ -290,7 +290,10 @@ def _check_containerd_upgrade(
     assert upgrade["cves_fixed"] == CONTAINERD_CVES
     for key in dates:
         assert re.fullmatch(r"[0-9-]{10}T[0-9:]{8}Z", upgrade[key]), f"{key} is not in UTC"
-    published, cooldown_end, checked = (datetime.fromisoformat(upgrade[key]) for key in dates)
+    # Not `fromisoformat`: since Python 3.14, it reads 24:00:00 as the start of the next day.
+    published, cooldown_end, checked = (
+        datetime.strptime(upgrade[key], "%Y-%m-%dT%H:%M:%SZ") for key in dates
+    )
     assert cooldown_end == published + timedelta(days=MANIFEST["lockfile_cooldown_days"])
     assert published < checked
     # Compared as dates, because as text the malformed `2026-12-5` sorts after `2026-12-25`.
@@ -935,6 +938,15 @@ def test_a_changed_containerd_upgrade_note_is_refused(key: str, value: object) -
     guest["containerd_io_upgrade"][key] = value
     with pytest.raises(AssertionError):
         _check_containerd_upgrade(guest, ADR)
+
+
+def test_a_containerd_time_at_hour_24_is_refused() -> None:
+    guest = copy.deepcopy(L10_L11["sota_harness_vm"])
+    guest["containerd_io_upgrade"]["apt_checked_utc"] = "2026-12-25T24:00:00Z"
+    # The ADR names the same moment, so nothing but the hour is wrong.
+    adr = ADR.replace("Checked 2026-12-26 at 02:05:00 UTC.", "Checked 2026-12-26 at 00:00:00 UTC.")
+    with pytest.raises(ValueError, match="T24:00:00Z"):
+        _check_containerd_upgrade(guest, adr)
 
 
 def _guest_and_table(path: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
