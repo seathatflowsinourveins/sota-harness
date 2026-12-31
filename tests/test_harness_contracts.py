@@ -2922,6 +2922,9 @@ def test_xerj_node_embeds_only_through_local_ollama() -> None:
     # Without the name, `status` shows the default service.
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "`xerj service status --name sota-harness`" in readme
+    # Agents read this file. Without the prefix, `xerj_def` finds nothing and reports no error.
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert 'Pass `prefix: "sota-harness"` to both.' in agents
     for doc in XERJ_DOCS:
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
         assert stage_re.search(text), f"Exact XERJ config staging command missing in {doc}"
@@ -2986,7 +2989,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "df2264f2814a64eb4dd94848cc1b3d4a66c3dd576e7cd6ed1f0c7d61aca97bac"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "e8b785b64b65d84fbed24840bfe4efc6c48596af9fe46a369ce6f8082abc9251"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
