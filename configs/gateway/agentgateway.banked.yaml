@@ -93,8 +93,14 @@ llm:
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
         # The reply to a background request comes before the work is done, so it has no usage to count.
         - require: 'default(llmRequest.background, false) == false'
-    # Kept in memory only: a restart fills both limits up again. Tokens are counted after the reply, so the
-    # request that crosses the limit still finishes, and so do others already running (ADR-0005).
+        # Bound per-request output tokens, completion fan-out, and Responses streaming (ADR-0004, ADR-0005).
+        - require: 'request.path != "/v1/chat/completions" || ((has(llmRequest.max_tokens) || has(llmRequest.max_completion_tokens)) && (!has(llmRequest.max_tokens) || (type(llmRequest.max_tokens) == int && llmRequest.max_tokens >= 1 && llmRequest.max_tokens <= 8192)) && (!has(llmRequest.max_completion_tokens) || (type(llmRequest.max_completion_tokens) == int && llmRequest.max_completion_tokens >= 1 && llmRequest.max_completion_tokens <= 8192)))'
+        - require: 'request.path != "/v1/chat/completions" || !has(llmRequest.n) || (type(llmRequest.n) == int && llmRequest.n == 1)'
+        - require: 'request.path != "/v1/messages" || (has(llmRequest.max_tokens) && type(llmRequest.max_tokens) == int && llmRequest.max_tokens >= 1 && llmRequest.max_tokens <= 8192)'
+        - require: 'request.path != "/v1/responses" || (has(llmRequest.max_output_tokens) && type(llmRequest.max_output_tokens) == int && llmRequest.max_output_tokens >= 1 && llmRequest.max_output_tokens <= 8192)'
+        - require: 'request.path != "/v1/responses" || !has(llmRequest.stream) || (type(llmRequest.stream) == bool && llmRequest.stream == false)'
+    # Kept in memory only: a restart fills both limits up again. With tokenize: true on every model, an input
+    # estimate is deducted at admission and trued up on reply (still clamped at zero; ADR-0004, ADR-0005).
     localRateLimit:
       - type: requests
         maxTokens: 60
@@ -111,35 +117,41 @@ llm:
       provider: openai
       params:
         apiKey: "$OPENAI_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("openai/")'
     - name: "anthropic/claude-opus-5-6"
       provider: anthropic
       params:
         apiKey: "$ANTHROPIC_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("anthropic/")'
     - name: "anthropic/claude-sonnet-5-6"
       provider: anthropic
       params:
         apiKey: "$ANTHROPIC_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("anthropic/")'
     - name: "gemini/gemini-4-neon"
       provider: gemini
       params:
         apiKey: "$GEMINI_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("gemini/")'
     - name: "gemini/gemini-4-carbon"
       provider: gemini
       params:
         apiKey: "$GEMINI_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("gemini/")'
     - name: "gemini/gemini-4-hydrogen"
       provider: gemini
       params:
         apiKey: "$GEMINI_API_KEY"
+        tokenize: true
       transformation:
         model: 'llmRequest.model.stripPrefix("gemini/")'

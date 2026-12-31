@@ -887,6 +887,36 @@ EXPECTED_BANKED_LLM = {
                     ".exists(name, name in request.headers)"
                 },
                 {"require": "default(llmRequest.background, false) == false"},
+                {
+                    "require": 'request.path != "/v1/chat/completions" || '
+                    "((has(llmRequest.max_tokens) || has(llmRequest.max_completion_tokens)) "
+                    "&& (!has(llmRequest.max_tokens) || (type(llmRequest.max_tokens) == int "
+                    "&& llmRequest.max_tokens >= 1 && llmRequest.max_tokens <= 8192)) "
+                    "&& (!has(llmRequest.max_completion_tokens) || "
+                    "(type(llmRequest.max_completion_tokens) == int "
+                    "&& llmRequest.max_completion_tokens >= 1 "
+                    "&& llmRequest.max_completion_tokens <= 8192)))"
+                },
+                {
+                    "require": 'request.path != "/v1/chat/completions" || !has(llmRequest.n) '
+                    "|| (type(llmRequest.n) == int && llmRequest.n == 1)"
+                },
+                {
+                    "require": 'request.path != "/v1/messages" || '
+                    "(has(llmRequest.max_tokens) && type(llmRequest.max_tokens) == int "
+                    "&& llmRequest.max_tokens >= 1 && llmRequest.max_tokens <= 8192)"
+                },
+                {
+                    "require": 'request.path != "/v1/responses" || '
+                    "(has(llmRequest.max_output_tokens) "
+                    "&& type(llmRequest.max_output_tokens) == int "
+                    "&& llmRequest.max_output_tokens >= 1 "
+                    "&& llmRequest.max_output_tokens <= 8192)"
+                },
+                {
+                    "require": 'request.path != "/v1/responses" || !has(llmRequest.stream) '
+                    "|| (type(llmRequest.stream) == bool && llmRequest.stream == false)"
+                },
             ]
         },
         "localRateLimit": [
@@ -910,7 +940,7 @@ EXPECTED_BANKED_LLM = {
         {
             "name": f"{provider}/{model}",
             "provider": provider,
-            "params": {"apiKey": f"${provider.upper()}_API_KEY"},
+            "params": {"apiKey": f"${provider.upper()}_API_KEY", "tokenize": True},
             "transformation": {"model": f'llmRequest.model.stripPrefix("{provider}/")'},
         }
         for provider, model in (
@@ -947,7 +977,7 @@ EVAL_INSPECT_COMMAND = (
     'inspect eval "$PWD/tests/eval_inspect_banked.py" '
     "--model openai-api/omniroute-master/gemini/gemini-4-hydrogen "
     "--model-base-url http://127.0.0.1:20128/v1 "
-    "--max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
+    "--max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
     '--log-dir "${TMPDIR:-/tmp}/inspect-logs"'
 )
 EVAL_BANKED_FIXED_ENV = {
@@ -3226,6 +3256,61 @@ def test_banked_gateway_with_a_changed_rate_limit_is_refused(old: str, new: str)
         _check_banked_gateway(text.replace(old, new))
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            '        - require: \'request.path != "/v1/chat/completions" || ((has(',
+            '        - allow: \'request.path != "/v1/chat/completions" || ((has(',
+        ),
+        (
+            "llmRequest.max_completion_tokens <= 8192)))'",
+            "llmRequest.max_completion_tokens <= 16384)))'",
+        ),
+        ("llmRequest.n == 1)'", "llmRequest.n <= 2)'"),
+        (
+            'request.path != "/v1/messages" || '
+            "(has(llmRequest.max_tokens) && type(llmRequest.max_tokens) == int "
+            "&& llmRequest.max_tokens >= 1 && llmRequest.max_tokens <= 8192)",
+            'request.path != "/v1/messages" || true',
+        ),
+        (
+            'request.path != "/v1/responses" || '
+            "(has(llmRequest.max_output_tokens) "
+            "&& type(llmRequest.max_output_tokens) == int "
+            "&& llmRequest.max_output_tokens >= 1 "
+            "&& llmRequest.max_output_tokens <= 8192)",
+            'request.path != "/v1/responses" || true',
+        ),
+        ("llmRequest.stream == false)'", "llmRequest.stream == true)'"),
+        (
+            '      params:\n        apiKey: "$OPENAI_API_KEY"\n        tokenize: true\n',
+            '      params:\n        apiKey: "$OPENAI_API_KEY"\n',
+        ),
+        (
+            '      params:\n        apiKey: "$ANTHROPIC_API_KEY"\n        tokenize: true\n',
+            '      params:\n        apiKey: "$ANTHROPIC_API_KEY"\n        tokenize: false\n',
+        ),
+        (
+            '      params:\n        apiKey: "$GEMINI_API_KEY"\n        tokenize: true\n',
+            '      params:\n        apiKey: "$GEMINI_API_KEY"\n',
+        ),
+    ],
+)
+def test_banked_gateway_without_output_cap_or_tokenize_is_refused(old: str, new: str) -> None:
+    text = (REPO_ROOT / BANKED_GATEWAY).read_text(encoding="utf-8")
+    assert text.count(old) >= 1
+    with pytest.raises(pytest.fail.Exception):
+        _check_banked_gateway(text.replace(old, new, 1))
+
+
+def test_banked_eval_pins_max_tokens_8192() -> None:
+    providers = _load_yaml_mapping(BANKED_EVAL)["providers"]
+    assert len(providers) == 1
+    cfg = providers[0]["config"]
+    assert type(cfg.get("max_tokens")) is int and cfg["max_tokens"] == 8192
+
+
 def test_banked_gateway_sends_traces_to_the_published_collector_port() -> None:
     address = ("127.0.0.1", 4318)
     tracing = _load_yaml_mapping(BANKED_GATEWAY)["frontendPolicies"]["tracing"]
@@ -3310,6 +3395,7 @@ def test_banked_gateway_and_eval_contract() -> None:
                 "apiBaseUrl": "http://127.0.0.1:20128/v1",
                 "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
                 "maxRetries": 0,
+                "max_tokens": 8192,
             },
         ):
             pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
@@ -5076,7 +5162,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
         *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
         *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
-        *("--model-base-url", base_url, "--max-retries", "1", "-M", "max_retries=0"),
+        *("--model-base-url", base_url, "--max-tokens", "8192"),
+        *("--max-retries", "1", "-M", "max_retries=0"),
         *("--attempt-timeout", "300", "--timeout", "300", "--log-dir", f"{tmp}/inspect-logs"),
     ]
     assert list(tmp.iterdir()) == [], "The temporary directory was left behind"
@@ -6213,7 +6300,9 @@ def test_ci_refuses_wrong_dashboard_panel_values() -> None:
 
 
 def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> None:
-    query = '[.providers[].config.maxRetries] | all_c(tag == "!!int")'
+    query = (
+        '[.providers[].config.maxRetries, .providers[].config.max_tokens] | all_c(tag == "!!int")'
+    )
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
     check = f"yq -e '{query}' {BANKED_EVAL} >/dev/null"
@@ -6221,15 +6310,23 @@ def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> No
     yq = shutil.which("yq")
     assert yq is not None, "yq CLI must be installed"
     text = (REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8")
-    before, cap, after = text.partition("maxRetries: 0\n")
-    assert cap, f"{BANKED_EVAL} must cap the retries with a plain 0"
     copy = tmp_path / "eval.yaml"
-    for value in ("0", "0e0", "0E0", "0.0", '"0"', "false", "null"):
-        copy.write_text(f"{before}maxRetries: {value}\n{after}", encoding="utf-8")
-        res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
-        assert (res.returncode == 0) is (value == "0"), f"CI and maxRetries: {value}"
-        config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
-        assert _exact_type_equal(config["maxRetries"], 0) is (value == "0"), value
+    for field, expected, values in (
+        ("maxRetries", 0, ("0", "0e0", "0E0", "0.0", '"0"', "false", "null")),
+        ("max_tokens", 8192, ("8192", "8192e0", "8.192e3", "8192.0", '"8192"', "false", "null")),
+    ):
+        needle = f"{field}: {expected}\n"
+        before, cap, after = text.partition(needle)
+        assert cap, f"{BANKED_EVAL} must pin {field} with a plain {expected}"
+        for value in values:
+            copy.write_text(f"{before}{field}: {value}\n{after}", encoding="utf-8")
+            res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
+            assert (res.returncode == 0) is (value == str(expected)), f"CI and {field}: {value}"
+            config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
+            assert _exact_type_equal(config[field], expected) is (value == str(expected)), (
+                field,
+                value,
+            )
 
 
 def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
