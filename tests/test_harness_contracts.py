@@ -5551,7 +5551,7 @@ FIREWALL_FIELDS = {
     "stale_low_adoption": {"stars", "last_commit", "releases", "github_spdx"},
     "stale": {"last_commit", "latest_release_date", "github_spdx"},
 }
-FIREWALL_WATCH = {"rhysd/actionlint": None, "gitleaks/gitleaks": "betterleaks/betterleaks"}
+FIREWALL_WATCH = {"rhysd/actionlint": "jdx/arbitre", "gitleaks/gitleaks": "betterleaks/betterleaks"}
 
 
 def _check_firewall_facts(
@@ -5633,6 +5633,8 @@ def test_quality_firewall_entries_are_complete() -> None:
         (("maintenance_watch",), {}),
         (("maintenance_watch", "rhysd/actionlint"), None),
         (("maintenance_watch", "rhysd/actionlint", "archived"), True),
+        (("maintenance_watch", "rhysd/actionlint", "watch", "repo"), "example/other"),
+        (("maintenance_watch", "rhysd/actionlint", "watch", "spdx"), " "),
         (("maintenance_watch", "gitleaks/gitleaks", "watch", "repo"), "example/other"),
         (("maintenance_watch", "gitleaks/gitleaks", "watch", "latest_release"), None),
         (("maintenance_watch", "gitleaks/gitleaks", "watch", "spdx"), None),
@@ -5799,6 +5801,19 @@ def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
         assert [
             line for line in lines[:end] if "uv lock" in line or "uv.lock |" in line
         ] == checks, label
+    for job in ("linux-gates", "macos-arm64-native"):
+        lock_steps = [
+            step
+            for step in jobs[job]["steps"]
+            if "yq -p=toml -o=json uv.lock | jq -e" in step.get("run", "")
+        ]
+        assert len(lock_steps) == 1, job
+        step_lines = lock_steps[0]["run"].splitlines()
+        pipe_idx = next(
+            i for i, line in enumerate(step_lines) if "yq -p=toml -o=json uv.lock | jq -e" in line
+        )
+        assert lock_steps[0].get("shell") == "bash", job
+        assert "set -euo pipefail" in step_lines[:pipe_idx], job
 
 
 @pytest.mark.parametrize(
