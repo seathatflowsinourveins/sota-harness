@@ -6300,7 +6300,9 @@ def test_ci_refuses_wrong_dashboard_panel_values() -> None:
 
 
 def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> None:
-    query = '[.providers[].config.maxRetries] | all_c(tag == "!!int")'
+    query = (
+        '[.providers[].config.maxRetries, .providers[].config.max_tokens] | all_c(tag == "!!int")'
+    )
     workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
     check = f"yq -e '{query}' {BANKED_EVAL} >/dev/null"
@@ -6308,15 +6310,23 @@ def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> No
     yq = shutil.which("yq")
     assert yq is not None, "yq CLI must be installed"
     text = (REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8")
-    before, cap, after = text.partition("maxRetries: 0\n")
-    assert cap, f"{BANKED_EVAL} must cap the retries with a plain 0"
     copy = tmp_path / "eval.yaml"
-    for value in ("0", "0e0", "0E0", "0.0", '"0"', "false", "null"):
-        copy.write_text(f"{before}maxRetries: {value}\n{after}", encoding="utf-8")
-        res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
-        assert (res.returncode == 0) is (value == "0"), f"CI and maxRetries: {value}"
-        config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
-        assert _exact_type_equal(config["maxRetries"], 0) is (value == "0"), value
+    for field, expected, values in (
+        ("maxRetries", 0, ("0", "0e0", "0E0", "0.0", '"0"', "false", "null")),
+        ("max_tokens", 8192, ("8192", "8192e0", "8.192e3", "8192.0", '"8192"', "false", "null")),
+    ):
+        needle = f"{field}: {expected}\n"
+        before, cap, after = text.partition(needle)
+        assert cap, f"{BANKED_EVAL} must pin {field} with a plain {expected}"
+        for value in values:
+            copy.write_text(f"{before}{field}: {value}\n{after}", encoding="utf-8")
+            res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
+            assert (res.returncode == 0) is (value == str(expected)), f"CI and {field}: {value}"
+            config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
+            assert _exact_type_equal(config[field], expected) is (value == str(expected)), (
+                field,
+                value,
+            )
 
 
 def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
