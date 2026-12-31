@@ -5414,27 +5414,48 @@ def test_mise_security_patch_exemption_matches_manifest_and_adr() -> None:
     assert cooldown == published + datetime.timedelta(days=manifest["lockfile_cooldown_days"])
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
     decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
-    assert (
-        "[layers.L0].mise_security_patch_exemption.security_patch_exemption = true" in decision
-    ), "ADR-0001 Decision Outcome must document the exact boolean key path"
-    expected_url = f"https://github.com/jdx/mise/releases/tag/v{exemption['version']})"
+    active_mise = [
+        line
+        for line in decision.splitlines()
+        if line.startswith(f"- **`mise` (`{exemption['version']}`")
+    ]
+    assert len(active_mise) == 1, f"Expected one active mise decision bullet, got {active_mise}"
+    expected_flag = "mise_security_patch_exemption.security_patch_exemption = true"
+    assert f"[layers.L0].{expected_flag}" in active_mise[0], (
+        "Active ADR-0001 mise decision bullet must document the exact boolean key path"
+    )
+    decision_vals = re.findall(
+        r"mise_security_patch_exemption\.security_patch_exemption\s*=\s*([^`,;\s)]*)",
+        decision,
+    )
+    assert decision_vals and all(val == "true" for val in decision_vals), (
+        f"Contradictory mise exemption value(s) in Decision Outcome: {decision_vals}"
+    )
+    adopted_section = adr.partition("\n**Adopted tools.**")[2].partition("\n- Checked ")[0]
     mise_rows = [
         [cell.strip() for cell in line.strip().strip("|").split("|")]
-        for line in adr.splitlines()
-        if line.lstrip().startswith("| [jdx/mise](")
+        for line in adopted_section.splitlines()
+        if line.lstrip().startswith("|")
+        and ("jdx/mise" in line.casefold())
+        and not line.lstrip().startswith("| :---")
     ]
-    matching = [row for row in mise_rows if len(row) == 6 and expected_url in row[0]]
-    assert len(matching) == 1, f"Expected one adopted jdx/mise evidence row, got {matching}"
-    _, _, row_version, row_published, row_cooled, row_status = matching[0]
+    assert len(mise_rows) == 1, f"Expected exactly one Adopted tools jdx/mise row, got {mise_rows}"
+    assert len(mise_rows[0]) == 6, f"Expected 6 columns in jdx/mise row, got {mise_rows[0]}"
+    row_link, _, row_version, row_published, row_cooled, row_status = mise_rows[0]
+    expected_url = f"https://github.com/jdx/mise/releases/tag/v{exemption['version']})"
+    assert expected_url in row_link
     assert row_version == f"`{exemption['version']}`"
     assert row_published == exemption["published_utc"]
     assert row_cooled == exemption["cooldown_complete_utc"]
-    assert "mise_security_patch_exemption.security_patch_exemption = true" in row_status
-    for ghsa in exemption["advisories_fixed"]:
-        assert ghsa in row_status
-    assert set(re.findall(r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}", row_status)) == set(
-        exemption["advisories_fixed"]
+    assert expected_flag in row_status
+    row_vals = re.findall(
+        r"mise_security_patch_exemption\.security_patch_exemption\s*=\s*([^`,;\s)]*)",
+        row_status,
     )
+    assert row_vals == ["true"], f"Unexpected mise exemption value(s) in evidence row: {row_vals}"
+    found_ghsas = re.findall(r"(?<![0-9A-Za-z_-])GHSA-[0-9A-Za-z_-]+", row_status)
+    assert set(found_ghsas) == set(exemption["advisories_fixed"])
+    assert len(found_ghsas) == len(exemption["advisories_fixed"])
 
 
 def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None:
