@@ -133,9 +133,9 @@ rejected = ["yfinance", "backtrader", "vectorbt", "ta-lib", "ccxt", "cdp-9223-sc
 # The guest system of SOTA-Harness-VM (ADR-0010). Nothing in this repository installs these versions.
 [layers.L10_L11.sota_harness_vm]
 guest_os = "Ubuntu 26.04 (resolute) amd64"
-pins = { docker_ce = "29.10.2", docker_ce_cli = "29.10.2", containerd_io = "2.4.3", docker_compose_plugin = "5.8.1", ollama_linux = "0.40.25" }
+pins = { docker_ce = "29.10.2", docker_ce_cli = "29.10.2", containerd_io = "2.4.3", docker_compose_plugin = "5.8.1", ollama_linux = "0.40.26" }
 apt_versions = { docker_ce = "5:29.10.2-1~ubuntu.26.04~resolute", docker_ce_cli = "5:29.10.2-1~ubuntu.26.04~resolute", containerd_io = "2.4.3-1~ubuntu.26.04~resolute", docker_compose_plugin = "5.8.1-1~ubuntu.26.04~resolute" }
-ollama_linux_sha256 = { "ollama-linux-amd64.tar.zst" = "48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99" }
+ollama_linux_sha256 = { "ollama-linux-amd64.tar.zst" = "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d" }
 # At apt_checked_utc, Docker's index for resolute had no containerd.io at or above `minimum`. Check again before the installation.
 # A version at or above `minimum` fixes the CVEs below, so security_patch_exemption lets it skip the cooldown, as Grafana 13.4.1 did until its own cooldown ended (ADR-0009).
 # Creating the virtual machine waits neither for that version nor for cooldown_complete_utc (ADR-0010).
