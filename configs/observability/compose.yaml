@@ -32,6 +32,9 @@ services:
       MLFLOW_ENABLE_AI_GATEWAY: "false"
       # Background jobs would add nine processes, and nothing here uses them.
       MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      # MLflow 3.19.0 defaults MLFLOW_ALLOW_MODEL_CODE_EXECUTION to True. For defense in depth
+      # against CVE-2026-79721, "false" refuses models that execute supplied code.
+      MLFLOW_ALLOW_MODEL_CODE_EXECUTION: "false"
     mem_limit: 2g
     cpus: 2
     pids_limit: 512

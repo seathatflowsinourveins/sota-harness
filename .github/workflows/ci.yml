@@ -586,6 +586,8 @@ jobs:
           test "$CODE" = 403
           # MLflow's root file system must be read-only, and its /tmp writable.
           docker compose exec -T mlflow sh -c 'touch /tmp/ci && ! touch /ci'
+          # Check that MLflow reads the model code execution setting as False.
+          docker compose exec -T mlflow python -c "import mlflow.environment_variables as ev; assert ev.MLFLOW_ALLOW_MODEL_CODE_EXECUTION.get() is False"
           # Docker ignores the tag of an image that has a digest, so the running versions must match the manifest.
           PINS="$(yq -o=json '.layers.L9.pins' UPSTREAM_MANIFEST.toml)"
           MLFLOW="$(curl -fsS http://127.0.0.1:5001/version)"

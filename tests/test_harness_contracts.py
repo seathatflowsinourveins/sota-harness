@@ -354,6 +354,7 @@ EXPECTED_COMPOSE: dict[str, Any] = {
                 "MLFLOW_DISABLE_TELEMETRY": "true",
                 "MLFLOW_ENABLE_AI_GATEWAY": "false",
                 "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
+                "MLFLOW_ALLOW_MODEL_CODE_EXECUTION": "false",
             },
             "mem_limit": "2g",
             "cpus": 2,
