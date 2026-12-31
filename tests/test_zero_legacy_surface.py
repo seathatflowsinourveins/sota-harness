@@ -172,7 +172,7 @@ def _manifest_rejection_line(text: str) -> int | None:
         rejected = tomllib.loads("\n".join(lines))["layers"]["L5"]["rejected"]
         if rejected != tomllib.loads(L5_REJECTION)["rejected"]:
             return None
-    except (tomllib.TOMLDecodeError, KeyError, TypeError):
+    except tomllib.TOMLDecodeError, KeyError, TypeError:
         return None
     for i, line in enumerate(lines):
         if line == L5_REJECTION:

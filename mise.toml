@@ -6,7 +6,7 @@ lockfile_platforms = ["linux-x64", "macos-arm64"]
 minimum_release_age = "7d"
 
 [tools]
-python = "3.13"
+python = "3.14"
 uv = "0.14.0"
 fnox = "1.54.0"
 age = "1.4.0"

@@ -45,7 +45,7 @@ jobs:
           install_args: "python"
 
       - name: Sync locked dev environment
-        run: uv sync --python 3.13.18 --python-preference only-system --locked --only-group dev --no-progress
+        run: uv sync --python 3.14.11 --python-preference only-system --locked --only-group dev --no-progress
 
       - name: Build strict Zensical documentation
         run: uv run --no-sync zensical build --clean --strict
