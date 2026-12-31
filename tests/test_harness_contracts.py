@@ -5711,7 +5711,7 @@ LOCK_SOURCES_JQ = (
 )
 
 
-def test_uv_lock_is_checked_against_pypi() -> None:
+def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
     """Pin the seven-day limit and the two commands that apply it to uv.lock.
 
     A plain `uv lock --check` accepts a release that is too new, another hash, and another host.
@@ -5725,9 +5725,9 @@ def test_uv_lock_is_checked_against_pypi() -> None:
     assert list(uv["audit"]) == ["malware-check"]
     assert uv["audit"]["malware-check"] is True
     # With one wrong value, such as `malware-check = 1`, uv warns and ignores all of `[tool.uv]`.
-    # The caller's UV_* variables would change what this shows. UV_NO_CONFIG hides the warning.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
+    # Nothing else may speak here, so uv gets an empty home and no variable of the caller.
     command = [_tool("uv"), "version", "--frozen", "--offline"]
+    env = {"HOME": str(tmp_path)}
     res = subprocess.run(
         command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=True
     )
