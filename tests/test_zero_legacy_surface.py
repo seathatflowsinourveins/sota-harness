@@ -219,6 +219,24 @@ def find_legacy_surface_hits(files: Mapping[str, str]) -> list[str]:
 
 
 OMNIROUTE_RE = re.compile(r"(?i)omniroute")
+REQUIRED_TRACKED_PATHS = frozenset(
+    {
+        ".claude/skills/verify/SKILL.md",
+        ".github/workflows/ci.yml",
+        "configs/agents/claim-checker.yaml",
+        "configs/agents/pin-verifier.yaml",
+        "configs/agents/review-triager.yaml",
+        "configs/fnox/fnox.template.toml",
+        "configs/gateway/agentgateway.banked.yaml",
+        "configs/systemd/sota-agentgateway.service",
+        "docs/adrs/ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md",
+        "docs/adrs/ADR-0005-L5-protocols-mcp-and-loopback-gateways.md",
+        "docs/adrs/ADR-0008-L8-adversarial-review-and-eval-loops.md",
+        "justfile",
+        "tests/test_harness_contracts.py",
+        "tests/test_sdk_contracts.py",
+    }
+)
 
 
 def find_omniroute_violations(files: Mapping[str, str]) -> list[str]:
@@ -256,7 +274,9 @@ def test_zero_legacy_surface_in_tracked_repo() -> None:
 
 
 def test_zero_omniroute_in_tracked_repo() -> None:
-    assert find_omniroute_violations(_load_tracked_files()) == []
+    tracked = _load_tracked_files()
+    assert tracked.keys() >= REQUIRED_TRACKED_PATHS
+    assert find_omniroute_violations(tracked) == []
 
 
 def test_legacy_surface_catches_banned_classes_and_formats() -> None:
