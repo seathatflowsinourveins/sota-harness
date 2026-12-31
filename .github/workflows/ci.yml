@@ -386,10 +386,10 @@ jobs:
           APPROVED_PAIRS="$(jq -ec '.frontier_models | [["openai", .openai_primary], ["anthropic", .anthropic_primary], ["anthropic", .anthropic_companion], ["gemini", .google_primary], ["gemini", .google_long_horizon], ["gemini", .google_fast]] | sort' <<<"$MANIFEST_JSON")"
           jq -en --argjson routed "$ROUTED_PAIRS" --argjson approved "$APPROVED_PAIRS" '$routed == $approved' >/dev/null
           # jq reads 0e0 as 0, so the check below can't refuse it. The YAML tag still shows the difference.
-          yq -e '[.providers[].config.maxRetries] | all_c(tag == "!!int")' configs/evals/promptfooconfig.banked.yaml >/dev/null
+          yq -e '[.providers[].config.maxRetries, .providers[].config.max_tokens] | all_c(tag == "!!int")' configs/evals/promptfooconfig.banked.yaml >/dev/null
           BANKED_MODELS="$(yq -o=json configs/evals/promptfooconfig.banked.yaml | jq -ec --argjson routed "$ROUTED_PAIRS" '
             [.providers[]
-              | if (keys == ["config","id"]) and (.config == {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}", maxRetries: 0}) and (.config.maxRetries | tojson == "0")
+              | if (keys == ["config","id"]) and (.config == {apiBaseUrl: "http://127.0.0.1:20128/v1", apiKeyEnvar: "{{env.BANKED_EVAL_KEY_NAME}}", maxRetries: 0, max_tokens: 8192}) and (.config.maxRetries | tojson == "0") and (.config.max_tokens | tojson == "8192")
                   and (.id | startswith("openai:chat:"))
                 then (.id | ltrimstr("openai:chat:") | split("/")) as $pair
                   | if any($routed[]; . == $pair) then $pair[1] else error("banked eval pair has no route: \(.id)") end
