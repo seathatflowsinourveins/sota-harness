@@ -5173,7 +5173,7 @@ def test_mise_lock_version_rule(tool: str, requested: str, locked: str, satisfie
 
 
 def test_mise_lock_keeps_the_provenance_of_each_tool() -> None:
-    """mise checks who built a tool only if its lock entry says that there is a provenance."""
+    """mise insists on proof of who built a tool only if its lock entry records a provenance."""
     text = (REPO_ROOT / "mise.lock").read_text(encoding="utf-8")
     locked = tomllib.loads(text)["tools"]
     platforms = ("platforms.linux-x64", "platforms.macos-arm64")
