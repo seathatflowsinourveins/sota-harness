@@ -80,7 +80,8 @@ jobs:
 
       - name: Sync locked environment (all dependency groups)
         run: |
-          uv lock --check
+          yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
+          uv lock --check --refresh --no-build
           uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
           uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
 
@@ -749,7 +750,8 @@ jobs:
 
       - name: Sync locked environment (all dependency groups, darwin/arm64)
         run: |
-          uv lock --check
+          yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
+          uv lock --check --refresh --no-build
           uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
           uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
 

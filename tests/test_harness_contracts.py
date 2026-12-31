@@ -5671,8 +5671,8 @@ def _firewalled_lockfile_packages(manifest: dict[str, Any], uv_lock: dict[str, A
     """Return every locked package whose `source.git` or `source.url` is a firewalled GitHub repo.
 
     It checks no package names, because the lockfile names no repo for a package from PyPI.
-    `REVIEW.md` covers them. `uv lock --check` in `just check` and CI keeps the lockfile in line
-    with the declared runtime and group dependencies.
+    `REVIEW.md` covers them. The check in `test_uv_lock_is_checked_against_pypi` keeps the lockfile
+    in line with the declared runtime and group dependencies.
     """
     blocked_repos = _firewalled_repos(manifest)
     hits = []
@@ -5682,6 +5682,70 @@ def _firewalled_lockfile_packages(manifest: dict[str, Any], uv_lock: dict[str, A
             if isinstance(val, str) and _github_repo_slug(val) in blocked_repos:
                 hits.append(f"uv.lock: {pkg['name']} ({val})")
     return hits
+
+
+# `uv` applies the seven-day limit only to packages from an index. This refuses all others.
+LOCK_SOURCES_JQ = (
+    'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
+)
+
+
+def test_uv_lock_is_checked_against_pypi() -> None:
+    """Pin the seven-day limit and the two commands that apply it to uv.lock.
+
+    A plain `uv lock --check` accepts a release that is too new, another hash, and another host.
+    """
+    uv = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    assert uv["exclude-newer"] == f"{manifest['lockfile_cooldown_days']} days"
+    # Either key can lift the limit, for one package or for one index.
+    assert not {"exclude-newer-package", "index"} & set(uv)
+    # `uv` would read this file instead of `[tool.uv]`.
+    assert not (REPO_ROOT / "uv.toml").exists()
+
+    jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
+    scripts = {
+        job: "\n".join(step.get("run", "") for step in jobs[job]["steps"])
+        for job in ("linux-gates", "macos-arm64-native")
+    }
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    body = json.loads(dump)["recipes"]["security"]["body"]
+    scripts["just security"] = "\n".join("".join(line) for line in body)
+    checks = [
+        f"yq -p=toml -o=json uv.lock | jq -e '{LOCK_SOURCES_JQ}'",
+        "uv lock --check --refresh --no-build",
+    ]
+    for label, script in scripts.items():
+        lines = script.splitlines()
+        # CI runs both before it installs a package.
+        end = next((i for i, line in enumerate(lines) if line.startswith("uv sync")), None)
+        assert [
+            line for line in lines[:end] if "uv lock" in line or "uv.lock |" in line
+        ] == checks, label
+
+
+@pytest.mark.parametrize(
+    ("source", "status"),
+    [
+        ({"registry": "https://pypi.org/simple"}, 0),
+        ({"virtual": "."}, 0),
+        ({"registry": "https://example.org/simple"}, 1),
+        ({"url": "https://files.pythonhosted.org/packages/a/a-1.0-py3-none-any.whl"}, 1),
+        ({"path": "a-1.0-py3-none-any.whl"}, 1),
+        ({"git": "https://github.com/a/a#0123456789012345678901234567890123456789"}, 1),
+        ({"editable": "a"}, 1),
+        (None, 1),
+    ],
+)
+def test_a_locked_package_from_outside_pypi_is_refused(source: object, status: int) -> None:
+    lock = {"package": [{"source": {"virtual": "."}}, {"source": source}]}
+    command = [_tool("jq"), "-e", LOCK_SOURCES_JQ]
+    res = subprocess.run(
+        command, input=json.dumps(lock), text=True, capture_output=True, check=False
+    )
+    assert res.returncode == status, res.stderr
 
 
 def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
