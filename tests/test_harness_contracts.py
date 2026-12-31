@@ -5391,6 +5391,33 @@ def test_ci_mise_version_matches_manifest_pin() -> None:
     assert f"`mise` (`{pin}`" in decision, f"mise {pin} missing in the ADR-0001 Decision Outcome"
 
 
+def test_mise_security_patch_exemption_matches_manifest_and_adr() -> None:
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    l0 = manifest["layers"]["L0"]
+    exemption = l0["mise_security_patch_exemption"]
+    assert set(exemption) == {
+        "version",
+        "published_utc",
+        "cooldown_complete_utc",
+        "security_patch_exemption",
+        "advisories_fixed",
+    }
+    assert exemption["version"] == l0["pins"]["mise"] == "2026.12.17"
+    assert exemption["security_patch_exemption"] is True
+    assert exemption["advisories_fixed"] == ["GHSA-88vw-p7pp-r9v8", "GHSA-6mpx-394w-6p3x"]
+    published = datetime.datetime.strptime(
+        exemption["published_utc"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=datetime.UTC)
+    cooldown = datetime.datetime.strptime(
+        exemption["cooldown_complete_utc"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=datetime.UTC)
+    assert cooldown == published + datetime.timedelta(days=manifest["lockfile_cooldown_days"])
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
+    assert "mise_security_patch_exemption = true" in adr
+    for ghsa in exemption["advisories_fixed"]:
+        assert ghsa in adr
+
+
 def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
