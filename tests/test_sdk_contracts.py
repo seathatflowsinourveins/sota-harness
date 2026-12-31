@@ -633,7 +633,40 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
             }
         },
         "processors": {
-            "memory_limiter": {"check_interval": "1s", "limit_mib": 750, "spike_limit_mib": 150}
+            "memory_limiter": {"check_interval": "1s", "limit_mib": 750, "spike_limit_mib": 150},
+            "transform": {
+                "error_mode": "propagate",
+                "trace_statements": [
+                    {
+                        "context": "span",
+                        "statements": [
+                            'set(span.status.message, "")',
+                            'keep_keys(span.attributes, ["gen_ai.operation.name", '
+                            '"gen_ai.system", "gen_ai.provider.name", "gen_ai.request.model", '
+                            '"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", '
+                            '"http.request.method", '
+                            '"http.response.status_code", "url.path", "network.peer.address", '
+                            '"network.peer.port", "server.port", "error.type", "rpc.system", '
+                            '"rpc.service", "rpc.method", "rpc.grpc.status_code"])',
+                        ],
+                    },
+                    {
+                        "context": "spanevent",
+                        "statements": [
+                            'set(spanevent.name, "redacted")',
+                            "keep_keys(spanevent.attributes, [])",
+                        ],
+                    },
+                    {
+                        "context": "resource",
+                        "statements": [
+                            'keep_keys(resource.attributes, ["service.name", "service.version", '
+                            '"telemetry.sdk.name", "telemetry.sdk.language", '
+                            '"telemetry.sdk.version"])',
+                        ],
+                    },
+                ],
+            },
         },
         "exporters": {
             "otlp_http/mlflow": {
@@ -647,7 +680,7 @@ def test_l9_collector_is_published_on_loopback_and_exports_only_to_mlflow() -> N
             "pipelines": {
                 "traces": {
                     "receivers": ["otlp"],
-                    "processors": ["memory_limiter"],
+                    "processors": ["memory_limiter", "transform"],
                     "exporters": ["otlp_http/mlflow"],
                 }
             },
