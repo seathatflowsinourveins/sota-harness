@@ -86,8 +86,8 @@ jobs:
           set -euo pipefail
           yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
           uv lock --check --refresh --no-build
-          uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
-          uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
+          uv sync --python 3.14.11 --python-preference only-system --locked --all-groups --no-progress
+          uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 14, 11), sys.version'
 
       - name: Install SHA-256 verified OPA v1.23.3
         shell: bash
@@ -828,8 +828,8 @@ jobs:
           set -euo pipefail
           yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
           uv lock --check --refresh --no-build
-          uv sync --python 3.13.18 --python-preference only-system --locked --all-groups --no-progress
-          uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 13, 18), sys.version'
+          uv sync --python 3.14.11 --python-preference only-system --locked --all-groups --no-progress
+          uv run --no-sync python -c 'import sys; assert sys.version_info[:3] == (3, 14, 11), sys.version'
 
       - name: Validate prek hook configuration
         run: prek validate-config .pre-commit-config.yaml

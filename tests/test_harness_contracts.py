@@ -1412,9 +1412,10 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str
     assert type(evidence_checked_utc) is str and ADR_UTC_TIME_RE.fullmatch(evidence_checked_utc), (
         f"Invalid evidence_checked_utc in {label}: {evidence_checked_utc!r}"
     )
-    # The pattern alone accepts days and hours that do not exist.
+    # The pattern alone accepts days and hours that do not exist. Not `fromisoformat`: since Python
+    # 3.14, it reads 24:00:00 as the start of the next day.
     try:
-        datetime.datetime.fromisoformat(evidence_checked_utc)
+        datetime.datetime.strptime(evidence_checked_utc, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
         raise ValueError(f"{exc} in {label}") from exc
     return layer, "accepted", version, date.isoformat(), evidence_checked_utc
@@ -2110,7 +2111,7 @@ VALID_ADR_FRONTMATTER = (
         ('"2026-12-23T00:00:00Z"', "2026-12-23T00:00:00Z", "Expected one YYYY-MM-DD date"),
         ('"2026-12-23T00:00:00Z"', '"2026-12-23T00:00:00"', "Invalid evidence_checked_utc"),
         ('"2026-12-23T00:00:00Z"', '"2026-02-30T00:00:00Z"', "day .* in ADR-test.md"),
-        ('"2026-12-23T00:00:00Z"', '"2026-12-23T24:00:00Z"', "hour .* in ADR-test.md"),
+        ('"2026-12-23T00:00:00Z"', '"2026-12-23T24:00:00Z"', "T24:00:00Z.* in ADR-test.md"),
         (
             '"2026-12-23T00:00:00Z"',
             '"\u0662\u0660\u0662\u0666-12-23T00:00:00Z"',
@@ -2985,7 +2986,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "aafe5f10705d9e733459efc5732b76a1b8c3d86fb4304a48c3eeaddc186523c3"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "df2264f2814a64eb4dd94848cc1b3d4a66c3dd576e7cd6ed1f0c7d61aca97bac"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
