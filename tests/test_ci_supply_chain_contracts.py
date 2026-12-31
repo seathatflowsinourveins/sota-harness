@@ -477,6 +477,12 @@ def test_block_jobs_include_required_cold_cache_and_aws_endpoints() -> None:
             assert _missing_required_endpoints(key, rest) == {endpoint}
 
 
+def test_ci_does_not_fetch_agent_skills() -> None:
+    # With a cold cache, `mise install` fails if it fetches them, because linux-gates blocks their
+    # host. A run with a warm cache would not show that.
+    assert _workflow(WORKFLOWS["ci.yml"])["env"]["MISE_SKILLS_FETCH"] == "false"
+
+
 @pytest.mark.parametrize(
     "job",
     [

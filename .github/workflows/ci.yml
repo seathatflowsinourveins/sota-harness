@@ -16,6 +16,8 @@ concurrency:
 permissions: {}
 
 env:
+  # With a cold cache, mise also fetches the agent skill of fnox from a host that linux-gates blocks. No job needs it.
+  MISE_SKILLS_FETCH: "false"
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
