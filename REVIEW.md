@@ -9,10 +9,10 @@ Every pull request merging into `main` must pass:
    - `cold_start_required = true`: the reviewer works in a fresh cold-start session.
    - If more than one model family wrote the PR, the reviewer's family must differ from every one of them.
    - Exact final head SHA reviewed read-only.
-   - The base is a freshly fetched `refs/remotes/origin/main`, never the local `main`, which can be behind, and never the short `origin/main`, which can also name a local tag or branch. OpenAI reviews run `git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main` and then `codex review --base refs/remotes/origin/main` (`just review-codex` runs both), or `codex exec -p deep review --base refs/remotes/origin/main` or `codex exec -p adversarial review --base refs/remotes/origin/main` in its place. Before any review, `git rev-parse HEAD` must print the PR's final head SHA. A review against a stale base or another head does not count.
+   - The base is a freshly fetched `refs/remotes/origin/main`, never the local `main`, which can be behind, and never the short `origin/main`, which can also name a local tag or branch. OpenAI reviews run `git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main` and then `codex review --no-read-memories --base refs/remotes/origin/main` (`just review-codex` runs both), or `codex exec -p deep review --no-read-memories --base refs/remotes/origin/main` or `codex exec -p adversarial review --no-read-memories --base refs/remotes/origin/main` in its place. Without `--no-read-memories`, a reviewer whose memories are turned on doesn't start cold. Before any review, `git rev-parse HEAD` must print the PR's final head SHA. A review against a stale base or another head does not count.
    - The verdict is posted as a PR comment before merge and starts with `Reviewer: <family> <model slug> <effort> | Author: <every author family and model slug> | Head: <full SHA> | P0=<n> P1=<n>`. A review without this line does not count.
    - Exit criterion: `P0 = 0 AND P1 = 0`.
-3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping. A fix round is one push that answers a failed review or CI run, so the first review is not a fix round. A PR that replaces a closed PR says `Replaces #<N>` and inherits its open `P0` and `P1` findings and its count of fix rounds. The count restarts only if the new PR removes the design those findings are about; the first reviewer checks this. If the inherited count is used up, the work stops until the owner decides.
+3. **Hard 2-Round Fix Circuit Breaker:** `max_fix_rounds = 2` for the whole PR, whether or not the blockers are the same. If review or CI still fails after the second fix round, record the blocker honestly and escalate rather than looping. A stopped PR doesn't stay open: close it with the reason and keep its branch, or replace it as described below. A fix round is one push that answers a failed review or CI run, so the first review is not a fix round. A PR that replaces a closed PR says `Replaces #<N>` and inherits its open `P0` and `P1` findings and its count of fix rounds. The count restarts only if the new PR removes the design those findings are about; the first reviewer checks this. If the inherited count is used up, the work stops until the owner decides.
 4. **Adversarial Focus Checklist:**
    - Install, integrate, and reference verified SOTA upstream frameworks directly (never reimplement or wrap them) in every lane (`harness_l0_l10`, `trading_l11`).
    - Zero non-test script files (`.py`, `.sh`, `.bash`, `.zsh`, `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.rb`, `.pl`), tracked `#!` shebang files, tracked executable `100755` files, or custom frameworks and shell wrappers outside `tests/`.
@@ -20,7 +20,16 @@ Every pull request merging into `main` must pass:
    - Zero secret, token, email, or host-specific home-path literals.
    - Zero wildcard (`0.0.0.0`) binds (for a container, see **Binds** below) or forbidden broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`, `9223`).
    - Exact `10` bounded MADR 4.0 ADRs (`ADR-0001`..`ADR-0010`) with strict `zensical build --clean --strict`.
-   - Merge mode: `--squash --delete-branch` (never `--admin`, never `--no-verify`, never force-push).
+   - Merge mode: `--squash --delete-branch --match-head-commit <reviewed SHA>` (never `--admin`, never `--no-verify`, never force-push).
+
+## Before the First Review
+
+This is advice for authors and never a finding. ADR-0008 has the numbers behind it.
+
+- Keep the PR small. If a hand-written change is above about `400` changed lines and its parts work on their own, split it. Lockfiles, generated files, moved code, and pure deletions don't count.
+- If someone is still working on an open PR that changes the same source file, wait for it.
+- Update the branch from `main` right before the review, and merge right after it. If `main` moves in between, the review has to be repeated.
+- A PR that repairs a merged PR says `Repairs #<N>`. Without that, nobody can count what the reviews miss.
 
 ## Always Check
 
