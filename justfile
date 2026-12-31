@@ -247,10 +247,11 @@ eval-inspect:
 # OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
 # fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
 # `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
-# name because Git reads a short `origin/main` as a local tag or branch of that name first.
+# name because Git reads a short `origin/main` as a local tag or branch of that name first. Without the memory flag,
+# a reviewer whose memories are turned on in its Codex configuration does not start cold.
 review-codex:
     git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-    codex review --base refs/remotes/origin/main
+    codex review --no-read-memories --base refs/remotes/origin/main
 
 # Anthropic cloud review for changes authored by another model family. May use paid credits.
 review-ultra:
