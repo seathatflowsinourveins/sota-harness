@@ -564,11 +564,14 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
                     "context": "span",
                     "statements": [
                         'set(span.status.message, "")',
+                        'set(span.trace_state, "")',
                         'keep_keys(span.attributes, ["gen_ai.operation.name", '
                         '"gen_ai.system", "gen_ai.provider.name", "gen_ai.request.model", '
                         '"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", '
-                        '"http.request.method", '
-                        '"http.response.status_code", "url.path", "network.peer.address", '
+                        '"gen_ai.usage.cache_read.input_tokens", '
+                        '"gen_ai.usage.cache_creation.input_tokens", '
+                        '"http.request.method", "http.response.status_code", '
+                        '"http.status", "url.path", "client.address", '
                         '"network.peer.port", "server.port", "error.type", "rpc.system", '
                         '"rpc.service", "rpc.method", "rpc.grpc.status_code"])',
                     ],
@@ -579,6 +582,10 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
                         'set(spanevent.name, "redacted")',
                         "keep_keys(spanevent.attributes, [])",
                     ],
+                },
+                {
+                    "context": "scope",
+                    "statements": ["keep_keys(scope.attributes, [])"],
                 },
                 {
                     "context": "resource",
