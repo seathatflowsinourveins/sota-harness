@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.2.0"
-date: 2026-12-30
-evidence_checked_utc: "2026-12-30T19:23:24Z"
+version: "1.2.1"
+date: 2026-12-31
+evidence_checked_utc: "2026-12-31T05:14:43Z"
 layer: L5
 ---
 
@@ -48,7 +48,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
       - **From the caller:** `agentgateway.session` is a [session header](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/http/session.rs) such as `x-claude-code-session-id`. `agw.ai.original_model` is the model name exactly as the caller typed it. `server.address` is the name in the `Host` header, and `url.scheme` is the scheme of the URL, which can be any word.
       - **From the provider:** `gen_ai.response.id`, `gen_ai.response.model`, and `gen_ai.response.finish_reasons` are [copied from the reply](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/log.rs#L2093-L2109) as they are.
       - **Exact names:** Each name must be the one in the exported span. The gateway [renames](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/semconv.rs) some attributes first, so `http.host` in this list has no effect on `server.address`.
-    - **What stays:** Numbers, IDs, addresses, and text that comes from the gateway, its config, or a fixed list, such as the provider, the route, the routed model name, and one of the three URLs below. `gen_ai.request.encoding_formats` would repeat a field of the request, but the gateway doesn't set it for these three URLs.
+    - **What stays:** The gateway exports numbers, IDs, addresses and fixed or configured text such as the provider, route, routed model and one of the three paths below. Before MLflow stores the trace, the [collector allowlist in ADR-0009](ADR-0009-L9-observability-and-strict-docs.md#decision-outcome) drops `route` and keeps the caller IP, routed model, reasoning token count, total cost and time to first token when present. `gen_ai.request.encoding_formats` would repeat a field of the request, but the gateway doesn't set it for these three URLs.
     - **What isn't traced:** The `filter` lets through only `POST` calls to exactly `/v1/chat/completions`, `/v1/messages`, or `/v1/responses`. A URL with a query is never traced, not even a harmless one such as `/v1/messages?beta=true`. Calls that fail with an error of the gateway itself, such as a wrong client key or a provider that can't be reached, aren't traced either. They are only in the gateway's own log. An error reply from a provider, an unknown model name, a body that isn't valid JSON, and a compressed body that can't be unpacked are traced, without the text in question. The last one is traced even without a client key.
     - **Why so strict:** Without the `filter`, spans contain the URL with its query, and the text of a gateway error can quote a request or a reply. The HTTP method can be any word, such as a key, and is in the [name of the span](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/trc.rs#L317-L325). The gateway reads the body before it checks the key and the method, so a call without a key and with an unreadable body got such a method into a span in a test. `remove` can't solve this, because it changes no span name and works only on the span for the incoming request, not on the one for the call to the provider. That second span has the provider's own host name. If a model set `hostOverride` or `baseUrl` to an IP address, the gateway would [keep the caller's host](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/proxy/httpproxy.rs#L4992-L5011) instead, and in a test with `hostOverride` it arrived in `http.host`. The contract tests and CI refuse both settings.
     - **Without a collector:** Traces are lost and calls still work. The gateway logs a warning and an error for each batch it can't send. Stopping it took up to 5 seconds in the tests.
@@ -81,6 +81,8 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 ## Primary-Source Evidence
 
 Checked 2026-12-22 UTC, and the options for traces on 2026-12-24 UTC. A row that was checked again later gives its own date. Licenses are the SPDX identifiers GitHub reports unless noted. `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+
+Checked 2026-12-31 UTC against `v1.8.1`. The gateway includes [`route`](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/log.rs#L1958-L1969) and [usage and timing attributes](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/log.rs#L2136-L2155) in the fields it [passes to the tracer](https://github.com/agentgateway/agentgateway/blob/v1.8.1/crates/agentgateway/src/telemetry/log.rs#L2296-L2324).
 
 | Upstream | License | Version | Proof / status |
 | :--- | :--- | :--- | :--- |
