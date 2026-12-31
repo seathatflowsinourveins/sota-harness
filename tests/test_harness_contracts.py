@@ -5725,8 +5725,12 @@ def test_uv_lock_is_checked_against_pypi() -> None:
     assert list(uv["audit"]) == ["malware-check"]
     assert uv["audit"]["malware-check"] is True
     # With one wrong value, such as `malware-check = 1`, uv warns and ignores all of `[tool.uv]`.
+    # The caller's UV_* variables would change what this shows. UV_NO_CONFIG hides the warning.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
     command = [_tool("uv"), "version", "--frozen", "--offline"]
-    res = subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True, check=True)
+    res = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=True
+    )
     assert res.stderr == ""
     # `uv` would read this file instead of `[tool.uv]`.
     assert not (REPO_ROOT / "uv.toml").exists()
