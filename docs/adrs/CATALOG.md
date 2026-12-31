@@ -13,7 +13,7 @@ Three columns show how current each ADR is. Each one repeats a frontmatter field
 
 | ID | Layer | Status | Version | Title | Date | Evidence Checked (UTC) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [ADR-0001](ADR-0001-L0-toolchain-secrets-and-zero-self-invention.md) | `L0` | accepted | `2.2.0` | Toolchain, Secrets, and Zero Self-Invention | `2026-12-31` | `2026-12-31T00:25:16Z` |
+| [ADR-0001](ADR-0001-L0-toolchain-secrets-and-zero-self-invention.md) | `L0` | accepted | `2.3.0` | Toolchain, Secrets, and Zero Self-Invention | `2026-12-31` | `2026-12-31T03:50:30Z` |
 | [ADR-0002](ADR-0002-L1-frontier-model-triad-and-local-embeddings.md) | `L1` | accepted | `1.1.0` | Frontier Model Triad and Local Embeddings | `2026-12-30` | `2026-12-30T10:04:07Z` |
 | [ADR-0003](ADR-0003-L2-interactive-harnesses-and-orca-fleet.md) | `L2` | accepted | `1.2.0` | Interactive Harnesses and Stateless Agentic Loops | `2026-12-31` | `2026-12-31T00:00:05Z` |
 | [ADR-0004](ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md) | `L3-L4` | accepted | `2.1.0` | Agentic SDKs and Durable Workflows | `2026-12-30` | `2026-12-30T19:03:31Z` |

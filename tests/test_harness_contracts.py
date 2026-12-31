@@ -5172,10 +5172,31 @@ def test_mise_lock_version_rule(tool: str, requested: str, locked: str, satisfie
     assert _mise_lock_satisfies(tool, requested, locked) is satisfied
 
 
+def test_mise_lock_keeps_the_provenance_of_each_tool() -> None:
+    """Without this record, mise can install a tool without proof of who built it."""
+    text = (REPO_ROOT / "mise.lock").read_text(encoding="utf-8")
+    locked = tomllib.loads(text)["tools"]
+    platforms = ("platforms.linux-x64", "platforms.macos-arm64")
+    recorded = {
+        (tool, platform): entry[platform].get("provenance")
+        for tool, entries in locked.items()
+        for entry in entries
+        for platform in platforms
+    }
+    github = {"actionlint", "age", "prek", "python", "ruff", "ty", "uv", "zizmor"}
+    cosign = {"syft", "trivy", "yq"}
+    assert {key: value for key, value in recorded.items() if value} == {
+        (tool, platform): "github-attestations" if tool in github else "cosign"
+        for tool in github | cosign
+        for platform in platforms
+    }
+
+
 def test_mise_lock_tracked_and_covers_all_tools() -> None:
     assert "mise.lock" in _git_tracked_files(), "mise.lock must be tracked in git"
     mise_cfg = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
     assert mise_cfg["settings"]["locked"] is True, "mise must install only what mise.lock has"
+    assert mise_cfg["settings"]["locked_verify_provenance"] is True
     tools = mise_cfg["tools"]
     locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
     assert tools, "mise.toml [tools] must be non-empty"
@@ -5690,7 +5711,7 @@ LOCK_SOURCES_JQ = (
 )
 
 
-def test_uv_lock_is_checked_against_pypi() -> None:
+def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
     """Pin the seven-day limit and the two commands that apply it to uv.lock.
 
     A plain `uv lock --check` accepts a release that is too new, another hash, and another host.
@@ -5700,6 +5721,17 @@ def test_uv_lock_is_checked_against_pypi() -> None:
     assert uv["exclude-newer"] == f"{manifest['lockfile_cooldown_days']} days"
     # Either key can lift the limit, for one package or for one index.
     assert not {"exclude-newer-package", "index"} & set(uv)
+    # No other key: `malware-check-url` could name another service.
+    assert list(uv["audit"]) == ["malware-check"]
+    assert uv["audit"]["malware-check"] is True
+    # With one wrong value, such as `malware-check = 1`, uv warns and ignores all of `[tool.uv]`.
+    # Nothing else may speak here, so uv gets an empty home and no variable of the caller.
+    command = [_tool("uv"), "version", "--frozen", "--offline"]
+    env = {"HOME": str(tmp_path)}
+    res = subprocess.run(
+        command, cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=True
+    )
+    assert res.stderr == ""
     # `uv` would read this file instead of `[tool.uv]`.
     assert not (REPO_ROOT / "uv.toml").exists()
 

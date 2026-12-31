@@ -38,11 +38,15 @@ evals = [
 [tool.uv]
 default-groups = ["dev", "agents", "evals"]
 exclude-newer = "7 days"
+preview-features = ["malware-check"]
 python-preference = "system"
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+
+[tool.uv.audit]
+malware-check = true
 
 [tool.ruff]
 line-length = 100

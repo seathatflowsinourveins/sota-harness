@@ -1,6 +1,7 @@
 # Pure-upstream toolchain pins (Lockfiles-7d policy; every pin is cooled as of 2026-12-30T18:30:08Z, when quint 0.35.1 completed its 7d cooldown).
 [settings]
 locked = true
+locked_verify_provenance = true
 lockfile_platforms = ["linux-x64", "macos-arm64"]
 minimum_release_age = "7d"
 
