@@ -171,7 +171,7 @@ gateway-validate:
     trap 'rm -rf "$tmp"' EXIT
     cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
     "$bin" --validate-only -f "$tmp/agentgateway.yaml"
-    OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+    SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
 
 # Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
@@ -211,7 +211,7 @@ gateway-validate-runtime bin config yq_bin="yq":
     got="${got%% *}"
     [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] || fail "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)"
     exec env -i PATH=/usr/local/bin:/usr/bin:/bin \
-      OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
+      SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
       "$bin" --validate-only -f "$config"
 
 # Refuses a missing or blank gateway key, because `agentgateway --validate-only` accepts a blank one. Reads the keys
@@ -222,8 +222,8 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
     #!/usr/bin/env bash
     set -euo pipefail
     exec env -i PATH="$PATH" HOME="$HOME" "$1" --no-defaults --profile banked_api exec \
-      --only OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n '
-        (strenv(OMNIROUTE_MASTER_API_KEY) | test("[[:graph:]]")) or error("OMNIROUTE_MASTER_API_KEY is missing or blank"),
+      --only SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n '
+        (strenv(SOTA_GATEWAY_API_KEY) | test("[[:graph:]]")) or error("SOTA_GATEWAY_API_KEY is missing or blank"),
         (strenv(OPENAI_API_KEY) | test("[[:graph:]]")) or error("OPENAI_API_KEY is missing or blank"),
         (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"),
         (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")
@@ -235,14 +235,14 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
 # the key is only in the environment, so it is never a process argument.
 # BANKED_EVAL_KEY_NAME is the name of the key's variable. DOTENV_PATH stops promptfoo from loading a local .env.
 eval-banked:
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=SOTA_GATEWAY_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
 
 # Asks a real model the eight questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
 # `env -i` and fnox isolate the key as in eval-banked, and no shell or `env` follows fnox. Inspect reads the nearest
 # .env at or above its working directory, so it runs in a temporary folder that has an empty one. Inspect exits with 0
 # even after wrong answers or failed requests, so read the result: only a reported accuracy of 1.0 is a pass.
 eval-inspect:
-    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/omniroute-master/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
 # OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
 # fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because

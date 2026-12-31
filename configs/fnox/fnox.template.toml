@@ -22,4 +22,4 @@ default_provider = "age"
 # ANTHROPIC_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # GEMINI_API_KEY = { provider = "age", value = "age-encrypted-..." }
 # Client key that the banked gateway requires from callers. Use a long random value, not a provider key.
-# OMNIROUTE_MASTER_API_KEY = { provider = "age", value = "age-encrypted-..." }
+# SOTA_GATEWAY_API_KEY = { provider = "age", value = "age-encrypted-..." }
