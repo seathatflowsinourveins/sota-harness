@@ -510,10 +510,25 @@ jobs:
           TRACE="$(openssl rand -hex 16)"
           SPAN="$(openssl rand -hex 8)"
           NOW="$(date +%s)"
-          jq -nc --arg t "$TRACE" --arg s "$SPAN" --arg n "$NOW" '{resourceSpans: [{scopeSpans: [{spans: [{traceId: $t, spanId: $s, name: "ci-smoke", kind: 1, startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000"}]}]}]}' \
+          # agentgateway v1.8.1 exports total cost as a decimal string and first-token latency in seconds.
+          jq -nc --arg t "$TRACE" --arg s "$SPAN" --arg n "$NOW" '
+            {resourceSpans: [{scopeSpans: [{spans: [{
+              traceId: $t, spanId: $s, name: "ci-smoke", kind: 1,
+              startTimeUnixNano: "\($n)000000000", endTimeUnixNano: "\($n)500000000",
+              attributes: [
+                {key: "agw.ai.usage.cost.total", value: {stringValue: "0.0025"}},
+                {key: "agw.ai.time_to_first_token", value: {doubleValue: 0.125}}
+              ]
+            }]}]}]}' \
             | curl -fsS --retry 10 --retry-all-errors --retry-delay 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:4318/v1/traces
-          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://127.0.0.1:5001/api/3.0/mlflow/traces/get?trace_id=tr-$TRACE" | jq -e '.trace.trace_info.state == "OK"'
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 "http://127.0.0.1:5001/api/3.0/mlflow/traces/get?trace_id=tr-$TRACE" \
+            | jq -e '
+              .trace.trace_info.state == "OK" and
+              (.trace.spans[0] |
+                any(.attributes[]; .key == "agw.ai.usage.cost.total" and .value.string_value == "0.0025") and
+                any(.attributes[]; .key == "agw.ai.time_to_first_token" and .value.double_value == 0.125))'
           # A separate error trace must keep its status code and safe attributes through the scrubber.
+          # Exercise a synthetic double-valued cost here as well.
           # MLflow propagates only known resource service names to root span attributes.
           TRACE="$(openssl rand -hex 16)"
           SPAN="$(openssl rand -hex 8)"
@@ -535,6 +550,8 @@ jobs:
                   attributes: [
                     {key: "gen_ai.prompt", value: {stringValue: "SENTINEL_SECRET_PROMPT"}},
                     {key: "gen_ai.request.model", value: {stringValue: "gemini-4-hydrogen"}},
+                    {key: "gen_ai.usage.reasoning_tokens", value: {intValue: "128"}},
+                    {key: "agw.ai.usage.cost.total", value: {doubleValue: 0.0025}},
                     {key: "http.response.status_code", value: {intValue: "200"}},
                     {key: "client.address", value: {stringValue: "127.0.0.1"}}
                   ],
@@ -560,6 +577,8 @@ jobs:
                 ((.events[0].attributes // []) | length == 0) and
                 any(.attributes[]; .key == "service.name" and .value.string_value == "claude-code") and
                 any(.attributes[]; .key == "gen_ai.request.model" and .value.string_value == "gemini-4-hydrogen") and
+                any(.attributes[]; .key == "gen_ai.usage.reasoning_tokens" and (.value.int_value | tostring) == "128") and
+                any(.attributes[]; .key == "agw.ai.usage.cost.total" and .value.double_value == 0.0025) and
                 any(.attributes[]; .key == "http.response.status_code" and (.value.int_value | tostring) == "200") and
                 any(.attributes[]; .key == "client.address" and .value.string_value == "127.0.0.1"))'
           # MLflow has no login, so it must refuse a foreign Host header. Grafana must refuse a password sent to /login.

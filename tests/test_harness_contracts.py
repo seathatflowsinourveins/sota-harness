@@ -570,9 +570,11 @@ EXPECTED_COLLECTOR: dict[str, Any] = {
                         '"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", '
                         '"gen_ai.usage.cache_read.input_tokens", '
                         '"gen_ai.usage.cache_creation.input_tokens", '
+                        '"gen_ai.usage.reasoning_tokens", "agw.ai.usage.cost.total", '
+                        '"agw.ai.time_to_first_token", '
                         '"http.request.method", "http.response.status_code", '
                         '"http.status", "url.path", "client.address", '
-                        '"network.peer.port", "server.port", "error.type", "rpc.system", '
+                        '"server.port", "error.type", "rpc.system", '
                         '"rpc.service", "rpc.method", "rpc.grpc.status_code"])',
                     ],
                 },
