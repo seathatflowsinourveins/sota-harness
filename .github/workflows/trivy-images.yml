@@ -44,7 +44,7 @@ jobs:
       - name: Set up pinned yq via mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: "2026.12.10"
+          version: "2026.12.17"
           install_args: "yq"
 
       # Fails on an empty list, an odd service name, or an image without a digest, so no image is skipped silently.

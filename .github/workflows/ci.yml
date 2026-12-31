@@ -74,7 +74,7 @@ jobs:
       - name: Set up locked Python and pinned upstream CLIs via mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: "2026.12.10"
+          version: "2026.12.17"
           install_args: "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
@@ -816,7 +816,7 @@ jobs:
       - name: Set up locked Python and pinned OPA, just, yq, fnox, prek, syft, gitleaks, and lychee via mise (macos-arm64)
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: "2026.12.10"
+          version: "2026.12.17"
           install_args: "python opa just yq fnox prek syft gitleaks lychee"
 
       - name: Verify mise.lock integrity (linux-x64, macos-arm64)
