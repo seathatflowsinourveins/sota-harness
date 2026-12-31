@@ -5413,9 +5413,28 @@ def test_mise_security_patch_exemption_matches_manifest_and_adr() -> None:
     ).replace(tzinfo=datetime.UTC)
     assert cooldown == published + datetime.timedelta(days=manifest["lockfile_cooldown_days"])
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0001-*.md")).read_text(encoding="utf-8")
-    assert "mise_security_patch_exemption = true" in adr
+    decision = adr.partition("\n## Decision Outcome\n")[2].partition("\n## ")[0]
+    assert (
+        "[layers.L0].mise_security_patch_exemption.security_patch_exemption = true" in decision
+    ), "ADR-0001 Decision Outcome must document the exact boolean key path"
+    expected_url = f"https://github.com/jdx/mise/releases/tag/v{exemption['version']})"
+    mise_rows = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in adr.splitlines()
+        if line.lstrip().startswith("| [jdx/mise](")
+    ]
+    matching = [row for row in mise_rows if len(row) == 6 and expected_url in row[0]]
+    assert len(matching) == 1, f"Expected one adopted jdx/mise evidence row, got {matching}"
+    _, _, row_version, row_published, row_cooled, row_status = matching[0]
+    assert row_version == f"`{exemption['version']}`"
+    assert row_published == exemption["published_utc"]
+    assert row_cooled == exemption["cooldown_complete_utc"]
+    assert "mise_security_patch_exemption.security_patch_exemption = true" in row_status
     for ghsa in exemption["advisories_fixed"]:
-        assert ghsa in adr
+        assert ghsa in row_status
+    assert set(re.findall(r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}", row_status)) == set(
+        exemption["advisories_fixed"]
+    )
 
 
 def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None:
