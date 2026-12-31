@@ -7,7 +7,7 @@ model:
     OpenAICompatible:
       name: banked-gateway
       base_url: http://127.0.0.1:20128/v1
-      api_key: { env: OMNIROUTE_MASTER_API_KEY }
+      api_key: { env: SOTA_GATEWAY_API_KEY }
 instructions: >-
   You get one code review finding and the severity rules of REVIEW.md. Give the finding
   the highest severity that fits the rules, and choose the higher one when in doubt. A P0

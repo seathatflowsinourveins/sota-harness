@@ -869,7 +869,7 @@ EXPECTED_BANKED_LLM = {
             "mode": "strict",
             "keys": [
                 {
-                    "key": "$OMNIROUTE_MASTER_API_KEY",
+                    "key": "$SOTA_GATEWAY_API_KEY",
                     "metadata": {"client": "banked-master"},
                 }
             ],
@@ -955,9 +955,9 @@ EXPECTED_BANKED_LLM = {
 }
 EVAL_BANKED_COMMAND = (
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    "BANKED_EVAL_KEY_NAME=OMNIROUTE_MASTER_API_KEY DOTENV_PATH=/dev/null "
+    "BANKED_EVAL_KEY_NAME=SOTA_GATEWAY_API_KEY DOTENV_PATH=/dev/null "
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- "
+    "fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- "
     f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
 )
 EVAL_PROMPTFOO_COMMAND = (
@@ -970,18 +970,18 @@ EVAL_INSPECT_COMMAND = (
     "trap 'rm -rf \"$d\"' EXIT HUP INT TERM; "
     'install -m 0400 /dev/null "$d/.env"; '
     'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    "OMNIROUTE_MASTER_BASE_URL=http://127.0.0.1:20128/v1 "
+    "SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 "
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 "
-    "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY -- "
+    "fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- "
     'uv run --no-sync --project "$PWD" --directory "$d" '
     'inspect eval "$PWD/tests/eval_inspect_banked.py" '
-    "--model openai-api/omniroute-master/gemini/gemini-4-hydrogen "
+    "--model openai-api/sota-gateway/gemini/gemini-4-hydrogen "
     "--model-base-url http://127.0.0.1:20128/v1 "
     "--max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
     '--log-dir "${TMPDIR:-/tmp}/inspect-logs"'
 )
 EVAL_BANKED_FIXED_ENV = {
-    "BANKED_EVAL_KEY_NAME": "OMNIROUTE_MASTER_API_KEY",
+    "BANKED_EVAL_KEY_NAME": "SOTA_GATEWAY_API_KEY",
     "DOTENV_PATH": "/dev/null",
     "NO_PROXY": "127.0.0.1",
     "no_proxy": "127.0.0.1",
@@ -1002,7 +1002,7 @@ HOSTILE_EVAL_ENV = {
 }
 VALIDATE_RUNTIME_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "OMNIROUTE_MASTER_API_KEY": "placeholder",
+    "SOTA_GATEWAY_API_KEY": "placeholder",
     "OPENAI_API_KEY": "placeholder",
     "ANTHROPIC_API_KEY": "placeholder",
     "GEMINI_API_KEY": "placeholder",
@@ -1499,7 +1499,7 @@ def _agent_spec_pair(rel: str) -> tuple[str, str]:
         "OpenAICompatible": {
             "name": "banked-gateway",
             "base_url": "http://127.0.0.1:20128/v1",
-            "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
+            "api_key": {"env": "SOTA_GATEWAY_API_KEY"},
         }
     }
     prefix, _, pair = agent["name"].partition(":")
@@ -3888,7 +3888,7 @@ def test_gateway_validate_runs_the_pinned_binary_on_temporary_copies(tmp_path: P
     gateway = (
         f"printf '%s\\n' \"$*\" >> '{log}'\n"
         'cmp "$3" "configs/gateway/$(basename "$3")" || exit 1\n'
-        'case "$3" in *banked*) [ "$OMNIROUTE_MASTER_API_KEY" = placeholder ] ;; esac'
+        'case "$3" in *banked*) [ "$SOTA_GATEWAY_API_KEY" = placeholder ] ;; esac'
     )
     digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
     key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
@@ -4066,7 +4066,7 @@ def test_systemd_gateway_unit_contract() -> None:
     )
     repo, runtime = "%h/sota-harness", "%t/sota-agentgateway"
     binary, config = f"{runtime}/agentgateway", f"{runtime}/agentgateway.banked.yaml"
-    keys = "OMNIROUTE_MASTER_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY"
+    keys = "SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY"
     clean_env = "/usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=%h"
     # Comparing the whole section also rejects an added directive and a changed order.
     assert sections["[Service]"] == [
@@ -4197,7 +4197,7 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
     assert recipe["dependencies"] == []
     marker = "SYNTHETIC_KEY_MARKER"
-    expected = {**EVAL_BANKED_FIXED_ENV, "OMNIROUTE_MASTER_API_KEY": marker}
+    expected = {**EVAL_BANKED_FIXED_ENV, "SOTA_GATEWAY_API_KEY": marker}
     # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
     fixed = "|".join(expected)
     record = f"printf '%s\\n' \"${{0##*/}} $*\" >> '{tmp_path}/args'\n"
@@ -4212,12 +4212,12 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
         # The first `env` in PATH is this one, so its arguments are recorded too.
         "env": f'{record}exec /usr/bin/env "$@"',
         "fnox": f'{record}{record_env("fnox")}while [ "$1" != "--" ]; do shift || exit 2; done\n'
-        f'shift\nOMNIROUTE_MASTER_API_KEY={marker} exec "$@"',
+        f'shift\nSOTA_GATEWAY_API_KEY={marker} exec "$@"',
         "promptfoo": record + record_env("promptfoo"),
     }
     hostile = {
         **HOSTILE_EVAL_ENV,
-        "OMNIROUTE_MASTER_API_KEY": "inherited",
+        "SOTA_GATEWAY_API_KEY": "inherited",
         "SHELLOPTS": "xtrace",
     }
     res = _run_just_with_stubs("eval-banked", tmp_path, stubs, hostile)
@@ -4231,8 +4231,7 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     assert first.startswith("env -i PATH=")
     promptfoo = f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
     assert rest == [
-        "fnox --no-defaults --profile banked_api exec --only OMNIROUTE_MASTER_API_KEY "
-        f"-- {promptfoo}",
+        f"fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- {promptfoo}",
         promptfoo,
     ]
     assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
@@ -4242,7 +4241,7 @@ def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
     assert set(lines("promptfoo-values")) == {f"{name}={value}" for name, value in expected.items()}
     names = {"PATH", "HOME", "TMPDIR", *expected}
     assert set(lines("promptfoo-names")) - SHELL_OWN_NAMES == names
-    assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {"OMNIROUTE_MASTER_API_KEY"}
+    assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {"SOTA_GATEWAY_API_KEY"}
 
 
 def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None:
@@ -4263,7 +4262,7 @@ def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None
     )
     hostile = {
         **{name: f"{value}-{marker}" for name, value in HOSTILE_EVAL_ENV.items()},
-        "OMNIROUTE_MASTER_API_KEY": marker,
+        "SOTA_GATEWAY_API_KEY": marker,
         "DOTENV_PATH": f"{tmp_path}/{marker}.env",
         "NO_PROXY": marker,
         "no_proxy": marker,
@@ -5057,7 +5056,7 @@ def test_promptfoo_replay_native(request: pytest.FixtureRequest, tmp_path: Path)
 def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
     marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
     fixed = {
-        "OMNIROUTE_MASTER_BASE_URL": base_url,
+        "SOTA_GATEWAY_BASE_URL": base_url,
         "NO_PROXY": "127.0.0.1",
         "no_proxy": "127.0.0.1",
         "PYTHON_DOTENV_DISABLED": "1",
@@ -5082,12 +5081,12 @@ if names != {allowed!r}:
     sys.exit(f"fnox got the wrong environment names: {{sorted(names ^ {allowed!r})}}")
 options, command = sys.argv[1:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
 if options != [
-    "--no-defaults", "--profile", "banked_api", "exec", "--only", "OMNIROUTE_MASTER_API_KEY"
+    "--no-defaults", "--profile", "banked_api", "exec", "--only", "SOTA_GATEWAY_API_KEY"
 ]:
     sys.exit("fnox got unexpected options")
 if command[0] != "uv":
     sys.exit("fnox must start uv directly, not through a shell or env")
-os.execvpe("uv", command, {{**os.environ, "OMNIROUTE_MASTER_API_KEY": {marker!r}}})
+os.execvpe("uv", command, {{**os.environ, "SOTA_GATEWAY_API_KEY": {marker!r}}})
 """
     uv = f"""\
 argv = sys.argv[1:]
@@ -5099,7 +5098,7 @@ dotenv = os.lstat(os.path.join(folder, ".env"))
 with open({str(report)!r}, "w", encoding="utf-8") as file:
     json.dump({{
         "names": sorted(names),
-        "key_matches": os.environ.get("OMNIROUTE_MASTER_API_KEY") == {marker!r},
+        "key_matches": os.environ.get("SOTA_GATEWAY_API_KEY") == {marker!r},
         "fixed_matches": all(os.environ.get(k) == v for k, v in {fixed!r}.items()),
         "key_in_argv": any({marker!r} in arg for arg in argv),
         "cwd": os.getcwd(),
@@ -5137,7 +5136,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
                 "OPENAI_API_KEY": "hostile",
                 "ANTHROPIC_API_KEY": "hostile",
                 "GEMINI_API_KEY": "hostile",
-                "OMNIROUTE_MASTER_API_KEY": "hostile",
+                "SOTA_GATEWAY_API_KEY": "hostile",
                 "HTTP_PROXY": "http://proxy.invalid:8080",
                 "HTTPS_PROXY": "http://proxy.invalid:8080",
                 "ALL_PROXY": "socks5://proxy.invalid:1080",
@@ -5154,7 +5153,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
     assert "hostile" not in output, "An inherited key was printed"
 
     got = json.loads(report.read_text(encoding="utf-8"))
-    assert set(got["names"]) == allowed | {"OMNIROUTE_MASTER_API_KEY"}
+    assert set(got["names"]) == allowed | {"SOTA_GATEWAY_API_KEY"}
     assert got["key_matches"] and got["fixed_matches"] and not got["key_in_argv"]
     cwd = got["cwd"]
     assert Path(cwd).parent == tmp
@@ -5162,7 +5161,7 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
     assert got["argv"] == [
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
         *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
-        *("--model", "openai-api/omniroute-master/gemini/gemini-4-hydrogen"),
+        *("--model", "openai-api/sota-gateway/gemini/gemini-4-hydrogen"),
         *("--model-base-url", base_url, "--max-tokens", "8192"),
         *("--max-retries", "1", "-M", "max_retries=0"),
         *("--attempt-timeout", "300", "--timeout", "300", "--log-dir", f"{tmp}/inspect-logs"),

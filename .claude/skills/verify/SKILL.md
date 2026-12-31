@@ -65,9 +65,9 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
     chmod 0400 "$d/gateway.yaml"
     yq -e '(.gateways | length) == 1 and .config.enableIpv6 == false and .config.adminAddr == "off" and .config.statsAddr == "127.0.0.1:28020" and .config.readinessAddr == "127.0.0.1:28021" and .gateways.banked-api-loopback.bindAddress == "127.0.0.1" and .gateways.banked-api-loopback.port == 28128 and (.llm.policies.localRateLimit | length) == 2' \
       "$d/gateway.yaml" >/dev/null
-    env -i OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
+    env -i SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
       GEMINI_API_KEY=placeholder "$gw_bin" --validate-only -f "$d/gateway.yaml"
-    env -i OMNIROUTE_MASTER_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
+    env -i SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
       GEMINI_API_KEY=placeholder "$gw_bin" -f "$d/gateway.yaml" >/dev/null 2>&1 &
     gw_pid=$!
     ready=0

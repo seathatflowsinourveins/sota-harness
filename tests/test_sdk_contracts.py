@@ -237,10 +237,10 @@ def _check_agent_spec(path: str, *output_fields: str) -> None:
         try:
             Agent.from_file(sys.argv[1])
         except UserError as exc:
-            assert "OMNIROUTE_MASTER_API_KEY" in str(exc)
+            assert "SOTA_GATEWAY_API_KEY" in str(exc)
         else:
             raise AssertionError("The spec must read the key from the environment")
-        os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
+        os.environ["SOTA_GATEWAY_API_KEY"] = "placeholder"
         agent = Agent.from_file(sys.argv[1])
         route = (agent.model.model_name, str(agent.model.base_url))
         assert route == ("gemini/gemini-4-hydrogen", "http://127.0.0.1:20128/v1/")
@@ -261,7 +261,7 @@ def test_l3_agent_spec_uses_the_banked_gateway() -> None:
             OpenAICompatible:
               name: banked-gateway
               base_url: http://127.0.0.1:20128/v1
-              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+              api_key: { env: SOTA_GATEWAY_API_KEY }
         instructions: >-
           You get a claim and the text of its cited source. Say whether the text supports the claim.
           Quote the sentence that decides it, or leave the quote empty if there is none. Use only
@@ -295,7 +295,7 @@ def test_l3_pin_verifier_spec_uses_the_banked_gateway() -> None:
             OpenAICompatible:
               name: banked-gateway
               base_url: http://127.0.0.1:20128/v1
-              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+              api_key: { env: SOTA_GATEWAY_API_KEY }
         instructions: >-
           You get a package, a version, and the text of its primary sources, such as the release
           page and the license file. Copy the release time of that version and the SPDX identifier
@@ -335,7 +335,7 @@ def test_l3_review_triager_spec_uses_the_banked_gateway() -> None:
             OpenAICompatible:
               name: banked-gateway
               base_url: http://127.0.0.1:20128/v1
-              api_key: { env: OMNIROUTE_MASTER_API_KEY }
+              api_key: { env: SOTA_GATEWAY_API_KEY }
         instructions: >-
           You get one code review finding and the severity rules of REVIEW.md. Give the finding
           the highest severity that fits the rules, and choose the higher one when in doubt. A P0
@@ -374,7 +374,7 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
     provider = {
         "name": "banked-gateway",
         "base_url": "http://127.0.0.1:20128/v1",
-        "api_key": {"env": "OMNIROUTE_MASTER_API_KEY"},
+        "api_key": {"env": "SOTA_GATEWAY_API_KEY"},
     }
     assert spec["model"] == {
         "name": "openai-chat:gemini/gemini-4-hydrogen",
@@ -405,7 +405,7 @@ def test_l3_agent_spec_tries_the_banked_gateway_once(name: str) -> None:
             return httpx2.Response(500)
 
         os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
-        os.environ["OMNIROUTE_MASTER_API_KEY"] = "placeholder"
+        os.environ["SOTA_GATEWAY_API_KEY"] = "placeholder"
         sent = []
         # Only the transport is replaced, so the request comes from the model and provider of the
         # spec. If the SDK ever uses another transport, the hook stops it.

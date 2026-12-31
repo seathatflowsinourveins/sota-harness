@@ -219,35 +219,24 @@ def find_legacy_surface_hits(files: Mapping[str, str]) -> list[str]:
 
 
 OMNIROUTE_RE = re.compile(r"(?i)omniroute")
-HARNESS_TESTS = "tests/test_harness_contracts.py"
-KEY_ONLY = frozenset({"OMNIROUTE_MASTER_API_KEY"})
-INSPECT_TOKENS = KEY_ONLY | {"OMNIROUTE_MASTER_BASE_URL", "omniroute-master"}
-OMNIROUTE_FILE_TOKENS = {
-    ".claude/skills/verify/SKILL.md": KEY_ONLY,
-    ".github/workflows/ci.yml": INSPECT_TOKENS,
-    "configs/agents/claim-checker.yaml": KEY_ONLY,
-    "configs/agents/pin-verifier.yaml": KEY_ONLY,
-    "configs/agents/review-triager.yaml": KEY_ONLY,
-    "configs/fnox/fnox.template.toml": KEY_ONLY,
-    "configs/gateway/agentgateway.banked.yaml": KEY_ONLY,
-    "configs/systemd/sota-agentgateway.service": KEY_ONLY,
-    "docs/adrs/ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md": KEY_ONLY,
-    ADR_0005: KEY_ONLY | {"omniroute"},
-    ADR_0008: INSPECT_TOKENS,
-    "justfile": INSPECT_TOKENS,
-    HARNESS_TESTS: INSPECT_TOKENS,
-    "tests/test_sdk_contracts.py": KEY_ONLY,
-}
-ADR_0005_LEGACY_LINE = (
-    "  - **Legacy env var name (post-freeze rename):** `OMNIROUTE_MASTER_API_KEY` is retained "
-    "temporarily for backward compatibility with the live `fnox` `banked_api` profile and "
-    "`just eval-banked`. Rename to a gateway-neutral secret key in a coordinated post-freeze PR "
-    "once `noesis#622` lifts and `noesis` exits `omniroute`."
+REQUIRED_TRACKED_PATHS = frozenset(
+    {
+        ".claude/skills/verify/SKILL.md",
+        ".github/workflows/ci.yml",
+        "configs/agents/claim-checker.yaml",
+        "configs/agents/pin-verifier.yaml",
+        "configs/agents/review-triager.yaml",
+        "configs/fnox/fnox.template.toml",
+        "configs/gateway/agentgateway.banked.yaml",
+        "configs/systemd/sota-agentgateway.service",
+        "docs/adrs/ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md",
+        "docs/adrs/ADR-0005-L5-protocols-mcp-and-loopback-gateways.md",
+        "docs/adrs/ADR-0008-L8-adversarial-review-and-eval-loops.md",
+        "justfile",
+        "tests/test_harness_contracts.py",
+        "tests/test_sdk_contracts.py",
+    }
 )
-
-
-def _joins_token(ch: str) -> bool:
-    return ch.isalnum() or ch in {"_", "-", "\u2013", "\u2014"}
 
 
 def find_omniroute_violations(files: Mapping[str, str]) -> list[str]:
@@ -255,25 +244,9 @@ def find_omniroute_violations(files: Mapping[str, str]) -> list[str]:
     for rel, text in files.items():
         if rel in OMNIROUTE_EXCLUDED:
             continue
-        lines = _lines(text)
-        allowed = OMNIROUTE_FILE_TOKENS.get(rel, frozenset())
-        unique = rel == ADR_0005 and lines.count(ADR_0005_LEGACY_LINE) == 1
-        for n, raw in enumerate([rel, *lines]):
+        for n, raw in enumerate([rel, *_lines(text)]):
             for match in OMNIROUTE_RE.finditer(raw):
-                start = match.start()
-                left = raw[start - 1] if start else ""
-                if rel == HARNESS_TESTS and raw.endswith(r"\n", 0, start):
-                    prefix = raw[: start - 1]
-                    if (len(prefix) - len(prefix.rstrip("\\"))) % 2:
-                        left = ""
-                name = next((t for t in allowed if raw.startswith(t, start)), "")
-                end = start + len(name)
-                if name == "omniroute":
-                    valid = unique and raw == ADR_0005_LEGACY_LINE and raw[end:] == "`."
-                else:
-                    valid = name and not _joins_token(left) and not _joins_token(raw[end : end + 1])
-                if not n or not valid:
-                    hits.append(f"{rel}:{n}:{match.group()}")
+                hits.append(f"{rel}:{n}:{match.group()}")
     return hits
 
 
@@ -300,9 +273,9 @@ def test_zero_legacy_surface_in_tracked_repo() -> None:
     assert find_legacy_surface_hits(_load_tracked_files()) == []
 
 
-def test_omniroute_shim_ratchet_in_tracked_repo() -> None:
+def test_zero_omniroute_in_tracked_repo() -> None:
     tracked = _load_tracked_files()
-    assert tracked.keys() >= OMNIROUTE_FILE_TOKENS.keys()
+    assert tracked.keys() >= REQUIRED_TRACKED_PATHS
     assert find_omniroute_violations(tracked) == []
 
 
@@ -353,24 +326,35 @@ def test_legacy_surface_catches_banned_classes_and_formats() -> None:
 
 
 def test_omniroute_ratchet_enforces_files_and_tokens() -> None:
-    key, line = "OMNIROUTE_MASTER_API_KEY", ADR_0005_LEGACY_LINE
-    for rel in ("x", "uv.lock", "tests/test_sdk_contracts.py"):
-        assert find_omniroute_violations({rel: "omniroute-master"})
-    assert find_omniroute_violations({key: ""})
-    for dash in "-\u2013\u2014":
-        assert find_omniroute_violations({HARNESS_TESTS: dash + key})
-        assert find_omniroute_violations({HARNESS_TESTS: key + dash})
-    for value in ("omniroute", key.lower(), r"\\n" + key, key + "_EXTRA"):
-        assert find_omniroute_violations({HARNESS_TESTS: value}), value
-    for value in (line.replace("temporarily", "forever"), line + "\n" + line):
-        assert find_omniroute_violations({ADR_0005: value})
-    canonical = {
-        HARNESS_TESTS: r"\n" + key + r"\\\n" + key,
-        ADR_0005: line,
-        "justfile": " ".join(INSPECT_TOKENS),
-        ADR_0008: "",
+    retired_adr_0005_line = (
+        "  - **Legacy env var name (post-freeze rename):** `OMNIROUTE_MASTER_API_KEY` is retained "
+        "temporarily for backward compatibility with the live `fnox` `banked_api` profile and "
+        "`just eval-banked`. Rename to a gateway-neutral secret key in a coordinated post-freeze "
+        "PR once `noesis#622` lifts and `noesis` exits `omniroute`."
+    )
+    retired = {
+        "OMNIROUTE_MASTER_API_KEY": ["OMNIROUTE"],
+        "OMNIROUTE_MASTER_BASE_URL": ["OMNIROUTE"],
+        "omniroute-master": ["omniroute"],
+        "omniroute": ["omniroute"],
+        "xOmniRoute2": ["OmniRoute"],
+        retired_adr_0005_line: ["OMNIROUTE", "omniroute"],
     }
-    assert not find_omniroute_violations(canonical)
+    current = "SOTA_GATEWAY_API_KEY SOTA_GATEWAY_BASE_URL openai-api/sota-gateway/gemini"
+    for rel in (
+        "uv.lock",
+        "justfile",
+        ADR_0005,
+        "tests/test_harness_contracts.py",
+        "tests/test_sdk_contracts.py",
+    ):
+        for value, found in retired.items():
+            expected = [f"{rel}:2:{name}" for name in found]
+            assert find_omniroute_violations({rel: f"{current}\n{value}"}) == expected, value
+        assert find_omniroute_violations({rel: current}) == []
+    for rel, name in (("configs/omniroute.yaml", "omniroute"), ("OmniRoute/x.md", "OmniRoute")):
+        assert find_omniroute_violations({rel: current}) == [f"{rel}:0:{name}"]
+    assert sorted(OMNIROUTE_EXCLUDED) == [SELF_REL]
 
 
 def test_git_redirection_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:

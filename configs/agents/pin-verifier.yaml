@@ -7,7 +7,7 @@ model:
     OpenAICompatible:
       name: banked-gateway
       base_url: http://127.0.0.1:20128/v1
-      api_key: { env: OMNIROUTE_MASTER_API_KEY }
+      api_key: { env: SOTA_GATEWAY_API_KEY }
 instructions: >-
   You get a package, a version, and the text of its primary sources, such as the release
   page and the license file. Copy the release time of that version and the SPDX identifier
