@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "2.5.0"
+version: "2.5.1"
 date: 2026-12-31
 evidence_checked_utc: "2026-12-31T22:38:20Z"
 layer: L0
@@ -70,7 +70,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified, activel
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row of this section was read again at that time or later that day. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, and the Python and `mise` rows below were re-checked on 2026-12-31 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was read again at that time or later that day. A row that was added or changed after that day has a later check date, given in the next sentence or in the row itself. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, and the Python and `mise` rows below were re-checked on 2026-12-31 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
