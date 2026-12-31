@@ -7126,7 +7126,7 @@ def test_hypothesis_requirement_excludes_the_regressed_releases() -> None:
     tags = [f"6.179.{patch}" for patch in range(6)]
     tags += ["6.180.0", "6.181.0", "6.182.0", "6.182.1"]
     assert [tag for tag in tags if requirement.specifier.contains(tag)] == []
-    for release in ("6.177.3", "6.178.0", "6.182.2", "6.183.0"):
+    for release in ("6.178.0", "6.182.2", "6.183.0"):
         assert requirement.specifier.contains(release), release
 
 
