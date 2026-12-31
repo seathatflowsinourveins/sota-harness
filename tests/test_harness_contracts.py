@@ -5173,7 +5173,7 @@ def test_mise_lock_version_rule(tool: str, requested: str, locked: str, satisfie
 
 
 def test_mise_lock_keeps_the_provenance_of_each_tool() -> None:
-    """mise insists on proof of who built a tool only if its lock entry records a provenance."""
+    """Without this record, mise can install a tool without proof of who built it."""
     text = (REPO_ROOT / "mise.lock").read_text(encoding="utf-8")
     locked = tomllib.loads(text)["tools"]
     platforms = ("platforms.linux-x64", "platforms.macos-arm64")
@@ -5721,8 +5721,13 @@ def test_uv_lock_is_checked_against_pypi() -> None:
     assert uv["exclude-newer"] == f"{manifest['lockfile_cooldown_days']} days"
     # Either key can lift the limit, for one package or for one index.
     assert not {"exclude-newer-package", "index"} & set(uv)
-    # An exact match also refuses `malware-check-url`, which could name another service.
-    assert uv["audit"] == {"malware-check": True}
+    # No other key: `malware-check-url` could name another service.
+    assert list(uv["audit"]) == ["malware-check"]
+    assert uv["audit"]["malware-check"] is True
+    # With one wrong value, such as `malware-check = 1`, uv warns and ignores all of `[tool.uv]`.
+    command = [_tool("uv"), "version", "--frozen", "--offline"]
+    res = subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True, check=True)
+    assert res.stderr == ""
     # `uv` would read this file instead of `[tool.uv]`.
     assert not (REPO_ROOT / "uv.toml").exists()
 
