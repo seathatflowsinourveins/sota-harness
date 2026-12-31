@@ -31,8 +31,12 @@ policy:
       exit 1
     fi
 
+# The first line refuses a package from a file, a Git repository, or a direct address, because the 7-day limit doesn't
+# apply to those. `--refresh` then compares every file in uv.lock with PyPI and with the limit as of now. Without it,
+# `uv` accepts a release that is too new, another hash, or another download host (ADR-0001).
 security:
-    uv lock --check
+    yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
+    uv lock --check --refresh --no-build
     MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64
     ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
     osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
