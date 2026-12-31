@@ -101,14 +101,14 @@ rejected = ["black", "isort", "flake8", "mypy", "pyright", "pre-commit"]
 name = "Adversarial Review & Evaluation Loops"
 adr = "ADR-0008"
 winners = ["REVIEW.md", "UKGovernmentBEIS/inspect_ai", "promptfoo/promptfoo", "pytest-dev/pytest", "pytest-dev/pytest-xdist", "HypothesisWorks/hypothesis"]
-pins = { inspect_ai = "0.3.298", openai = "3.76.1", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.177.3" }
+pins = { inspect_ai = "0.3.298", openai = "3.76.1", pytest = "9.2.0", pytest_xdist = "3.9.0", hypothesis = "6.178.0" }
 candidates_not_adopted = ["stanfordnlp/dspy", "gepa", "microsoft/playwright-mcp", "trycua/cua"]
 
 [layers.L9]
 name = "Observability & Strict Docs"
 adr = "ADR-0009"
 winners = ["opentelemetry-python", "open-telemetry/opentelemetry-collector-releases", "mlflow/mlflow", "grafana/grafana", "zensical/zensical", "lycheeverse/lychee"]
-pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.19.0", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.7", lychee = "0.24.2", otel_collector = "0.167.0", grafana = "13.4.1" }
+pins = { opentelemetry_api = "1.46.2", opentelemetry_sdk = "1.46.2", mlflow = "3.19.0", mlflow_skinny = "3.19.0", alembic = "1.20.1", sqlalchemy = "2.1.10", zensical = "0.1.8", lychee = "0.24.2", otel_collector = "0.167.0", grafana = "13.4.1" }
 candidates_not_adopted = ["langfuse/langfuse", "Arize-ai/phoenix"]
 rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashboards", "podman", "podman-compose", "kubernetes-sigs/kind", "grafana/alloy", "jaegertracing/jaeger", "grafana/docker-otel-lgtm", "wjdp/htmltest", "raviqqe/muffet", "raviqqe/muffy", "JustinBeckwith/linkinator"]
 
