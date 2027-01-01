@@ -3743,7 +3743,19 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     assert runs == []
 
 
-@pytest.mark.parametrize("kind", ["new", "old", "hardlink", "slash", "relative"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "new",
+        "old",
+        "hardlink",
+        "link with a capital",
+        "slash",
+        "relative",
+        "link and dots",
+        "linked folder after dots",
+    ],
+)
 def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "codex"
     config, profile = dest / "config.toml", dest / "fast.config.toml"
@@ -3755,14 +3767,34 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
         profile.write_text("old")
     elif kind == "hardlink":
         profile.hardlink_to(config)
-    paths = {"slash": f"{dest}//", "relative": os.path.relpath(dest, REPO_ROOT)}
+    elif kind == "link with a capital":
+        (dest / "Fast.config.toml").symlink_to(config)
+    elif kind == "link and dots":
+        (dest / "sub").mkdir()
+        (tmp_path / "link").symlink_to(dest / "sub")
+    elif kind == "linked folder after dots":
+        # The recipe checks `place`, and not the link `real/place` that the path leads to.
+        (tmp_path / "place").mkdir()
+        (tmp_path / "real/sub").mkdir(parents=True)
+        (tmp_path / "real/place").symlink_to(dest)
+        (tmp_path / "link").symlink_to(tmp_path / "real/sub")
+    paths = {
+        "slash": f"{dest}//",
+        "relative": os.path.relpath(dest, REPO_ROOT),
+        "link and dots": f"{tmp_path}/link/..",
+        "linked folder after dots": f"{tmp_path}/link/../place/.",
+    }
     env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode == 0, res.stderr
     assert kind == "new" or (dest / "mine.config.toml").read_text() == "mine"
-    names = [f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES]
-    others = {"config.toml", "mine.config.toml"}
-    assert {path.name for path in dest.iterdir()} - others == set(names)
+    names = {f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES}
+    others = {"config.toml", "mine.config.toml"} | ({"sub"} if kind == "link and dots" else set())
+    found = {path.name for path in dest.iterdir()} - others
+    if kind == "link with a capital":
+        # On a disk that ignores case, this is the same file, and the folder keeps its old name.
+        found = found - {"Fast.config.toml"} | {"fast.config.toml"}
+    assert found == names
     for name in names:
         assert (dest / name).read_bytes() == (REPO_ROOT / "configs/codex" / name).read_bytes()
         assert stat.S_IMODE((dest / name).lstat().st_mode) == 0o600
@@ -3805,6 +3837,12 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     assert res.returncode != 0
     assert state() == before
     assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
+
+
+def test_a_failed_copy_of_the_codex_profiles_is_an_error(tmp_path: Path) -> None:
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / "codex")}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {"install": "exit 7"}, env)
+    assert res.returncode == 7
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")

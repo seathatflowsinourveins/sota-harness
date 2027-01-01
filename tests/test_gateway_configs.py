@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -46,9 +47,13 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
         return subprocess.run(command, env=KEYS, check=False, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("config", [BASE, BANKED], ids=lambda config: config.name)
-def test_agentgateway_accepts_the_config(config: Path) -> None:
-    res = validate(config)
+def test_agentgateway_accepts_the_base_config() -> None:
+    res = validate(BASE)
+    assert res.returncode == 0, res.stderr
+
+
+def test_agentgateway_accepts_the_banked_config() -> None:
+    res = validate(BANKED)
     assert res.returncode == 0, res.stderr
 
 
@@ -63,35 +68,42 @@ def test_agentgateway_refuses_a_misspelled_field(tmp_path: Path) -> None:
     assert "unknown field `bindAdress`" in res.stderr
 
 
-@pytest.mark.parametrize("pinned", [True, False])
-def test_only_the_pinned_file_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
-) -> None:
-    """Stand-ins for `mise` and agentgateway show what starts, with which file and which keys."""
+@pytest.fixture
+def seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put stand-ins for `mise` and agentgateway in place. The second writes down its input."""
     seen = tmp_path / "seen"
     stubs = {
-        "mise": f"echo '{tmp_path}'",
-        "agentgateway": f'{{ echo "$*"; cat "$3"; env; }} > \'{seen}\'',
+        "mise": f"echo {shlex.quote(str(tmp_path))}",
+        "agentgateway": f'{{ printf "%s\\n" "$@"; cat "$3"; env; }} > {shlex.quote(str(seen))}',
     }
     for name, body in stubs.items():
         (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (tmp_path / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("OPENAI_API_KEY", "real")
-    gateway = (tmp_path / "agentgateway").read_bytes()
-    digest = hashlib.sha256(gateway if pinned else b"another file").hexdigest()
+    return seen
+
+
+def pin(folder: Path, program: bytes) -> Path:
+    """Write a manifest with the SHA-256 of `program` as the pinned one."""
+    digest = hashlib.sha256(program).hexdigest()
     pins = f"darwin_arm64 = '{digest}'\nlinux_amd64 = '{digest}'\n"
-    manifest = tmp_path / "manifest.toml"
+    manifest = folder / "manifest.toml"
     manifest.write_text(f"[layers.L5.agentgateway_sha256]\n{pins}", encoding="utf-8")
-    if not pinned:
-        with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
-            validate(BANKED, manifest)
-        assert not seen.exists(), "An agentgateway with another digest was run"
-        return
+    return manifest
+
+
+def test_a_file_with_another_digest_never_runs(tmp_path: Path, seen: Path) -> None:
+    with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
+        validate(BANKED, pin(tmp_path, b"another file"))
+    assert not seen.exists(), "An agentgateway with another digest was run"
+
+
+def test_agentgateway_gets_a_copy_and_only_placeholder_keys(tmp_path: Path, seen: Path) -> None:
+    manifest = pin(tmp_path, (tmp_path / "agentgateway").read_bytes())
     assert validate(BANKED, manifest).returncode == 0
-    command, _, rest = seen.read_text(encoding="utf-8").partition("\n")
-    options, _, copy = command.rpartition(" ")
-    assert options == "--validate-only -f"
+    *options, copy, rest = seen.read_text(encoding="utf-8").split("\n", 3)
+    assert options == ["--validate-only", "-f"]
     assert not Path(copy).is_relative_to(REPO_ROOT)
     assert not Path(copy).parent.exists(), "The copy was left behind"
     config = BANKED.read_text(encoding="utf-8")
