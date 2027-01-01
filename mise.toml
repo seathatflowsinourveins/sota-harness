@@ -27,8 +27,8 @@ just = "1.60.0"
 lychee = "0.24.2"
 "github:agentgateway/agentgateway" = "1.8.1"
 
-# `mise dot apply` puts these files in place, and `mise dot status --missing` fails if one of them differs (ADR-0003).
-# Each profile has its own entry, because a wildcard would hide a missing one.
+# `mise dot apply` puts these files in place, and `just doctor` compares them (ADR-0003). Each profile has its own entry,
+# because a wildcard would hide a missing one. Like Codex, a target takes an empty CODEX_HOME for none.
 [dotfiles]
 "~/.claude/CLAUDE.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
 "~/.codex/AGENTS.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
@@ -38,33 +38,26 @@ lychee = "0.24.2"
 source = "configs/codex/fast.config.toml"
 mode = "copy"
 permissions = "0600"
-variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/fast.config.toml" }]
+variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/fast.config.toml" }]
 
 [dotfiles."standard.config.toml"]
 source = "configs/codex/standard.config.toml"
 mode = "copy"
 permissions = "0600"
-variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/standard.config.toml" }]
+variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/standard.config.toml" }]
 
 [dotfiles."deep.config.toml"]
 source = "configs/codex/deep.config.toml"
 mode = "copy"
 permissions = "0600"
-variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/deep.config.toml" }]
+variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/deep.config.toml" }]
 
 [dotfiles."adversarial.config.toml"]
 source = "configs/codex/adversarial.config.toml"
 mode = "copy"
 permissions = "0600"
-variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/adversarial.config.toml" }]
-
-# Like Codex, this takes an empty CODEX_HOME for none, and the targets above follow links.
-[vars]
-codex_home = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) }}"
+variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/adversarial.config.toml" }]
 
 # A config.toml that is a link could lead to one of the profiles. Then `mise dot apply` changes nothing.
 [bootstrap.hooks]
-pre-dotfiles = [
-  'mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"',
-  'test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"',
-]
+pre-dotfiles = 'test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"'

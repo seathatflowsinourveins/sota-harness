@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -70,12 +71,6 @@ def check_nothing_changes(home: Path, reason: str, *args: str) -> None:
     assert state(home) == before
 
 
-def check_difference(home: Path, place: str, **env: str) -> None:
-    res = dot(home, "status", "--missing", **env)
-    assert res.returncode != 0
-    assert place in res.stdout + res.stderr
-
-
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     """Return a home folder with a charter and two other files in the Codex folder.
@@ -101,19 +96,36 @@ def ready(home: Path) -> Path:
     return home
 
 
-def test_mise_runs_only_two_plain_commands() -> None:
+def test_mise_toml_names_these_files_and_starts_one_command() -> None:
+    """A section such as `hooks`, a template, a setting, or an option of a tool could start more."""
     config = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
-    # A section such as `hooks`, `tasks`, or `env` could also start a program.
-    assert set(config) == {"settings", "tools", "dotfiles", "vars", "bootstrap"}
-    folder = "${CODEX_HOME:-$HOME/.codex}"
-    commands = [f'mkdir -p -- "{folder}"', f'test ! -L "{folder}/config.toml"']
-    assert config["bootstrap"] == {"hooks": {"pre-dotfiles": commands}}
+    assert set(config) == {"settings", "tools", "dotfiles", "bootstrap"}
+    assert all(re.fullmatch(r"[0-9.]+", version) for version in config["tools"].values())
+    assert config["settings"] == {
+        "locked": True,
+        "locked_verify_provenance": True,
+        "lockfile_platforms": ["linux-x64", "macos-arm64"],
+        "minimum_release_age": "7d",
+    }
+    folder = "env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute"
+    links = {f"~/{link}": {"source": f"~/{CHARTER}", "mode": "symlink"} for link in LINKS}
+    profiles = {
+        name: {
+            "source": f"configs/codex/{name}",
+            "mode": "copy",
+            "permissions": "0600",
+            "variants": [{"default": True, "target": f"{{{{ {folder} }}}}/{name}"}],
+        }
+        for name in PROFILES
+    }
+    assert config["dotfiles"] == links | profiles
+    hook = 'test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"'
+    assert config["bootstrap"] == {"hooks": {"pre-dotfiles": hook}}
 
 
 def test_apply_puts_everything_in_place_and_changes_nothing_else(home: Path) -> None:
     (home.parent / "repo/configs/codex/other.config.toml").write_text("other")
     before = state(home)
-    assert dot(home, "status", "--missing").returncode != 0
     res = dot(home, "apply")
     assert res.returncode == 0, res.stderr
     check_profiles(home / ".codex")
@@ -123,11 +135,18 @@ def test_apply_puts_everything_in_place_and_changes_nothing_else(home: Path) -> 
     assert before.items() <= after.items()
     profiles = {f".codex/{name}" for name in PROFILES}
     assert after.keys() - before.keys() == {*LINKS, *profiles, ".claude", ".gemini"}
-    assert dot(home, "status", "--missing").returncode == 0
+    assert dot(home, "apply").returncode == 0
+    assert state(home) == after
 
 
 def test_apply_makes_a_missing_codex_folder(home: Path) -> None:
     shutil.rmtree(home / ".codex")
+    before = state(home)
+    for preview in (("diff",), ("apply", "--dry-run")):
+        res = dot(home, *preview)
+        assert res.returncode == 0, res.stderr
+        assert "fast.config.toml" in res.stdout + res.stderr
+        assert state(home) == before
     assert dot(home, "apply").returncode == 0
     check_profiles(home / ".codex")
 
@@ -138,9 +157,6 @@ def test_codex_home_can_have_a_strange_name(home: Path, name: str) -> None:
     assert dot(home, "apply", CODEX_HOME=str(folder)).returncode == 0
     check_profiles(folder)
     assert not (home / ".codex/fast.config.toml").exists()
-    assert dot(home, "status", "--missing", CODEX_HOME=str(folder)).returncode == 0
-    (folder / "deep.config.toml").write_text("other")
-    check_difference(home, "deep.config.toml", CODEX_HOME=str(folder))
 
 
 def test_relative_codex_home(home: Path) -> None:
@@ -153,22 +169,17 @@ def test_empty_codex_home_counts_as_none(home: Path) -> None:
     check_profiles(home / ".codex")
 
 
-@pytest.mark.parametrize("path", ["link", "link/child/.."])
-def test_codex_home_follows_links_as_codex_does(home: Path, path: str) -> None:
+@pytest.mark.parametrize("args", [(), ("link/deep.config.toml",)], ids=["all", "one file"])
+def test_codex_home_can_be_a_link(home: Path, args: tuple[str, ...]) -> None:
     (home / "folder").mkdir()
-    (home / "real").mkdir()
     (home / "link").symlink_to("folder")
-    (home / "folder/child").symlink_to("../real/child")
-    (home / "real/child").mkdir()
-    assert dot(home, "apply", CODEX_HOME=f"{home}/{path}").returncode == 0
-    real = (home / path).resolve()
-    assert real == home.resolve() / ("folder" if path == "link" else "real")
-    check_profiles(real)
+    names = [f"{home}/{name}" for name in args]
+    assert dot(home, "apply", *names, CODEX_HOME=f"{home}/link").returncode == 0
+    if args:
+        assert [path.name for path in (home / "folder").iterdir()] == ["deep.config.toml"]
+    else:
+        check_profiles(home / "folder")
     assert (home / "link").is_symlink()
-    # `just doctor` names the files like this.
-    for name in PROFILES:
-        res = dot(home, "status", "--missing", str(real / name), CODEX_HOME=f"{home}/{path}")
-        assert res.returncode == 0, res.stderr
 
 
 def test_apply_corrects_a_link_to_another_file(home: Path) -> None:
@@ -221,6 +232,7 @@ def test_apply_needs_a_config_that_is_no_link(home: Path, args: tuple[str, ...])
     (home / ".codex/config.toml").rename(home / ".codex/fast.config.toml")
     (home / ".codex/config.toml").symlink_to("fast.config.toml")
     check_nothing_changes(home, "/config.toml", *args)
+    check_nothing_changes(home, "/config.toml", *args, str(home / LINKS[0]))
 
 
 @BOTH
@@ -244,24 +256,23 @@ def test_one_profile_needs_no_charter(home: Path) -> None:
     assert not (home / ".codex/deep.config.toml").exists()
 
 
-def test_without_a_name_both_commands_cover_your_own_dotfiles(ready: Path) -> None:
+def test_apply_repairs_the_mode(ready: Path) -> None:
+    (ready / ".codex/fast.config.toml").chmod(0o644)
+    assert dot(ready, "apply").returncode == 0
+    check_profiles(ready / ".codex")
+
+
+def test_without_a_name_apply_covers_your_own_dotfiles(ready: Path) -> None:
     (ready / ".config/mise").mkdir(parents=True)
     mine = '[dotfiles]\n"~/mine" = { source = "~/.agents/CHARTER.md", mode = "symlink" }\n'
     (ready / ".config/mise/config.toml").write_text(mine)
-    for name in (*LINKS, *(f".codex/{name}" for name in PROFILES)):
-        for command in (("apply",), ("status", "--missing")):
-            assert dot(ready, *command, str(ready / name)).returncode == 0
+    for name in (LINKS[0], ".codex/fast.config.toml"):
+        (ready / name).unlink()
+        assert dot(ready, "apply", str(ready / name)).returncode == 0
+        assert (ready / name).exists()
     assert not (ready / "mine").exists()
-    check_difference(ready, "~/mine")
     assert dot(ready, "apply").returncode == 0
     assert (ready / "mine").is_symlink()
-
-
-def test_status_refuses_a_name_that_it_does_not_know(ready: Path) -> None:
-    unknown = str(ready / ".codex/my.config.toml")
-    res = dot(ready, "status", "--missing", unknown)
-    assert res.returncode != 0
-    assert unknown in res.stderr
 
 
 @pytest.mark.parametrize("name", ["CI", "MISE_YES"])
@@ -292,71 +303,3 @@ def test_yes_replaces_a_hard_link_and_keeps_the_other_name(home: Path) -> None:
     assert dot(home, "apply", "--yes").returncode == 0
     check_profiles(home / ".codex")
     assert (home / ".codex/config.toml").read_text() == "b"
-
-
-@pytest.mark.parametrize("name", PROFILES)
-def test_status_finds_other_text(ready: Path, name: str) -> None:
-    with (ready / ".codex" / name).open("a") as file:
-        file.write("\n")
-    check_difference(ready, f"/.codex/{name}")
-
-
-@pytest.mark.parametrize("name", PROFILES)
-def test_status_finds_a_missing_profile(ready: Path, name: str) -> None:
-    (ready / ".codex" / name).unlink()
-    check_difference(ready, f"/.codex/{name}")
-
-
-@pytest.mark.parametrize("name", PROFILES)
-def test_status_needs_every_profile(ready: Path, name: str) -> None:
-    (ready.parent / "repo/configs/codex" / name).unlink()
-    check_difference(ready, f"/.codex/{name}")
-
-
-def test_status_needs_the_codex_folder(ready: Path) -> None:
-    check_difference(ready, "fast.config.toml", CODEX_HOME=str(ready / "missing"))
-
-
-def test_status_finds_another_mode_and_apply_repairs_it(ready: Path) -> None:
-    (ready / ".codex/fast.config.toml").chmod(0o644)
-    check_difference(ready, "/.codex/fast.config.toml")
-    assert dot(ready, "apply").returncode == 0
-    check_profiles(ready / ".codex")
-
-
-def test_status_finds_a_folder(ready: Path) -> None:
-    (ready / ".codex/fast.config.toml").unlink()
-    (ready / ".codex/fast.config.toml").mkdir()
-    check_difference(ready, "/.codex/fast.config.toml")
-
-
-def test_status_finds_a_link_to_the_same_text(ready: Path) -> None:
-    profile = ready / ".codex/fast.config.toml"
-    profile.symlink_to(profile.rename(ready / "same"))
-    check_difference(ready, "/.codex/fast.config.toml")
-
-
-@pytest.mark.parametrize("link", LINKS)
-def test_status_finds_a_missing_link(ready: Path, link: str) -> None:
-    (ready / link).unlink()
-    check_difference(ready, f"~/{link}")
-
-
-@pytest.mark.parametrize("link", LINKS)
-def test_status_finds_a_link_to_another_file(ready: Path, link: str) -> None:
-    (ready / link).unlink()
-    (ready / "other").write_text("a")
-    (ready / link).symlink_to(ready / "other")
-    check_difference(ready, f"~/{link}")
-
-
-def test_status_finds_a_hard_link_to_the_charter(ready: Path) -> None:
-    (ready / LINKS[0]).unlink()
-    (ready / LINKS[0]).hardlink_to(ready / CHARTER)
-    check_difference(ready, f"~/{LINKS[0]}")
-
-
-def test_status_finds_a_missing_charter(ready: Path) -> None:
-    (ready / CHARTER).unlink()
-    for link in LINKS:
-        check_difference(ready, f"~/{link}")
