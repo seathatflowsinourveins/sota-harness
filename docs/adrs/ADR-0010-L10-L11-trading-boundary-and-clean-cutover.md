@@ -1,7 +1,7 @@
 ---
 status: accepted
-version: "1.4.0"
-date: 2026-12-31
+version: "1.5.0"
+date: 2027-01-01
 evidence_checked_utc: "2026-12-31T22:09:22Z"
 layer: L10-L11
 ---
@@ -118,7 +118,7 @@ Live trading execution services run on WSL2 and were put under a switch freeze. 
             - **Discs and boot order:** The run shut the virtual machine down gracefully with `Stop-VM`, removed the installer and seed DVDs, mounted `Z:\SOTA-Harness-VM\nocloud\steps.iso`, and set `SOTA-OS.vhdx` as the first boot device. It deleted the private seed disc `Z:\SOTA-Harness-VM\nocloud\cidata.iso`. The copy of `cidata.iso` on the Mac was removed after the run. The private SSH keys were not touched.
             - **Host checks and restart:** The canonical check block of Step 3 printed `PASS: settings, 2 disks, 15 deny rules, and 3 firewall rules are as planned`. The run then restarted `SOTA-Harness-VM` and printed `===STEP4_3_TO_4_5_PASS===`. Before that last line, the launcher also asserted that `ms_tcpip6` on `vEthernet (SOTA-Internal)` was `Enabled=False`. It throws an error otherwise and never prints the line, so the line implies this check, although the transcript prints no value for it. `192.168.77.2:22` was `CLOSED` in a separate check from the WSL host, which is not part of the transcript.
             - **What stays open:** This milestone settles only the question of guest compatibility. All of these gates stay as they are:
-                - **Guest configuration (Step 5):** The updates, the `ext4` mount of the data disk at `/srv/sota`, Docker Engine `29.10.2`, Ollama `0.40.25`, the gateway, XERJ, and the Compose stack are still to do. The pin of `containerd.io` is still `2.4.3`, and the watch for `2.4.4` or newer in Docker's index goes on. The run checked no setting inside the guest, so none of those under "Tuning decisions" below is confirmed there yet.
+                - **Guest configuration (Step 5):** The updates, the `ext4` mount of the data disk at `/srv/sota`, Docker Engine `29.10.2`, Ollama `0.40.26`, the gateway, XERJ, and the Compose stack are still to do. The pin of `containerd.io` is still `2.4.3`, and the watch for `2.4.4` or newer in Docker's index goes on. The run checked no setting inside the guest, so none of those under "Tuning decisions" below is confirmed there yet.
                 - **Firewall checks before SSH:** For the three firewall rules, Step 3 checks only the profiles and the interface, port, and address filters. Its `PASS` covers neither `EnforcementStatus` in `ActiveStore`, nor the authenticated bypass, nor `Program`, `Service`, `Package`, and `Owner`. Every check under "Broker-port blocks" below must still pass before network acceptance or any SSH installation.
                 - **Way from the Mac:** The first boot is done, but how the Mac reaches the virtual machine is still undecided (see "Mac-to-VM SSH reachability" below).
                 - **Automatic start:** The memory gate under "Still open" below must pass again before `AutomaticStartAction` is set to `Start`.
