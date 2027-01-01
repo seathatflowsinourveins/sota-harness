@@ -1581,6 +1581,7 @@ agents = [
     { name = "pydantic-ai-slim", extra = ["openai"] },
 ]
 dev = [
+    { name = "httpx2" },
     { name = "hypothesis" },
     { name = "packaging" },
     { name = "pydantic" },
@@ -1588,6 +1589,7 @@ dev = [
     { name = "pytest-xdist" },
     { name = "pyyaml" },
     { name = "ruff" },
+    { name = "tenacity" },
     { name = "tomli" },
     { name = "ty" },
     { name = "zensical" },
@@ -1611,6 +1613,7 @@ agents = [
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.84.0" },
 ]
 dev = [
+    { name = "httpx2", specifier = ">=2.18.2" },
     { name = "hypothesis", specifier = ">=6.178.0,!=6.179.*,!=6.180.*,!=6.181.*,!=6.182.0,!=6.182.1" },
     { name = "packaging", specifier = ">=26.4" },
     { name = "pydantic", specifier = ">=2.14.4" },
@@ -1618,6 +1621,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "ruff", specifier = ">=0.17.8" },
+    { name = "tenacity", specifier = ">=9.2.1" },
     { name = "tomli", specifier = ">=2.5.0" },
     { name = "ty", specifier = ">=1.5.0" },
     { name = "zensical", specifier = ">=0.1.8" },

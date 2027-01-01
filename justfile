@@ -57,6 +57,11 @@ test:
     uv run --no-sync pytest -n auto --dist worksteal -q
     uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml
 
+# Starts the observability stack with Docker and checks it. Only the Linux job runs this, which then stops the stack.
+observability:
+    uv run --no-sync pytest -q tests/observability_stack.py
+    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml tests/observability_stack.py
+
 sync:
     uv sync --locked --all-groups --no-progress
 

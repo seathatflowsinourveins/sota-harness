@@ -6262,30 +6262,6 @@ def test_opa_allows_only_loopback_binds_on_permitted_ports(
     )
 
 
-def _run_ci_jq(before: str, value: object, **variables: object) -> tuple[bool, object, str]:
-    """Run the jq program that follows `before` in ci.yml on `value`.
-
-    Return whether jq accepted the value, its output, and its error text. The program is in single
-    quotes, which have no escapes in a shell, so it ends at the next one.
-    """
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count(before) == 1, f"ci.yml must have exactly one {before!r}"
-    assert before.endswith("'")
-    program = workflow.partition(before)[2].partition("'")[0]
-    jq = shutil.which("jq")
-    assert jq is not None, "jq CLI must be installed"
-    args = [arg for k, v in variables.items() for arg in ("--argjson", k, json.dumps(v))]
-    res = subprocess.run(
-        [jq, "-ec", *args, program],
-        cwd=REPO_ROOT,
-        input=json.dumps(value),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    return res.returncode == 0, json.loads(res.stdout or "null"), res.stderr
-
-
 def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     fleet = tomllib.loads(
@@ -6330,45 +6306,6 @@ def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
         "`gemini-helium` is approved for focused executor tasks only (ADR-0002), "
         "so its verdict does not count."
     ) in (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
-
-
-def test_ci_refuses_wrong_dashboard_panel_values() -> None:
-    def accepted(panels: list[Any]) -> bool:
-        answers = [{"results": {"A": {"frames": [{"data": {"values": v}}]}}} for v in panels]
-        return _run_ci_jq('jq -se --arg v "$PG_PIN" \'', answers, v="18.7")[0]
-
-    # Grafana sends a bigint as a JSON integer, and no rows as an empty list.
-    good: list[Any] = [[["grafana_ro"], ["on"]], [["18.7"]], [[8000000], [1]], []]
-    assert accepted(good)
-    assert not accepted(good[:3])
-    for panel, values in (
-        (0, [["postgres"], ["on"]]),
-        (0, [["grafana_ro"], ["off"]]),
-        (0, [["grafana_ro"], [True]]),
-        (1, [["18.6"]]),
-        (1, [[18.7]]),
-        # jq sorts every string, list, and object after every number, so "0" > 0 is true.
-        (2, [["0"], ["not a number"]]),
-        (2, [["8000000"], ["1"]]),
-        (2, [[8000000], ["1"]]),
-        (2, [["1.5"]]),
-        (2, [[1.5], [1]]),
-        (2, [[0], [1]]),
-        (2, [[8000000], [-1]]),
-        (2, [[None], [1]]),
-        (2, [[True], [1]]),
-        (2, [[[1]], [1]]),
-        (2, [[8000000, 1], [1]]),
-        (2, [[8000000], []]),
-        (2, [[8000000]]),
-        (2, [[8000000], [1], [1]]),
-        (2, [8000000, 1]),
-        (2, []),
-        (2, None),
-        (3, [["l10"], ["t"], [0]]),
-        (3, None),
-    ):
-        assert not accepted([*good[:panel], values, *good[panel + 1 :]]), f"{panel}: {values}"
 
 
 def _check_banked_eval(text: str) -> None:
@@ -6565,7 +6502,6 @@ def _just_dump(justfile: Path) -> dict[str, Any]:
 # The Bash programs that are left in the workflows and the justfile. Each is due to move to an
 # upstream feature or to tests/ (ADR-0007), so this list may only get shorter.
 PROGRAMS_LEFT = [
-    (".github/workflows/ci.yml", "Start the observability stack & send a trace through it"),
     ("justfile", "doctor"),
     ("justfile", "gateway-validate"),
     ("justfile", "gateway-validate-keys"),
@@ -6679,7 +6615,7 @@ def test_no_workflow_or_recipe_is_a_program_but_the_known_ones() -> None:
     adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0007-*.md")).read_text(encoding="utf-8")
     sentence = re.search(r"\*\*Bash programs that are left:\*\* (.+?)\. ", adr)
     assert sentence, "ADR-0007 must list the programs that are left"
-    names = {"ci.yml", *(name for _, name in PROGRAMS_LEFT)}
+    names = {name for _, name in PROGRAMS_LEFT}
     assert set(re.findall(r"`([^`]+)`", sentence[1])) == names
 
 

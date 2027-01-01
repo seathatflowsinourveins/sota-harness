@@ -1,7 +1,7 @@
-"""The check that ends `just test`: by pytest's own report, every test ran.
+"""The check that ends `just test` and `just observability`: by pytest's own report, every test ran.
 
 pytest exits with 0 even if a setting, a plugin, a fixture, or a library such as Hypothesis leaves
-out a test. `just test` runs this file as a plain Python program, so none of them can leave it out.
+out a test. Both recipes run this file as a plain Python program, so none of them can leave it out.
 """
 
 from __future__ import annotations
@@ -48,12 +48,14 @@ def _named_like_tests(node: ast.AST, prefix: str) -> set[str]:
     return names
 
 
-def check_report(report: Path, root: Path, may_skip: set[str]) -> None:
+def check_report(report: Path, root: Path, may_skip: set[str], only: Path | None = None) -> None:
     """Fail if a test is missing from the report, or if it was skipped without a review."""
     # A conftest.py or another plugin could leave out single cases, which the report doesn't show.
     plugins = [*root.glob("conftest.py"), *(root / "tests").rglob("conftest.py")]
     tests = set()
-    for file in (root / "tests").rglob("*.py"):
+    for file in [root / only] if only else (root / "tests").rglob("*.py"):
+        if file == root / "tests" / "observability_stack.py" and not only:
+            continue  # It needs Docker, so it has its own recipe and report.
         tree = ast.parse(file.read_text(encoding="utf-8"))
         tests |= _named_like_tests(tree, ".".join(file.relative_to(root).with_suffix("").parts))
         nodes = ast.walk(tree)
@@ -120,11 +122,25 @@ def test_a_report_in_which_every_test_passed_is_fine(tmp_path: Path) -> None:
         check_report(report, tmp_path, {"tests.test_x.test_d[b]", "tests.test_x.test_e[b]"})
 
 
+def test_the_docker_tests_have_a_report_of_their_own(tmp_path: Path) -> None:
+    stack = "def test_a(): pass\n\ndef test_b(): pass"
+    report = _report(tmp_path, test_x="def test_c(): pass", observability_stack=stack)
+    check_report(report, tmp_path, set())
+    with pytest.raises(AssertionError, match=r"stack.test_a', 'tests.observability_stack.test_b"):
+        check_report(report, tmp_path, set(), Path("tests/observability_stack.py"))
+    nested = tmp_path / "tests" / "x" / "observability_stack.py"
+    nested.parent.mkdir()
+    nested.write_text("def test_d(): pass", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"tests\.x\.observability_stack\.test_d"):
+        check_report(report, tmp_path, set())
+
+
 def test_a_plugin_is_refused(tmp_path: Path) -> None:
     for name in ("conftest.py", "tests/x/conftest.py", "tests/test_x.py"):
         file = tmp_path / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text('pytest_plugins = ["tests.x"]', encoding="utf-8")
+        loads_one = "" if file.name == "conftest.py" else 'pytest_plugins = ["tests.x"]'
+        file.write_text(loads_one, encoding="utf-8")
         with pytest.raises(AssertionError, match=f"pytest plugin: .*/{name}"):
             check_report(tmp_path / "report.xml", tmp_path, set())
         file.unlink()
@@ -178,7 +194,10 @@ def test_a_test_that_did_not_run_is_refused(tmp_path: Path, files: dict[str, str
 
 
 if __name__ == "__main__":
-    report = Path(sys.argv[1])
-    check_report(report, REPO_ROOT, _reviewed_skips())
+    report, *files = map(Path, sys.argv[1:])
+    if files:
+        check_report(report, REPO_ROOT, set(), *files)
+    else:
+        check_report(report, REPO_ROOT, _reviewed_skips())
     # The next run has to write a new one.
     report.unlink()
