@@ -14,6 +14,7 @@ import plistlib
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1587,6 +1588,8 @@ def _run_just_with_stubs(
             text=True,
             capture_output=True,
             check=False,
+            # A recipe that waits for something fails the test instead of stopping all of them.
+            timeout=60,
         )
 
 
@@ -3060,7 +3063,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "3a9f4bf63cebf0b854b6d1de8f73f92b3aecf8d98da3f49ec014c2f23837f84c"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "c597c6d31532a0eac6b042c7ff2a1250c40860fcbcec74eb8ac4584e063ea87f"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3740,33 +3743,68 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     assert runs == []
 
 
-@pytest.mark.parametrize("kind", ["link", "dangling", "dir", "config", "hardlink", "home", "slash"])
-def test_sync_preflight(tmp_path: Path, kind: str) -> None:
-    dest = tmp_path / "profiles"
-    dest.mkdir()
-    config, last = dest / "config.toml", dest / "adversarial.config.toml"
-    target = tmp_path / "target"
-    target.write_text("original")
-    if kind == "config":
-        config.symlink_to(last)
-    elif kind in {"home", "slash"}:
-        (tmp_path / "alias").symlink_to(dest)
-    elif kind == "dir":
-        last.mkdir()
+@pytest.mark.parametrize("kind", ["new", "old", "hardlink", "slash", "relative"])
+def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
+    dest = tmp_path / "codex"
+    config, profile = dest / "config.toml", dest / "fast.config.toml"
+    if kind != "new":
+        dest.mkdir()
+        config.write_text("mine")
+        (dest / "mine.config.toml").symlink_to(config)
+    if kind == "old":
+        profile.write_text("old")
     elif kind == "hardlink":
-        config.write_text("unchanged")
-        last.hardlink_to(config)
-    else:
-        last.symlink_to(target if kind == "link" else dest / "missing")
-    before = set(dest.iterdir())
-    folder = str(tmp_path / "alias" if kind in {"home", "slash"} else dest)
-    env = {"HOME": str(tmp_path), "CODEX_HOME": folder + ("/" if kind == "slash" else "")}
+        profile.hardlink_to(config)
+    paths = {"slash": f"{dest}//", "relative": os.path.relpath(dest, REPO_ROOT)}
+    env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode == 0, res.stderr
+    assert kind == "new" or (dest / "mine.config.toml").read_text() == "mine"
+    names = [f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES]
+    others = {"config.toml", "mine.config.toml"}
+    assert {path.name for path in dest.iterdir()} - others == set(names)
+    for name in names:
+        assert (dest / name).read_bytes() == (REPO_ROOT / "configs/codex" / name).read_bytes()
+        assert stat.S_IMODE((dest / name).lstat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
+@pytest.mark.parametrize(
+    "kind", ["home", "slash", "dot", "config", "link", "dangling", "folder", "pipe"]
+)
+def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
+    tmp_path: Path, kind: str, name: str
+) -> None:
+    dest = tmp_path / "codex"
+    dest.mkdir()
+    (tmp_path / "alias").symlink_to(dest)
+    for other in EXPECTED_CODEX_PROFILES:
+        (dest / f"{other}.config.toml").write_text("mine")
+    place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
+    if kind not in {"home", "slash", "dot"}:
+        place.unlink(missing_ok=True)
+    if kind in {"config", "link", "dangling"}:
+        place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
+        (tmp_path / "target").write_text("mine")
+    elif kind == "folder":
+        place.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(place)
+    alias = tmp_path / "alias"
+    paths = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/."}
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
+
+    def state() -> dict[str, tuple[int, str | None]]:
+        return {
+            path.name: (path.lstat().st_mode, path.read_text() if path.is_file() else None)
+            for path in dest.iterdir()
+        }
+
+    before = state()
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode != 0
-    assert "Refusing" in res.stderr or "Unsafe profile" in res.stderr
-    assert target.read_text() == "original"
-    assert set(dest.iterdir()) == before
-    assert last.is_symlink() == (kind in {"link", "dangling"})
+    assert state() == before
+    assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
@@ -3789,15 +3827,12 @@ def _doctor_host(home: Path) -> dict[str, str]:
     tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
     (home / "tags").write_text(json.dumps(tags))
     (home / "pins").write_text(json.dumps(pins))
-    gateway = "echo gateway-called"
-    gateway_digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
     query = "-o=json .frontier_models UPSTREAM_MANIFEST.toml"
     curl = f"-q -fsS --noproxy * --max-time 5 {pins['local_embedding_endpoint']}/api/tags"
     return {
-        "agentgateway": gateway,
+        "uv": 'echo "uv-called $*"',
         "prek": 'echo "prek-called $*"',
-        "yq": f'case "$*" in "{query}") cat "$HOME/pins" ;; '
-        f"*sha256*) echo {gateway_digest} ;; *) exit 9 ;; esac",
+        "yq": f'[ "$*" = "{query}" ] && cat "$HOME/pins"',
         "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
     }
 
@@ -3853,7 +3888,10 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
     res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
     assert marker not in res.stdout + res.stderr
-    assert res.stdout.count("gateway-called") == 2
+    gateway = "tests/test_gateway_configs.py"
+    report = "run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
+    called = f"uv-called run --no-sync pytest -q {gateway}\nuv-called {report} {gateway}\n"
+    assert called in res.stdout
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
     if case in {"good", "codex", "claude"}:
         assert res.returncode == 0, res.stderr
@@ -3943,7 +3981,7 @@ def test_host_doctor_rejects_malformed_ollama_input(tmp_path: Path, kind: str) -
     elif kind == "models is an object":
         tags.write_text(json.dumps({"models": {"a": good["models"][0]}}))
     else:
-        stubs["yq"] = stubs["yq"].replace('/pins" ;;', '/pins"; exit 7 ;;')
+        stubs["yq"] += "; exit 7"
     res = _run_doctor_with_good_configs(tmp_path, stubs)
     assert res.returncode != 0 and "Validated" not in res.stdout
 
@@ -3955,40 +3993,6 @@ def test_embedding_digests_match_the_adr() -> None:
     for tag, digest in digests.items():
         assert re.fullmatch(r"[0-9a-f]{64}", digest)
         assert re.search(rf"manifests/{tag}\) `sha256:{digest}`", adr), tag
-
-
-def test_gateway_validate_never_runs_an_unpinned_binary(tmp_path: Path) -> None:
-    marker = tmp_path / "executed"
-    res = _run_just_with_stubs(
-        "gateway-validate", tmp_path, {"agentgateway": f"touch '{marker}'"}, {}
-    )
-    assert res.returncode != 0
-    assert "agentgateway SHA-256 mismatch" in res.stderr
-    assert not marker.exists(), "An unpinned agentgateway binary was executed"
-
-
-def test_gateway_validate_runs_the_pinned_binary_on_temporary_copies(tmp_path: Path) -> None:
-    log = tmp_path / "calls"
-    gateway = (
-        f"printf '%s\\n' \"$*\" >> '{log}'\n"
-        'cmp "$3" "configs/gateway/$(basename "$3")" || exit 1\n'
-        'case "$3" in *banked*) [ "$SOTA_GATEWAY_API_KEY" = placeholder ] ;; esac'
-    )
-    digest = hashlib.sha256(f"#!/bin/sh\n{gateway}\n".encode()).hexdigest()
-    key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
-    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
-    yq = f"[ \"$*\" = '{query}' ] && echo {digest} || echo null"
-    res = _run_just_with_stubs(
-        "gateway-validate", tmp_path, {"agentgateway": gateway, "yq": yq}, {}
-    )
-    assert res.returncode == 0, res.stderr
-    calls = [line.split(" ") for line in log.read_text(encoding="utf-8").splitlines()]
-    assert [call[:2] for call in calls] == [["--validate-only", "-f"]] * 2
-    copies = [Path(call[2]) for call in calls]
-    assert [copy.name for copy in copies] == [Path(BASE_GATEWAY).name, Path(BANKED_GATEWAY).name]
-    for copy in copies:
-        assert not copy.resolve().is_relative_to(REPO_ROOT.resolve())
-        assert not copy.exists(), "The temporary copy was left behind"
 
 
 def _run_gateway_validate_runtime(
@@ -5324,6 +5328,14 @@ def test_agentgateway_sha256_digests_pinned() -> None:
         )
 
 
+def test_mise_installs_the_pinned_agentgateway() -> None:
+    locked = tomllib.loads((REPO_ROOT / "mise.lock").read_text(encoding="utf-8"))["tools"]
+    entry = locked["github:agentgateway/agentgateway"][0]
+    for arch, system in (("darwin_arm64", "macos-arm64"), ("linux_amd64", "linux-x64")):
+        digest = EXPECTED_AGENTGATEWAY_SHA256[arch]
+        assert entry[f"platforms.{system}"]["checksum"] == f"sha256:{digest}"
+
+
 def test_zero_legacy_prose_in_tracked_surface() -> None:
     hits: list[str] = []
     for rel in _git_tracked_files():
@@ -5425,6 +5437,7 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     pins = {name: pin for name, pin in layers["L0"]["pins"].items() if name != "mise"}
     for name, pin in layers["L7"]["pins"].items():
         pins["github:quint-co/quint" if name == "quint" else name.replace("_", "-")] = pin
+    pins["github:agentgateway/agentgateway"] = layers["L5"]["agentgateway_version"]
     # The other L9 pins are Python packages and container images.
     pins["lychee"] = layers["L9"]["pins"]["lychee"]
     assert {name: pin for name, pin in tools.items() if name != "python"} == pins, (
@@ -5500,8 +5513,10 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
     def action_inputs(job: dict[str, Any], action: str) -> dict[str, Any]:
         return action_step(job, action)["with"]
 
+    gateway = "github:agentgateway/agentgateway"
     linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
-    macos_args = "python ast-grep opa just yq fnox prek syft gitleaks lychee"
+    linux_args += f" {gateway}"
+    macos_args = f"python ast-grep opa just yq fnox prek syft gitleaks lychee {gateway}"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -6503,10 +6518,8 @@ def _just_dump(justfile: Path) -> dict[str, Any]:
 # upstream feature or to tests/ (ADR-0007), so this list may only get shorter.
 PROGRAMS_LEFT = [
     ("justfile", "doctor"),
-    ("justfile", "gateway-validate"),
     ("justfile", "gateway-validate-keys"),
     ("justfile", "gateway-validate-runtime"),
-    ("justfile", "sync-codex-profiles"),
 ]
 # `ast-grep` has one kind for `for` and `select`, and one for `while` and `until`. `ERROR` is text
 # that it can't read, although Bash can, such as a `for` loop in braces.

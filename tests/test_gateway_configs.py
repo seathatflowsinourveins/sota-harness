@@ -1,0 +1,103 @@
+"""agentgateway itself checks both gateway configs. `just gateway-validate` runs only this file."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = REPO_ROOT / "UPSTREAM_MANIFEST.toml"
+BASE, BANKED = (
+    REPO_ROOT / "configs/gateway" / name
+    for name in ("agentgateway.yaml", "agentgateway.banked.yaml")
+)
+# agentgateway sees only these, so a real key can't get into it.
+KEYS = dict.fromkeys(
+    ("SOTA_GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"),
+    "placeholder",
+)
+
+
+def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
+    """Let agentgateway check a config. It only runs if the manifest pins its SHA-256."""
+    command = ["mise", "where", "github:agentgateway/agentgateway"]
+    found = subprocess.run(command, cwd=REPO_ROOT, check=False, capture_output=True, text=True)
+    assert found.returncode == 0, f"Run `mise install`: {found.stderr}"
+    gateway = Path(found.stdout.strip()) / "agentgateway"
+    with gateway.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    system = f"{platform.system()}-{platform.machine()}"
+    key = {"Darwin-arm64": "darwin_arm64", "Linux-x86_64": "linux_amd64"}[system]
+    pins = tomllib.loads(manifest.read_text(encoding="utf-8"))["layers"]["L5"]
+    assert digest == pins["agentgateway_sha256"][key], f"{gateway} is not the pinned agentgateway"
+    # The gateway writes into some files that it may write to, so it gets a copy.
+    with tempfile.TemporaryDirectory() as folder:
+        command = [str(gateway), "--validate-only", "-f", shutil.copy(config, folder)]
+        return subprocess.run(command, env=KEYS, check=False, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("config", [BASE, BANKED], ids=lambda config: config.name)
+def test_agentgateway_accepts_the_config(config: Path) -> None:
+    res = validate(config)
+    assert res.returncode == 0, res.stderr
+
+
+def test_agentgateway_refuses_a_misspelled_field(tmp_path: Path) -> None:
+    config = yaml.safe_load(BASE.read_text(encoding="utf-8"))
+    (gateway,) = config["gateways"].values()
+    gateway["bindAdress"] = gateway.pop("bindAddress")
+    # JSON is also YAML.
+    (tmp_path / BASE.name).write_text(json.dumps(config), encoding="utf-8")
+    res = validate(tmp_path / BASE.name)
+    assert res.returncode != 0
+    assert "unknown field `bindAdress`" in res.stderr
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_only_the_pinned_file_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """Stand-ins for `mise` and agentgateway show what starts, with which file and which keys."""
+    seen = tmp_path / "seen"
+    stubs = {
+        "mise": f"echo '{tmp_path}'",
+        "agentgateway": f'{{ echo "$*"; cat "$3"; env; }} > \'{seen}\'',
+    }
+    for name, body in stubs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("OPENAI_API_KEY", "real")
+    gateway = (tmp_path / "agentgateway").read_bytes()
+    digest = hashlib.sha256(gateway if pinned else b"another file").hexdigest()
+    pins = f"darwin_arm64 = '{digest}'\nlinux_amd64 = '{digest}'\n"
+    manifest = tmp_path / "manifest.toml"
+    manifest.write_text(f"[layers.L5.agentgateway_sha256]\n{pins}", encoding="utf-8")
+    if not pinned:
+        with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
+            validate(BANKED, manifest)
+        assert not seen.exists(), "An agentgateway with another digest was run"
+        return
+    assert validate(BANKED, manifest).returncode == 0
+    command, _, rest = seen.read_text(encoding="utf-8").partition("\n")
+    options, _, copy = command.rpartition(" ")
+    assert options == "--validate-only -f"
+    assert not Path(copy).is_relative_to(REPO_ROOT)
+    assert not Path(copy).parent.exists(), "The copy was left behind"
+    config = BANKED.read_text(encoding="utf-8")
+    assert rest.startswith(config)
+    env = dict(line.split("=", 1) for line in rest.removeprefix(config).splitlines())
+    # The shell of the stand-in adds its own variables.
+    assert {
+        name: value for name, value in env.items() if name not in {"PWD", "SHLVL", "_", "OLDPWD"}
+    } == KEYS

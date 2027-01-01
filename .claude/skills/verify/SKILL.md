@@ -23,7 +23,7 @@ The first three don't depend on each other. Run `just eval-banked` and `just eva
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
 | `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
-| `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with `agentgateway` and a running Ollama |
+| `just doctor` | Host or config changes | Validates gateway and `prek` configs, compares Codex profiles byte-for-byte, checks a Claude settings rule subset (excluding model and effort overrides), verifies default-folder charter symlinks, and checks Ollama serves `embeddinggemma-2:740m` with every listed model digest in `local_embedding_digests`; does not prove security or check hook execution or listening ports | A machine set up as in `README.md`, with a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 | `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A failed assertion or request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
 | `just eval-inspect` | Changes to `tests/eval_inspect_banked.py` | A real model answers every sample exactly through the running banked gateway. Only a reported `accuracy` of `1.0` is a pass (ADR-0008): the recipe exits `0` even after wrong answers or failed requests | The same gateway and `fnox` profile, and the synced `uv` environment |
@@ -34,7 +34,7 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
 
 ## 3. Run the part that changed
 
-- **Gateway config:** First run `just gateway-validate` to verify the pinned `agentgateway` SHA-256 digest against `UPSTREAM_MANIFEST.toml`. To see it work, run the entire render, assertion, validation, startup, probe, shutdown, and cleanup flow in one self-contained subshell with placeholder keys on alternate loopback ports. Never use real keys, never start the tracked file, and never test against `20128`: the real gateway or a tunnel to it may listen there.
+- **Gateway config:** First run `just gateway-validate`. It compares the SHA-256 of the installed `agentgateway` with `UPSTREAM_MANIFEST.toml`, and then lets it check both configs. To see it work, run the entire render, assertion, validation, startup, probe, shutdown, and cleanup flow in one self-contained subshell with placeholder keys on alternate loopback ports. Never use real keys, never start the tracked file, and never test against `20128`: the real gateway or a tunnel to it may listen there.
 
   ```bash
   (
@@ -58,7 +58,7 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    gw_bin="$(command -v agentgateway)"
+    gw_bin="$(mise where github:agentgateway/agentgateway)/agentgateway"
     yq '.gateways.banked-api-loopback.port = 28128 | .config.statsAddr = "127.0.0.1:28020" | .config.readinessAddr = "127.0.0.1:28021"' \
       configs/gateway/agentgateway.banked.yaml >"$d/gateway.yaml"
     test -s "$d/gateway.yaml"

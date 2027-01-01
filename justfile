@@ -77,25 +77,17 @@ eval-promptfoo:
 install-hooks:
     prek install
 
+# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
+# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
+# Codex folder is idle. `test -L` follows a link that ends in `/.`, so `cd -L` takes that off.
 sync-codex-profiles:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dir="${CODEX_HOME:-$HOME/.codex}"
-    while [[ "$dir" == */ && "$dir" != / ]]; do dir="${dir%/}"; done
-    files=(configs/codex/{fast,standard,deep,adversarial}.config.toml)
-    if [[ -L "$dir" || -L "$dir/config.toml" ]]; then
-      echo "Refusing a linked Codex directory or config.toml" >&2
-      exit 1
-    fi
-    for file in "${files[@]}"; do
-      dest="$dir/${file##*/}"
-      if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) || "$dest" -ef "$dir/config.toml" ]]; then
-        echo "Unsafe profile destination for ${file##*/}" >&2
-        exit 1
-      fi
-    done
-    mkdir -p -- "$dir"
-    install -m 0600 -- "${files[@]}" "$dir/"
+    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
+    test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
+    mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
+    CDPATH= cd -L -- "${CODEX_HOME:-$HOME/.codex}" && test ! -L "$PWD"
+    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -name fast.config.toml -o -name standard.config.toml \
+      -o -name deep.config.toml -o -name adversarial.config.toml \) -print -exec false {} +
+    install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate
     #!/usr/bin/env bash
@@ -151,30 +143,10 @@ doctor: gateway-validate prek-validate
 prek-validate:
     prek validate-config .pre-commit-config.yaml
 
-# Refuses to run an agentgateway binary whose SHA-256 is not the one pinned in UPSTREAM_MANIFEST.toml.
-# Validates temporary copies with placeholder keys, so the tracked configs are never written to.
+# agentgateway itself checks both gateway configs in this file, which `just test` runs too.
 gateway-validate:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    case "$(uname -s)-$(uname -m)" in
-      Darwin-arm64) platform=darwin_arm64 ;;
-      Linux-x86_64) platform=linux_amd64 ;;
-      *) echo "No agentgateway SHA-256 is pinned for $(uname -sm)" >&2; exit 1 ;;
-    esac
-    bin="$(command -v agentgateway)" || { echo "agentgateway is not installed" >&2; exit 1; }
-    want="$(yq -r ".layers.L5.agentgateway_sha256.$platform" UPSTREAM_MANIFEST.toml)"
-    if command -v sha256sum >/dev/null; then got="$(sha256sum <"$bin")"; else got="$(shasum -a 256 <"$bin")"; fi
-    got="${got%% *}"
-    if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$got" != "$want" ]]; then
-      echo "agentgateway SHA-256 mismatch for $platform: expected $want, got $got ($bin)" >&2
-      exit 1
-    fi
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-    cp configs/gateway/agentgateway.yaml configs/gateway/agentgateway.banked.yaml "$tmp/"
-    "$bin" --validate-only -f "$tmp/agentgateway.yaml"
-    SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder GEMINI_API_KEY=placeholder \
-      "$bin" --validate-only -f "$tmp/agentgateway.banked.yaml"
+    uv run --no-sync pytest -q tests/test_gateway_configs.py
+    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml tests/test_gateway_configs.py
 
 # Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
 # after its type, mode, and SHA-256 pass, and then sees placeholder keys instead of the caller's environment.
