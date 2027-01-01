@@ -77,10 +77,11 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# Copies nothing if the folder or a file in it is a link, or if anything else is in the way. `install` replaces a file
-# instead of writing into it, so a hard link to config.toml does no harm. Run this while the Codex folder is idle.
+# A linked folder is followed, because Codex does the same:
+# https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/utils/home-dir/src/lib.rs#L9-L10
+# In that folder, `install` puts a new file in the place of an old one. So it never writes through a link or a hard link
+# there, and it fails at a folder. Run this while the Codex folder is idle.
 sync-codex-profiles:
-    uv run --no-sync python -E tests/test_codex_profiles.py
     mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 

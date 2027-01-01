@@ -29,6 +29,9 @@ KEYS = dict.fromkeys(
     "placeholder",
 )
 
+# Each program that starts: its command, its environment, and the content of the file it gets.
+type Programs = list[tuple[list[str], Any, bytes | None]]
+
 
 def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
     """Let agentgateway check a config. It only runs if the manifest pins its SHA-256."""
@@ -48,13 +51,15 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
 
 
 @pytest.fixture
-def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], Any]]:
-    """Return a list that gets the command and the environment of each program that starts."""
-    programs = []
+def started(monkeypatch: pytest.MonkeyPatch) -> Programs:
+    programs: Programs = []
 
     class Popen(subprocess.Popen):
         def __init__(self, args: list[str], **options: Any) -> None:
-            programs.append((args, options.get("env")))
+            file = Path(args[-1])
+            programs.append(
+                (args, options.get("env"), file.read_bytes() if file.exists() else None)
+            )
             super().__init__(args, **options)
 
     monkeypatch.setattr(subprocess, "Popen", Popen)
@@ -83,25 +88,25 @@ def test_agentgateway_refuses_a_misspelled_field(tmp_path: Path) -> None:
 
 
 def test_agentgateway_gets_a_copy_and_only_placeholder_keys(
-    monkeypatch: pytest.MonkeyPatch, started: list[tuple[list[str], Any]]
+    monkeypatch: pytest.MonkeyPatch, started: Programs
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "real")
     validate(BANKED)
-    (where, _), (command, env) = started
-    copy = Path(command[-1])
+    (where, _, _), (command, env, config) = started
     assert where == WHERE
-    assert command[1:-1] == ["--validate-only", "-f"]
-    assert copy != BANKED
-    assert not copy.parent.exists(), "The copy was left behind"
+    gateway = subprocess.check_output(WHERE, cwd=REPO_ROOT, text=True).strip() + "/agentgateway"
+    copy = command[-1]
+    assert command == [gateway, "--validate-only", "-f", copy]
+    assert config == BANKED.read_bytes()
     assert env == KEYS
+    assert not Path(copy).resolve().is_relative_to(REPO_ROOT)
+    assert not Path(copy).parent.exists(), "The copy was left behind"
 
 
-def test_a_file_with_another_digest_never_runs(
-    tmp_path: Path, started: list[tuple[list[str], Any]]
-) -> None:
+def test_a_file_with_another_digest_never_runs(tmp_path: Path, started: Programs) -> None:
     pins = "\n".join(f"{system} = '{'0' * 64}'" for system in ("darwin_arm64", "linux_amd64"))
     manifest = tmp_path / "manifest.toml"
     manifest.write_text(f"[layers.L5.agentgateway_sha256]\n{pins}", encoding="utf-8")
     with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
         validate(BANKED, manifest)
-    assert started == [(WHERE, None)]
+    assert started == [(WHERE, None, None)]
