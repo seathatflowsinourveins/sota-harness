@@ -22,4 +22,4 @@ Three columns show how current each ADR is. Each one repeats a frontmatter field
 | [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md) | `L7` | accepted | `1.17.0` | Policy, Formal Verification, and Supply Chain | `2027-01-01` | `2027-01-01T09:03:47Z` |
 | [ADR-0008](ADR-0008-L8-adversarial-review-and-eval-loops.md) | `L8` | accepted | `2.0.0` | Adversarial Review and Evaluation Loops | `2027-01-01` | `2027-01-01T16:35:03Z` |
 | [ADR-0009](ADR-0009-L9-observability-and-strict-docs.md) | `L9` | accepted | `2.8.0` | Observability and Strict Documentation | `2027-01-01` | `2027-01-01T16:39:44Z` |
-| [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) | `L10-L11` | accepted | `1.6.0` | Visualization, Live-Trading Boundary, and Clean Cutover | `2027-01-01` | `2026-12-31T22:09:22Z` |
+| [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) | `L10-L11` | accepted | `1.7.0` | Visualization, Live-Trading Boundary, and Clean Cutover | `2027-01-01` | `2027-01-01T18:13:51Z` |
