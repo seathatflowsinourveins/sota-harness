@@ -15,7 +15,17 @@ just check
 On a host that already has the locked Python version from an earlier build, run `mise install --force python` and `uv venv --clear --python "$(mise which python)"` before `uv sync --locked --all-groups`. `mise` and `uv` compare only the version, not the build.
 
 `just install-hooks` installs the prek Git hook for this repository. `just sync-codex-profiles` copies four profiles to `${CODEX_HOME:-$HOME/.codex}` with mode `0600`. Run it while the directory is idle.
-`just doctor` validates gateway and prek configs and compares profiles in `CODEX_HOME` and permission rules in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. It needs `curl` and `jq`, which `mise.toml` does not install (`just check` needs `jq` too, for its tests). It also needs `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in the default `~/.claude`, `~/.codex` and `~/.gemini` folders to be links to `~/.agents/CHARTER.md`, and a running Ollama that has `embeddinggemma-2:740m` and only models with a digest pinned in `UPSTREAM_MANIFEST.toml`. It cannot certify security or confirm that commits run prek.
+
+`just check` needs `jq`, which `mise.toml` does not install.
+
+`just doctor` compares this machine with the repository and changes nothing. Besides valid gateway and prek configs, it needs:
+
+- The four Codex profiles in `${CODEX_HOME:-$HOME/.codex}`, each a real file with the same bytes as in `configs/codex`.
+- Every deny rule of `configs/claude/settings.template.json` in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`, and neither a `sandbox` key nor a `Write(` rule in that file.
+- `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` in the default `~/.claude`, `~/.codex` and `~/.gemini` folders as links to `~/.agents/CHARTER.md`.
+- A running Ollama that has `embeddinggemma-2:740m` and only models with a digest pinned in `UPSTREAM_MANIFEST.toml`.
+
+It cannot certify security or confirm that commits run prek.
 
 Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start this repository's own XERJ node at `http://127.0.0.1:9210` before using XERJ search tools:
 

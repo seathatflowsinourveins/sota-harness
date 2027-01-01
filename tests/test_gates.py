@@ -27,8 +27,9 @@ def test_opa_live_policy_allows_repo() -> None:
 def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     """Nothing else does what these recipes do, so both CI jobs and `just check` must run them.
 
-    Each of the two recipes runs this check, and so does a step of its own in each CI job, which
-    doesn't go through `just`. So one wrong line can't switch this check off together with a gate.
+    `just policy` and `just test` run this check, and so does a step of its own in each CI job,
+    which doesn't go through `just`. So one wrong line can't switch this check off together with a
+    gate. It also compares the recipes that need Docker or a machine that is set up.
     """
     # With JUST_DRY_RUN, for example, `just` only prints the commands.
     options = [name for name in os.environ if name.startswith("JUST_")]
@@ -37,6 +38,7 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     gates = "uv run --no-sync python -E tests/test_gates.py"
     sbom = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q"
     stack, gateway = "tests/observability_stack.py", "tests/test_gateway_configs.py"
+    host = "tests/host_setup.py"
     report = "uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
     evaluate = "opa eval --fail --strict-builtin-errors --stdin-input -d policy"
     lines = [
@@ -60,6 +62,11 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         "gateway-validate:",
         f"    uv run --no-sync pytest -q {gateway}",
         f"    {report} {gateway}",
+        "prek-validate:",
+        "    prek validate-config .pre-commit-config.yaml",
+        "doctor: gateway-validate prek-validate",
+        f"    uv run --no-sync pytest -q {host}",
+        f"    {report} {host}",
     ]
     with tempfile.TemporaryDirectory() as folder:
         reviewed = Path(folder) / "justfile"
@@ -68,7 +75,8 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     actual = _just_dump(REPO_ROOT / "justfile")
     for part in ("settings", "assignments"):
         assert actual[part] == expected[part], f"{part} of the justfile: {actual[part]}"
-    for name in ("check", "policy", "test", "observability", "gateway-validate"):
+    pinned = ("check", "policy", "test", "observability", "gateway-validate", "prek-validate")
+    for name in (*pinned, "doctor"):
         recipe = {**actual["recipes"][name], "doc": None}
         assert recipe == expected["recipes"][name], f"recipe {name}: {recipe}"
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")

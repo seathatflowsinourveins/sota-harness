@@ -18,6 +18,8 @@ from xml.etree import ElementTree
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# These need Docker or a machine that is set up, so each has its own recipe and report.
+OWN_REPORT = ("tests/observability_stack.py", "tests/host_setup.py")
 
 
 def _reviewed_skips() -> set[str]:
@@ -54,8 +56,8 @@ def check_report(report: Path, root: Path, may_skip: set[str], only: Path | None
     plugins = [*root.glob("conftest.py"), *(root / "tests").rglob("conftest.py")]
     tests = set()
     for file in [root / only] if only else (root / "tests").rglob("*.py"):
-        if file == root / "tests" / "observability_stack.py" and not only:
-            continue  # It needs Docker, so it has its own recipe and report.
+        if not only and file.relative_to(root).as_posix() in OWN_REPORT:
+            continue
         tree = ast.parse(file.read_text(encoding="utf-8"))
         tests |= _named_like_tests(tree, ".".join(file.relative_to(root).with_suffix("").parts))
         nodes = ast.walk(tree)
@@ -122,16 +124,17 @@ def test_a_report_in_which_every_test_passed_is_fine(tmp_path: Path) -> None:
         check_report(report, tmp_path, {"tests.test_x.test_d[b]", "tests.test_x.test_e[b]"})
 
 
-def test_the_docker_tests_have_a_report_of_their_own(tmp_path: Path) -> None:
-    stack = "def test_a(): pass\n\ndef test_b(): pass"
-    report = _report(tmp_path, test_x="def test_c(): pass", observability_stack=stack)
+@pytest.mark.parametrize("module", ["observability_stack", "host_setup"])
+def test_two_files_have_a_report_of_their_own(tmp_path: Path, module: str) -> None:
+    text = "def test_a(): pass\n\ndef test_b(): pass"
+    report = _report(tmp_path, test_x="def test_c(): pass", **{module: text})
     check_report(report, tmp_path, set())
-    with pytest.raises(AssertionError, match=r"stack.test_a', 'tests.observability_stack.test_b"):
-        check_report(report, tmp_path, set(), Path("tests/observability_stack.py"))
-    nested = tmp_path / "tests" / "x" / "observability_stack.py"
+    with pytest.raises(AssertionError, match=rf"{module}\.test_a', 'tests\.{module}\.test_b"):
+        check_report(report, tmp_path, set(), Path(f"tests/{module}.py"))
+    nested = tmp_path / "tests" / "x" / f"{module}.py"
     nested.parent.mkdir()
     nested.write_text("def test_d(): pass", encoding="utf-8")
-    with pytest.raises(AssertionError, match=r"tests\.x\.observability_stack\.test_d"):
+    with pytest.raises(AssertionError, match=rf"tests\.x\.{module}\.test_d"):
         check_report(report, tmp_path, set())
 
 
