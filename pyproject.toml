@@ -9,6 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.2",
     "hypothesis>=6.178.0,!=6.179.*,!=6.180.*,!=6.181.*,!=6.182.0,!=6.182.1",
     "packaging>=26.4",
     "pydantic>=2.14.4",
@@ -16,6 +17,7 @@ dev = [
     "pytest-xdist>=3.9.0",
     "pyyaml>=6.0.5",
     "ruff>=0.17.8",
+    "tenacity>=9.2.1",
     "tomli>=2.5.0",
     "ty>=1.5.0",
     "zensical>=0.1.8",

@@ -36,6 +36,7 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     # With -E, Python ignores its own variables. PYTHONOPTIMIZE would take out every assertion.
     gates = "uv run --no-sync python -E tests/test_gates.py"
     sbom = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q"
+    stack = "tests/observability_stack.py"
     evaluate = "opa eval --fail --strict-builtin-errors --stdin-input -d policy"
     lines = [
         'set shell := ["bash", "-euo", "pipefail", "-c"]',
@@ -52,6 +53,9 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         "test:",
         "    uv run --no-sync pytest -n auto --dist worksteal -q",
         "    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml",
+        "observability:",
+        f"    uv run --no-sync pytest -q {stack}",
+        f"    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml {stack}",
     ]
     with tempfile.TemporaryDirectory() as folder:
         reviewed = Path(folder) / "justfile"
@@ -60,7 +64,7 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     actual = _just_dump(REPO_ROOT / "justfile")
     for part in ("settings", "assignments"):
         assert actual[part] == expected[part], f"{part} of the justfile: {actual[part]}"
-    for name in ("check", "policy", "test"):
+    for name in ("check", "policy", "test", "observability"):
         recipe = {**actual["recipes"][name], "doc": None}
         assert recipe == expected["recipes"][name], f"recipe {name}: {recipe}"
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")
@@ -69,7 +73,9 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         job = workflow["jobs"][name]
         keys = {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
         assert job.keys() == keys, f"job {name}: {sorted(job)}"
-        for command in (gates, "just policy", "just test"):
+        # The runner of the other job has no Docker.
+        docker = ["just observability"] if name == "linux-gates" else []
+        for command in (gates, "just policy", "just test", *docker):
             # Anything more in the step, such as `if` or another line, needs a review here first.
             steps = [s for s in job["steps"] if s == {"name": s.get("name"), "run": command}]
             assert len(steps) == 1, f"{name} must have one step that runs only {command}"
