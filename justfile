@@ -1,8 +1,13 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# pytest also reads options from the first variable and from `addopts` in its settings, and plugins from the second one.
+# One forgotten `--collect-only` there would pass every gate, so this sets both variables and empties `addopts`.
+export PYTEST_ADDOPTS := "-ra -o addopts= --junitxml=.pytest_cache/report.xml"
+export PYTEST_PLUGINS := ""
+
 # Default: run the local lint, policy, security, docs, and contract tests, which include the OPA policy on the live
-# repository. CI repeats that evaluation with yq, jq, and syft, starts the observability stack, looks for dead links in
-# the built docs, and also runs Trivy, the full-history gitleaks scan, prek config validation, and the SBOM.
+# repository. CI also starts the observability stack, looks for dead links in the built docs, and runs Trivy, the
+# full-history gitleaks scan, prek config validation, and the SBOM.
 check: lint policy security docs test
 
 lint:
@@ -13,23 +18,13 @@ lint:
     ast-grep test --config sgconfig.yml --skip-snapshot-tests
     actionlint
 
-# Tests the policies, then checks the dependencies in pyproject.toml and every package in uv.lock against the banned
-# packages. The macOS CI job runs the same lines.
+# Tests the policies, then evaluates them: first on the packages in uv.lock, including those that only another package
+# needs, then on the repository. The last command also fails if a recipe or a CI job no longer runs these gates. It runs
+# without pytest, so nothing in pytest can leave these checks out.
 policy:
-    #!/usr/bin/env bash
-    set -euo pipefail
     opa test --fail-on-empty policy -v
-    PYPROJECT_DEPS="$(yq -o=json pyproject.toml | jq -ec '[(.project.dependencies // [])[], ((.project["optional-dependencies"] // {}) | to_entries[].value[]), (.["build-system"].requires // [])[], ((.["dependency-groups"] // {}) | to_entries[].value[] | select(type == "string"))] | map(gsub("^\\s+|\\s+$"; "") | gsub("[\\s\\[(<>=!~;@].*$"; "")) | unique')"
-    # Syft exits 0 without artifacts on a malformed lockfile, so jq refuses that.
-    LOCK_DEPS="$(SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q | jq -ec 'if (type == "object") and (.artifacts | type == "array" and length > 0) then [.artifacts[] | if (type == "object") and (.type | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) and (.name | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) then select(.type == "python") | .name else error("invalid artifact record in uv.lock SBOM") end] | if length > 0 then unique else error("syft extracted zero python artifacts from uv.lock") end else error("syft produced empty or invalid uv.lock SBOM") end')"
-    DEPS="$(jq -nc --argjson pyproject "$PYPROJECT_DEPS" --argjson lock "$LOCK_DEPS" '($pyproject + $lock) | unique')"
-    # Only `dependencies` holds live values here. The other 5 fields are a valid baseline, because
-    # test_opa_live_policy_allows_repo and the Linux CI job evaluate them on the repository.
-    VERDICT="$(jq -nc --argjson dependencies "$DEPS" '{non_test_script_files: [], dependencies: $dependencies, bind_hosts: ["127.0.0.1"], bound_ports: [20128], adr_count: 10, active_models: ["claude-opus-5-6"]}' | opa eval --format raw --strict-builtin-errors -d policy/sota_harness.rego -I 'data.sota.harness')"
-    if ! jq -en --argjson verdict "$VERDICT" '$verdict.allow == true and $verdict.deny == []' >/dev/null; then
-      jq -n --argjson verdict "$VERDICT" '$verdict.deny' >&2
-      exit 1
-    fi
+    SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q | opa eval --fail --strict-builtin-errors --stdin-input -d policy 'data.sota.sbom.allow = true'
+    uv run --no-sync python -E tests/test_gates.py
 
 # The first line refuses a package from a file, a Git repository, or a direct address, because the 7-day limit doesn't
 # apply to those. `--refresh` then compares every file in uv.lock with PyPI and with the limit as of now. Without it,
@@ -57,8 +52,10 @@ docs:
     uv run --no-sync zensical build --clean --strict
     rm -rf site
 
+# The last command fails if a test didn't run, by pytest's own report.
 test:
     uv run --no-sync pytest -n auto --dist worksteal -q
+    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml
 
 sync:
     uv sync --locked --all-groups --no-progress
