@@ -1,7 +1,7 @@
-"""The check that ends `just test` and `just observability`: by pytest's own report, every test ran.
+"""The last step of each recipe that runs pytest: by pytest's own report, every test ran.
 
 pytest exits with 0 even if a setting, a plugin, a fixture, or a library such as Hypothesis leaves
-out a test. Both recipes run this file as a plain Python program, so none of them can leave it out.
+out a test. The recipes run this file as a plain Python program, so none of them can leave it out.
 """
 
 from __future__ import annotations

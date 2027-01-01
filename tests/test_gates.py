@@ -36,7 +36,8 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     # With -E, Python ignores its own variables. PYTHONOPTIMIZE would take out every assertion.
     gates = "uv run --no-sync python -E tests/test_gates.py"
     sbom = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q"
-    stack = "tests/observability_stack.py"
+    stack, gateway = "tests/observability_stack.py", "tests/test_gateway_configs.py"
+    report = "uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
     evaluate = "opa eval --fail --strict-builtin-errors --stdin-input -d policy"
     lines = [
         'set shell := ["bash", "-euo", "pipefail", "-c"]',
@@ -52,10 +53,13 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         f"    {gates}",
         "test:",
         "    uv run --no-sync pytest -n auto --dist worksteal -q",
-        "    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml",
+        f"    {report}",
         "observability:",
         f"    uv run --no-sync pytest -q {stack}",
-        f"    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml {stack}",
+        f"    {report} {stack}",
+        "gateway-validate:",
+        f"    uv run --no-sync pytest -q {gateway}",
+        f"    {report} {gateway}",
     ]
     with tempfile.TemporaryDirectory() as folder:
         reviewed = Path(folder) / "justfile"
@@ -64,7 +68,7 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     actual = _just_dump(REPO_ROOT / "justfile")
     for part in ("settings", "assignments"):
         assert actual[part] == expected[part], f"{part} of the justfile: {actual[part]}"
-    for name in ("check", "policy", "test", "observability"):
+    for name in ("check", "policy", "test", "observability", "gateway-validate"):
         recipe = {**actual["recipes"][name], "doc": None}
         assert recipe == expected["recipes"][name], f"recipe {name}: {recipe}"
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")

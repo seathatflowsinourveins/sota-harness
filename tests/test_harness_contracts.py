@@ -3743,60 +3743,65 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     assert runs == []
 
 
-@pytest.mark.parametrize(
-    "kind", ["new", "old", "link", "dangling", "hardlink", "slash", "relative"]
-)
+@pytest.mark.parametrize("kind", ["new", "old", "hardlink", "slash", "relative"])
 def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "codex"
     config, profile = dest / "config.toml", dest / "fast.config.toml"
     if kind != "new":
         dest.mkdir()
         config.write_text("mine")
+        (dest / "mine.config.toml").symlink_to(config)
     if kind == "old":
         profile.write_text("old")
-    elif kind in {"link", "dangling"}:
-        profile.symlink_to(config if kind == "link" else dest / "missing")
     elif kind == "hardlink":
         profile.hardlink_to(config)
-    paths = {"slash": f"{dest}/", "relative": os.path.relpath(dest, REPO_ROOT)}
+    paths = {"slash": f"{dest}//", "relative": os.path.relpath(dest, REPO_ROOT)}
     env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode == 0, res.stderr
-    assert kind == "new" or config.read_text() == "mine"
+    assert kind == "new" or (dest / "mine.config.toml").read_text() == "mine"
     names = [f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES]
-    assert {path.name for path in dest.iterdir()} - {"config.toml"} == set(names)
+    others = {"config.toml", "mine.config.toml"}
+    assert {path.name for path in dest.iterdir()} - others == set(names)
     for name in names:
         assert (dest / name).read_bytes() == (REPO_ROOT / "configs/codex" / name).read_bytes()
         assert stat.S_IMODE((dest / name).lstat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("kind", ["config", "home", "folder", "pipe"])
-def test_codex_profiles_are_not_copied_to_an_unsafe_place(tmp_path: Path, kind: str) -> None:
+@pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
+@pytest.mark.parametrize("kind", ["home", "slash", "config", "link", "dangling", "folder", "pipe"])
+def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
+    tmp_path: Path, kind: str, name: str
+) -> None:
     dest = tmp_path / "codex"
     dest.mkdir()
     (tmp_path / "alias").symlink_to(dest)
-    last = dest / "adversarial.config.toml"
-    if kind == "config":
-        # A copy to the profile would also change the config.
-        last.write_text("mine")
-        (dest / "config.toml").symlink_to(last)
+    for other in EXPECTED_CODEX_PROFILES:
+        (dest / f"{other}.config.toml").write_text("mine")
+    place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
+    if kind not in {"home", "slash"}:
+        place.unlink(missing_ok=True)
+    if kind in {"config", "link", "dangling"}:
+        place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
+        (tmp_path / "target").write_text("mine")
     elif kind == "folder":
-        last.mkdir()
+        place.mkdir()
     elif kind == "pipe":
-        os.mkfifo(last)
-    env = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / "alias" if kind == "home" else dest)}
-    before = set(dest.iterdir())
+        os.mkfifo(place)
+    paths = {"home": tmp_path / "alias", "slash": f"{tmp_path / 'alias'}//"}
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
+
+    def state() -> dict[str, tuple[int, str | None]]:
+        return {
+            path.name: (path.lstat().st_mode, path.read_text() if path.is_file() else None)
+            for path in dest.iterdir()
+        }
+
+    before = state()
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    if kind == "pipe":
-        # BSD `install` refuses a pipe, and GNU `install` replaces it. Neither one waits for it.
-        assert (res.returncode == 0) == last.is_file()
-        return
     assert res.returncode != 0
-    if kind == "folder":
-        assert last.is_dir()
-    else:
-        assert set(dest.iterdir()) == before
-        assert kind == "home" or last.read_text() == "mine"
+    assert state() == before
+    assert kind in {"home", "slash", "config"} or str(place) in res.stdout.replace("//", "/")
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
@@ -3880,7 +3885,10 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
     res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
     assert marker not in res.stdout + res.stderr
-    assert "uv-called run --no-sync pytest -q tests/test_gateway_configs.py" in res.stdout
+    gateway = "tests/test_gateway_configs.py"
+    report = "run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
+    called = f"uv-called run --no-sync pytest -q {gateway}\nuv-called {report} {gateway}\n"
+    assert called in res.stdout
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
     if case in {"good", "codex", "claude"}:
         assert res.returncode == 0, res.stderr

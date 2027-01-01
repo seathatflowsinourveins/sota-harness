@@ -77,11 +77,15 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# `install` replaces a link and never writes through one. Run this while the Codex folder is idle.
+# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
+# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
+# Codex folder is idle.
 sync-codex-profiles:
-    test ! -L "${CODEX_HOME:-$HOME/.codex}"
+    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
     test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
     mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
+    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -name fast.config.toml -o -name standard.config.toml \
+      -o -name deep.config.toml -o -name adversarial.config.toml \) -print -exec false {} +
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate
@@ -141,6 +145,7 @@ prek-validate:
 # agentgateway itself checks both gateway configs in this file, which `just test` runs too.
 gateway-validate:
     uv run --no-sync pytest -q tests/test_gateway_configs.py
+    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml tests/test_gateway_configs.py
 
 # Checks the staged runtime copies used by configs/systemd/sota-agentgateway.service. The binary runs only
 # after its type, mode, and SHA-256 pass, and then sees placeholder keys instead of the caller's environment.
