@@ -80,7 +80,13 @@ install-hooks:
 doctor: gateway-validate prek-validate
     #!/usr/bin/env bash
     set -euo pipefail
-    mise dot status --missing
+    codex=$(realpath "${CODEX_HOME:-$HOME/.codex}")
+    # One call for each file: without a name, mise also checks your own dotfiles, and of several names it ignores an unknown one.
+    for file in "$HOME"/{.claude/CLAUDE,.codex/AGENTS,.gemini/GEMINI}.md "$codex"/{fast,standard,deep,adversarial}.config.toml; do
+      state=$(mise dot status --missing "$file") || { echo "$state" >&2; exit 1; }
+    done
+    # mise also links a folder.
+    if [[ ! -f "$HOME/.agents/CHARTER.md" ]]; then echo "$HOME/.agents/CHARTER.md is not a file" >&2; exit 1; fi
     source_name=${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR}
     settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
     if [[ -L "$settings" ]]; then reason="a link"

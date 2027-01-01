@@ -3062,7 +3062,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "ed170b35a5fcad6fa08d6be59dbfaaec88ab144fffa5aaac1fd108facf0f7165"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "bcd187665165387af5addb7378401d8b5a50e4ce237b78644c895091243edf51"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3749,6 +3749,9 @@ def _frontier_models() -> dict[str, Any]:
 
 def _doctor_host(home: Path) -> dict[str, str]:
     """Return stubs for the commands `just doctor` runs on a host where everything is right."""
+    (home / ".agents").mkdir()
+    (home / ".agents/CHARTER.md").write_text("charter")
+    (home / ".codex").mkdir()
     pins = _frontier_models()
     digest = pins["local_embedding_digests"]["740m-q8_0"]
     tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
@@ -3759,7 +3762,7 @@ def _doctor_host(home: Path) -> dict[str, str]:
     return {
         "uv": 'echo "uv-called $*"',
         "prek": 'echo "prek-called $*"',
-        "mise": 'echo "mise-called $*"',
+        "mise": 'echo "mise-called $*" >&2',
         "yq": f'[ "$*" = "{query}" ] && cat "$HOME/pins"',
         "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
     }
@@ -3767,7 +3770,7 @@ def _doctor_host(home: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     "case",
-    ["good", "claude", "files", "missing", "allow", "ask", "deny", "sandbox", "bad", "multi"],
+    ["good", "claude", "charter", "missing", "allow", "ask", "deny", "sandbox", "bad", "multi"],
 )
 def test_host_doctor(tmp_path: Path, case: str) -> None:
     marker = "fake-marker"
@@ -3788,8 +3791,9 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
     env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": "" if case == "good" else str(claude)}
     stubs = _doctor_host(tmp_path)
-    if case == "files":
-        stubs["mise"] += "; exit 1"
+    if case == "charter":
+        (tmp_path / ".agents/CHARTER.md").unlink()
+        (tmp_path / ".agents/CHARTER.md").mkdir()
     res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
     assert marker not in res.stdout + res.stderr
     gateway = "tests/test_gateway_configs.py"
@@ -3797,13 +3801,12 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     called = f"uv-called run --no-sync pytest -q {gateway}\nuv-called {report} {gateway}\n"
     assert called in res.stdout
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
-    assert "mise-called dot status --missing\n" in res.stdout
     if case in {"good", "claude"}:
         assert res.returncode == 0, res.stderr
         summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*ports.*races"
         assert re.search(summary, res.stdout.splitlines()[-1])
-    elif case == "files":
-        assert res.returncode and "Validated" not in res.stdout
+    elif case == "charter":
+        assert res.returncode and ".agents/CHARTER.md is not a file" in res.stderr
     else:
         reason = "Write" if case in {"allow", "ask", "deny"} else case
         assert res.returncode and f"CLAUDE_CONFIG_DIR {claude}/settings.json" in res.stderr
@@ -3811,12 +3814,42 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
 
 
 def _run_doctor_with_good_configs(
-    home: Path, stubs: dict[str, str]
+    home: Path, stubs: dict[str, str], codex_home: str = ""
 ) -> subprocess.CompletedProcess[str]:
     (home / ".claude").mkdir()
     shutil.copy(REPO_ROOT / "configs/claude/settings.template.json", home / ".claude/settings.json")
-    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": ""}
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": "", "CODEX_HOME": codex_home}
     return _run_just_with_stubs("doctor", home, stubs, env)
+
+
+@pytest.mark.parametrize("codex", [".codex", "my codex", "link", "missing"])
+def test_host_doctor_asks_mise_about_each_file(tmp_path: Path, codex: str) -> None:
+    stubs = _doctor_host(tmp_path)
+    (tmp_path / "my codex").mkdir()
+    (tmp_path / "link").symlink_to("my codex")
+    folder = (tmp_path / codex).resolve()
+    res = _run_doctor_with_good_configs(
+        tmp_path, stubs, "" if codex == ".codex" else str(tmp_path / codex)
+    )
+    links = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"]
+    names = [f"{name}.config.toml" for name in ("fast", "standard", "deep", "adversarial")]
+    files = [tmp_path / link for link in links] + [folder / name for name in names]
+    calls = [line for line in res.stderr.splitlines() if line.startswith("mise-called")]
+    if codex == "missing":
+        assert res.returncode != 0 and calls == []
+    else:
+        assert res.returncode == 0, res.stderr
+        assert calls == [f"mise-called dot status --missing {file}" for file in files]
+
+
+@pytest.mark.parametrize("file", [".claude/CLAUDE.md", ".codex/adversarial.config.toml"])
+def test_host_doctor_shows_what_mise_finds(tmp_path: Path, file: str) -> None:
+    stubs = _doctor_host(tmp_path)
+    stubs["mise"] = f'echo "state of $4"; [ "$4" != "{tmp_path.resolve() / file}" ]'
+    res = _run_doctor_with_good_configs(tmp_path, stubs)
+    assert res.returncode != 0 and "Validated" not in res.stdout
+    shown = [line for line in res.stderr.splitlines() if line.startswith("state of")]
+    assert shown == [f"state of {tmp_path.resolve() / file}"]
 
 
 @pytest.mark.parametrize(

@@ -28,14 +28,43 @@ lychee = "0.24.2"
 "github:agentgateway/agentgateway" = "1.8.1"
 
 # `mise dot apply` puts these files in place, and `mise dot status --missing` fails if one of them differs (ADR-0003).
+# Each profile has its own entry, because a wildcard would hide a missing one.
 [dotfiles]
 "~/.claude/CLAUDE.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
 "~/.codex/AGENTS.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
 "~/.gemini/GEMINI.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
 
-# Like Codex, this takes an empty CODEX_HOME for none. mise would skip a relative path, so `absolute` completes it.
-[dotfiles."Codex profiles"]
-source = "configs/codex/*.config.toml"
+[dotfiles."fast.config.toml"]
+source = "configs/codex/fast.config.toml"
 mode = "copy"
 permissions = "0600"
-variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/*.config.toml" }]
+variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/fast.config.toml" }]
+
+[dotfiles."standard.config.toml"]
+source = "configs/codex/standard.config.toml"
+mode = "copy"
+permissions = "0600"
+variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/standard.config.toml" }]
+
+[dotfiles."deep.config.toml"]
+source = "configs/codex/deep.config.toml"
+mode = "copy"
+permissions = "0600"
+variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/deep.config.toml" }]
+
+[dotfiles."adversarial.config.toml"]
+source = "configs/codex/adversarial.config.toml"
+mode = "copy"
+permissions = "0600"
+variants = [{ default = true, target = "{{ vars.codex_home | canonicalize }}/adversarial.config.toml" }]
+
+# Like Codex, this takes an empty CODEX_HOME for none, and the targets above follow links.
+[vars]
+codex_home = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) }}"
+
+# A config.toml that is a link could lead to one of the profiles. Then `mise dot apply` changes nothing.
+[bootstrap.hooks]
+pre-dotfiles = [
+  'mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"',
+  'test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"',
+]
