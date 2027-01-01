@@ -2282,48 +2282,48 @@ def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None
     assert _loads_yaml_strict(f"x: {text}", "x") == {"x": text}
 
 
-def test_canonical_docs_share_one_noesis_boundary() -> None:
-    """Each document states the whole boundary in one complete line."""
+def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
+    """The other documents only point to that rule, so no copy of it can go stale."""
     adr = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
-    allowed = (
-        "(branches, pull requests, reviews, comments, and issues), under that repository's own"
+    pointer = (
+        f"{CANONICAL_TRADING_REPO}. What agents may do in noesis is stated only in rule 6 of "
+        "AGENTS.md on the current main."
     )
-    current = "as long as rule 6 of our AGENTS.md says so on the current main"
-    confirmed = "needs the owner's direct confirmation outside GitHub"
-    for rel, boundary in (
+    for rel, boundary, next_line in (
         (
             "AGENTS.md",
             "6. **Live Trading Boundary (L11):** Live trading runtime custody stays isolated in "
             f"{CANONICAL_TRADING_REPO}. Never touch live trading services or broker ports from "
-            f"sota-harness. Agents may work on GitHub in noesis {allowed} AGENTS.md and REVIEW.md, "
-            "as long as this rule says so on the current main. Any other L11 work, such as a live "
-            "switch, starting or stopping paper or live trading, or a change on the trading host, "
-            f"{confirmed}. See [docs/{adr}](docs/{adr}).",
+            "sota-harness. Agents may work on GitHub in noesis (branches, pull requests, reviews, "
+            "comments, and issues), under that repository's own AGENTS.md and REVIEW.md, as long "
+            "as this rule says so on the current main. Any other L11 work, such as a live switch, "
+            "starting or stopping paper or live trading, or a change on the trading host, needs "
+            f"the owner's direct confirmation outside GitHub. See [docs/{adr}](docs/{adr}).",
+            "7. **",
+        ),
+        (
+            "HANDOFF_BOOTSTRAP.md",
+            f"4. Keep L11 live-trading custody isolated in {pointer}",
+            "5. ",
         ),
         (
             "configs/fleet/SOUL_BASE.md",
             "- **Two-Lane Isolation:** seathatflowsinourveins/sota-harness (L0–L10) and "
-            f"{CANONICAL_TRADING_REPO} (L11). Agents may work on GitHub in noesis {allowed} "
-            f"AGENTS.md and REVIEW.md, {current}. Any other L11 work {confirmed} (ADR-0010).",
-        ),
-        (
-            "HANDOFF_BOOTSTRAP.md",
-            f"4. Keep L11 live-trading custody isolated in {CANONICAL_TRADING_REPO}. Agents may "
-            f"work on GitHub there {allowed} AGENTS.md and REVIEW.md, {current}. Any other L11 "
-            f"work {confirmed}, as defined in docs/{adr}.",
+            + pointer.replace(". ", " (L11). ", 1),
+            "- **",
         ),
         (
             "docs/index.md",
-            f"- **Live-Trading Custody (L11):** Isolated in {CANONICAL_TRADING_REPO}. Agents may "
-            f"work on GitHub there {allowed} rules, {current}. Any other L11 work {confirmed} — "
-            f"see [ADR-0010]({adr}).",
+            f"- **Live-Trading Custody (L11):** Isolated in {pointer} See [ADR-0010]({adr}).",
+            "(end)",
         ),
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
-        _, found, after = f"\n{text}".partition(f"\n{boundary}\n")
-        assert found, f"The noesis boundary in {rel} differs"
-        # Any other next line would still belong to this list item.
-        assert re.match(r"\Z|\n(?![ \t])|[-#]|\d+\. ", after), f"Text was added to it in {rel}"
+        lines = [*text.splitlines(), "(end)"]
+        found = [i for i, line in enumerate(lines) if CANONICAL_TRADING_REPO in line]
+        assert [lines[i] for i in found] == [boundary], f"The noesis boundary in {rel} differs"
+        assert lines[found[0] + 1].startswith(next_line), f"Text was added to it in {rel}"
+        assert text.count("work on GitHub") == (rel == "AGENTS.md"), f"{rel} repeats rule 6"
         assert "during the freeze" not in text.lower(), f"{rel} still applies the lifted freeze"
 
 
@@ -2734,7 +2734,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "f66a282d8b053d08aba03c7a5fbcef4517761b85862b3e86723993c5f2804a13"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "ba4ccadea3a207bc63fc5c284823179c1a96721b362d6030fe8c3c6945b0afe9"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
