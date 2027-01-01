@@ -9,7 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.18.2",
+    "httpx2>=2.18.4",
     "hypothesis>=6.178.0,!=6.179.*,!=6.180.*,!=6.181.*,!=6.182.0,!=6.182.1",
     "packaging>=26.4",
     "pydantic>=2.14.4",
@@ -46,6 +46,11 @@ environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+
+# CVE-2026-161138 (ADR-0004). Remove each override seven days after its cutoff.
+[tool.uv.exclude-newer-package]
+httpcore2 = "2026-12-28T18:10:08Z" # Ends 2027-01-04T18:10:08Z
+httpx2 = "2026-12-28T18:10:09Z" # Ends 2027-01-04T18:10:09Z
 
 [tool.uv.audit]
 malware-check = true

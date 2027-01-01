@@ -54,19 +54,19 @@ url = "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-aarch64
 url_api = "https://api.github.com/repos/ast-grep/ast-grep/releases/assets/871895237"
 
 [[tools.fnox]]
-version = "1.54.0"
+version = "1.58.0"
 backend = "packslip:github.com/jdx/fnox"
-specifiers = ["1.54.0"]
+specifiers = ["1.58.0"]
 
 [tools.fnox."platforms.linux-x64"]
-checksum = "sha256:ce30a18f373b16e6a5eff53641fe223863589b13a5b572c6e12872cc8d33f9ce"
-url = "https://github.com/jdx/fnox/releases/download/v1.54.0/fnox-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:83951ff1a7fa56ca659c9af547a21de329f5d3c2ad414d94ca199a438f554db2"
+url = "https://github.com/jdx/fnox/releases/download/v1.58.0/fnox-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 
 [tools.fnox."platforms.macos-arm64"]
-checksum = "sha256:6c15346867e441bf0e8cac2083e897b08c075f46ce9fb8162bad308e53b1521d"
-url = "https://github.com/jdx/fnox/releases/download/v1.54.0/fnox-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:4e9c1293d6c5901072839a1475932551d77c9c684602a5c963d3f781a513dfbd"
+url = "https://github.com/jdx/fnox/releases/download/v1.58.0/fnox-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 

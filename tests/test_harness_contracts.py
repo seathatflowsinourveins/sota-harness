@@ -3748,6 +3748,7 @@ def test_systemd_gateway_unit_contract() -> None:
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-runtime {binary} {config} {yq}",
+        "# The fnox security exemption ends at 2027-01-05T18:56:42Z (ADR-0001).",
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-keys {fnox} {yq}",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 {fnox} "
@@ -5005,6 +5006,15 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
     ]
+    # Remove this check with the exemption after the cooldown (ADR-0001).
+    exemption = layers["L0"]["fnox_security_patch_exemption"]
+    assert exemption == {
+        "version": "1.58.0",
+        "published_utc": "2026-12-29T18:56:42Z",
+        "cooldown_complete_utc": "2027-01-05T18:56:42Z",
+        "ghsas_fixed": ["GHSA-7rqj-67hh-cpf9"],
+    }
+    assert exemption["version"] == layers["L0"]["pins"]["fnox"]
     # mise itself is not one of its own tools, and the manifest does not pin Python.
     pins = {name: pin for name, pin in layers["L0"]["pins"].items() if name != "mise"}
     for name, pin in layers["L7"]["pins"].items():
@@ -5542,11 +5552,43 @@ def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
 
     A plain `uv lock --check` accepts a release that is too new, another hash, and another host.
     """
-    uv = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    uv = project["tool"]["uv"]
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    assert manifest["lockfile_cooldown_days"] == 7
     assert uv["exclude-newer"] == f"{manifest['lockfile_cooldown_days']} days"
-    # Either key can lift the limit, for one package or for one index.
-    assert not {"exclude-newer-package", "index"} & set(uv)
+    assert "index" not in uv
+    # The manifest records uploads at uv.lock precision. Restore the blanket ban on
+    # exclude-newer-package after 2027-01-04T18:10:09Z (ADR-0004).
+    exemptions = manifest["layers"]["L3_L4"]["uv_security_patch_exemption"]
+    assert exemptions == {
+        "httpcore2": {
+            "version": "2.18.4",
+            "advisory": "CVE-2026-161138",
+            "published_utc": "2026-12-28T18:10:04.657Z",
+            "sdist_utc": "2026-12-28T18:10:07.439Z",
+            "cutoff_utc": "2026-12-28T18:10:08Z",
+            "cooldown_complete_utc": "2027-01-04T18:10:08Z",
+        },
+        "httpx2": {
+            "version": "2.18.4",
+            "advisory": "CVE-2026-161138",
+            "published_utc": "2026-12-28T18:10:06.004Z",
+            "sdist_utc": "2026-12-28T18:10:08.493Z",
+            "cutoff_utc": "2026-12-28T18:10:09Z",
+            "cooldown_complete_utc": "2027-01-04T18:10:09Z",
+        },
+    }
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    cutoffs = {name: entry["cutoff_utc"] for name, entry in exemptions.items()}
+    assert uv["exclude-newer-package"] == lock["options"]["exclude-newer-package"] == cutoffs
+    assert "httpx2>=2.18.4" in project["dependency-groups"]["dev"]
+    for name, entry in exemptions.items():
+        [package] = [pkg for pkg in lock["package"] if pkg["name"] == name]
+        assert package["version"] == entry["version"]
+        [wheel] = package["wheels"]
+        assert wheel["upload-time"] == entry["published_utc"]
+        assert package["sdist"]["upload-time"] == entry["sdist_utc"]
     # No other key: `malware-check-url` could name another service.
     assert list(uv["audit"]) == ["malware-check"]
     assert uv["audit"]["malware-check"] is True
