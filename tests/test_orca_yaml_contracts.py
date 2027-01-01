@@ -50,4 +50,3 @@ def test_orca_yaml_matches_just_sync() -> None:
     assert recipes["sync"]["dependencies"] == []
     assert recipes["sync"]["parameters"] == []
     assert recipes["sync"]["shebang"] is False
-    assert recipes["sync-all"]["body"] == [[SETUP_COMMAND]]

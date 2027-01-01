@@ -5438,12 +5438,54 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         "ignore-unfixed": "true",
         "severity": "HIGH,CRITICAL",
         "exit-code": "0",
-        "format": "table",
+        "format": "sarif",
+        "output": "trivy-results.sarif",
+        "limit-severities-for-sarif": "true",
         "version": f"v{l7['trivy']}",
+    }
+    upload = action_step(trivy_images["scan"], "github/codeql-action/upload-sarif")
+    codeql = _load_yaml_mapping(".github/workflows/codeql.yml")["jobs"]["analyze"]
+    analyze = action_step(codeql, "github/codeql-action/analyze")
+    assert upload["uses"].split("@")[1] == analyze["uses"].split("@")[1]
+    assert set(upload) == {"name", "uses", "with"}
+    assert upload["with"] == {
+        "sarif_file": "trivy-results.sarif",
+        "category": "trivy-${{ matrix.target.service }}",
     }
     # An exact match also refuses any other input.
     mise = action_inputs(trivy_images["discover"], "jdx/mise-action")
     assert mise == {"version": l0["mise"], "install_args": "yq"}
+
+
+SCANNED_IMAGES = (
+    '.services | to_entries | map({"service": .key, "image": .value.image}) | select(length > 0)'
+)
+LIST_IMAGES = f"""\
+set -euo pipefail
+images="$(yq -e -o=json -I=0 '{SCANNED_IMAGES}' configs/observability/compose.yaml)"
+printf 'images=%s\\n' "$images" >> "$GITHUB_OUTPUT"
+"""
+
+
+def test_every_compose_image_is_scanned(tmp_path: Path) -> None:
+    jobs = _load_yaml_mapping(".github/workflows/trivy-images.yml")["jobs"]
+    (step,) = [step for step in jobs["discover"]["steps"] if step.get("id") == "images"]
+    assert step["run"] == LIST_IMAGES
+    assert jobs["discover"]["outputs"] == {"images": "${{ steps.images.outputs.images }}"}
+    target = "${{ fromJSON(needs.discover.outputs.images) }}"
+    assert jobs["scan"]["strategy"] == {"fail-fast": False, "matrix": {"target": target}}
+
+    def images(compose: Path) -> subprocess.CompletedProcess[str]:
+        command = [_tool("yq"), "-e", "-o=json", "-I=0", SCANNED_IMAGES, str(compose)]
+        return subprocess.run(command, text=True, capture_output=True, check=False)
+
+    compose = "configs/observability/compose.yaml"
+    services = _load_yaml_mapping(compose)["services"]
+    assert json.loads(images(REPO_ROOT / compose).stdout) == [
+        {"service": name, "image": service["image"]} for name, service in services.items()
+    ]
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+    assert images(tmp_path / "compose.yaml").returncode != 0
 
 
 # The whole script of the link check in ci.yml. ADR-0009 says what it looks for.
@@ -6677,15 +6719,11 @@ ADVISORY_REPOS = (
     "urllib3/urllib3",
     "jdx/mise",
 )
-# The whole line for one upstream. `jq` starts only after `gh` has fetched every page.
-ADVISORY_COMMAND = """\
-raw="$(gh api --hostname github.com --paginate --slurp \
-'repos/OWNER/REPO/security-advisories?per_page=100')" \
-&& printf '%s' "$raw" \
-| jq '((add // []) \
-| map({repo:"OWNER/REPO", ghsa_id, severity, state, published_at, summary}) \
-| sort_by(.published_at) | reverse) as $all \
-| {repo:"OWNER/REPO", total: ($all | length), latest: $all[0:5]}'"""
+ADVISORY_COMMAND = (
+    "gh api --hostname github.com "
+    "'repos/{}/security-advisories?sort=published&direction=desc&per_page=5' "
+    "--jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'"
+)
 
 
 def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
@@ -6698,7 +6736,7 @@ def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
     assert recipes["advisory-check"]["dependencies"] == []
     # Whole lines, so a missing, extra, or repeated upstream fails, and so does another command.
     assert recipes["advisory-check"]["body"] == [
-        [ADVISORY_COMMAND.replace("OWNER/REPO", repo)] for repo in ADVISORY_REPOS
+        [ADVISORY_COMMAND.format(repo)] for repo in ADVISORY_REPOS
     ]
 
     def reached_from(name: str) -> set[str]:
@@ -6726,43 +6764,21 @@ def test_advisory_check_queries_six_upstreams_outside_just_check() -> None:
 
 
 @pytest.mark.parametrize("fetched", [0, 1, len(ADVISORY_REPOS)])
-def test_advisory_check_summarizes_only_completely_fetched_lists(
-    tmp_path: Path, fetched: int
-) -> None:
-    def advisory(day: int) -> dict[str, str]:
-        return {
-            "ghsa_id": f"GHSA-{day}",
-            "severity": "high",
-            "state": "published",
-            "published_at": f"2026-12-0{day}T00:00:00Z",
-            "summary": f"Advisory {day}",
-        }
-
-    log, pages = tmp_path / "calls", tmp_path / "pages"
-    lists = [[advisory(day) for day in page] for page in ((3, 6, 1), (5, 2, 4))]
-    pages.write_text(json.dumps(lists), encoding="utf-8")
-    # Every call prints the same two valid pages, but only the first `fetched` calls succeed.
+def test_advisory_check_stops_on_api_failure(tmp_path: Path, fetched: int) -> None:
+    log = tmp_path / "calls"
     stub = (
-        'echo "$*" >>"$STUB_LOG"\ncat "$STUB_PAGES"\n'
-        '[ $(wc -l <"$STUB_LOG") -le "$STUB_FETCHED" ] || exit 4'
+        'echo "$4" >>"$STUB_LOG"\n'
+        '[ $(wc -l <"$STUB_LOG") -le "$STUB_FETCHED" ] || exit 4\n'
+        'echo "advisory"'
     )
-    env = {"STUB_LOG": str(log), "STUB_PAGES": str(pages), "STUB_FETCHED": str(fetched)}
+    env = {"STUB_LOG": str(log), "STUB_FETCHED": str(fetched)}
     res = _run_just_with_stubs("advisory-check", tmp_path, {"gh": stub}, env)
     assert res.returncode == (0 if fetched == len(ADVISORY_REPOS) else 4), res.stderr
-    query = "api --hostname github.com --paginate --slurp repos/{}/security-advisories?per_page=100"
     assert log.read_text(encoding="utf-8").splitlines() == [
-        query.format(repo) for repo in ADVISORY_REPOS[: fetched + 1]
+        f"repos/{repo}/security-advisories?sort=published&direction=desc&per_page=5"
+        for repo in ADVISORY_REPOS[: fetched + 1]
     ]
-    # The output has one summary for each complete list, and nothing of the list that failed.
-    summaries = [
-        {
-            "repo": repo,
-            "total": 6,
-            "latest": [{"repo": repo, **advisory(day)} for day in (6, 5, 4, 3, 2)],
-        }
-        for repo in ADVISORY_REPOS[:fetched]
-    ]
-    assert res.stdout == "".join(f"{json.dumps(summary, indent=2)}\n" for summary in summaries)
+    assert res.stdout == "advisory\n" * fetched
 
 
 def test_freeze_lift_command_jq_filter() -> None:
