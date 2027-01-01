@@ -1,7 +1,7 @@
 ---
 status: accepted
-version: "1.2.1"
-date: 2026-12-31
+version: "1.3.0"
+date: 2027-01-01
 evidence_checked_utc: "2026-12-31T00:00:05Z"
 layer: L2
 ---
@@ -92,7 +92,7 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
 
 ## Consequences
 
-- `just install-hooks` runs `prek install`, and `just sync-codex-profiles` assumes an idle destination. `just doctor` compares profiles and Claude permission settings and validates gateway and prek configs. It checks the installed user settings against the template and never reads the allow rules or the hook of the project file. It also checks that `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md` are links to the one host charter `~/.agents/CHARTER.md`, and that the local Ollama has the pinned embedding model and only models with a pinned digest (ADR-0002). It does not check the charter in a `CODEX_HOME` or `CLAUDE_CONFIG_DIR` folder, or any listening port. It cannot establish runtime enforcement.
+- `just install-hooks` runs `prek install`, and `just sync-codex-profiles` assumes an idle destination. `just doctor` validates gateway and prek configs, and then `tests/host_setup.py` compares profiles and Claude permission settings. It checks the installed user settings against the template and never reads the allow rules or the hook of the project file. It also checks that `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md` are links to the one host charter `~/.agents/CHARTER.md`, and that the local Ollama has the pinned embedding model and only models with a pinned digest (ADR-0002). It does not check the charter in a `CODEX_HOME` or `CLAUDE_CONFIG_DIR` folder, or any listening port. It cannot establish runtime enforcement.
 - Any worker can be destroyed and replaced without losing state, and every decision is reviewable in git. Each task re-reads its context from the repository. Worktrees with uncommitted or unpushed work stay in place for owner review even after merge or close.
 - Long-lived multi-bot rosters no longer define the architecture. Up to `13` existing bots may stay active until the freeze-lift comment on `seathatflowsinourveins/noesis#622`, so live `L11` protection is not disturbed by fleet consolidation. After that comment, a follow-up PR retires the transition cap and its contract assertions.
 - An allow rule or a hook in `.claude/settings.json` can't be added or changed unnoticed. `tests/test_harness_contracts.py` compares both with an exact copy, and every other setting still has to match the template. `tests/test_claude_native_lifecycle_contracts.py` checks what any such rule and hook must satisfy: no wildcard, no dangerous part, only commands of `just check` or plain `git`, and a hook that starts only the pinned `ruff`, directly, after both tools.

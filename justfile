@@ -94,55 +94,8 @@ sync-codex-profiles:
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate
-    #!/usr/bin/env bash
-    set -euo pipefail
-    source_name=${CODEX_HOME:+CODEX_HOME}
-    for file in configs/codex/{fast,standard,deep,adversarial}.config.toml; do
-      dest="${CODEX_HOME:-$HOME/.codex}/${file##*/}"
-      if [[ -L "$dest" ]]; then reason="a link"
-      elif [[ ! -f "$dest" ]]; then reason="missing or not a regular file"
-      elif cmp -s "$file" "$dest"; then continue
-      else reason="different or unreadable"
-      fi
-      echo "${source_name:-default} $dest is $reason" >&2
-      echo "Orca sessions have their own Codex folder. Run from an ordinary shell or set CODEX_HOME." >&2
-      exit 1
-    done
-    source_name=${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR}
-    settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-    if [[ -L "$settings" ]]; then reason="a link"
-    elif [[ ! -f "$settings" ]]; then reason="missing or not a regular file"
-    elif ! command -v jq >/dev/null; then reason="jq is missing"
-    elif ! reason=$(jq -ser --slurpfile template configs/claude/settings.template.json '
-      if length != 1 then "multiple or missing settings objects"
-      elif .[0] | has("sandbox") then "sandbox key present"
-      elif ($template[0].permissions.deny - .[0].permissions.deny) != [] then "missing required deny"
-      elif .[0].permissions | any((.deny[], (.allow // [])[], (.ask // [])[]); startswith("Write("))
-      then "Write rule present" else "" end
-    ' "$settings" 2>/dev/null); then reason="bad or unreadable settings"
-    fi
-    if [[ -n "$reason" ]]; then echo "${source_name:-default} $settings — $reason" >&2; exit 1; fi
-    charter="$HOME/.agents/CHARTER.md"
-    for link in "$HOME"/{.claude/CLAUDE,.codex/AGENTS,.gemini/GEMINI}.md; do
-      if [[ ! -L "$link" || ! -f "$link" || ! "$link" -ef "$charter" ]]; then
-        echo "$link is not a link to an existing file $charter" >&2
-        exit 1
-      fi
-    done
-    pins=$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)
-    # The address is fixed here so that no edit of the manifest can send this request anywhere else.
-    if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags | jq -se --argjson pins "$pins" '
-      length == 1 and (.[0].models | type == "array"
-        and any(.[]; .name == $pins.local_embedding_only)
-        and all(.[]; .digest | IN($pins.local_embedding_digests[])))
-      ' >/dev/null
-    then
-      echo "Ollama on 127.0.0.1:11434 did not answer, lacks the pinned embedding model, or has a model with another digest" >&2
-      exit 1
-    fi
-    echo "Validated gateway and prek configs. Codex profile, Claude rule, default-folder charter link and Ollama model comparison passed." \
-      "This does not prove security. Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams," \
-      "listening ports, strict parsing and file races."
+    uv run --no-sync pytest -q tests/host_setup.py
+    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml tests/host_setup.py
 
 prek-validate:
     prek validate-config .pre-commit-config.yaml
@@ -197,15 +150,12 @@ gateway-validate-runtime bin config yq_bin="yq":
 # It does not show that a provider accepts a key. `just doctor` leaves it out, because it needs the real keys.
 [positional-arguments]
 gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    exec env -i PATH="$PATH" HOME="$HOME" "$1" --no-defaults --profile banked_api exec \
-      --only SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n '
-        (strenv(SOTA_GATEWAY_API_KEY) | test("[[:graph:]]")) or error("SOTA_GATEWAY_API_KEY is missing or blank"),
-        (strenv(OPENAI_API_KEY) | test("[[:graph:]]")) or error("OPENAI_API_KEY is missing or blank"),
-        (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"),
-        (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")
-      ' >/dev/null
+    @env -i PATH="$PATH" HOME="$HOME" "$1" --no-defaults --profile banked_api exec \
+      --only SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY -- "$2" -n ' \
+      (strenv(SOTA_GATEWAY_API_KEY) | test("[[:graph:]]")) or error("SOTA_GATEWAY_API_KEY is missing or blank"), \
+      (strenv(OPENAI_API_KEY) | test("[[:graph:]]")) or error("OPENAI_API_KEY is missing or blank"), \
+      (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"), \
+      (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")' >/dev/null
 
 # Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
 # provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo.

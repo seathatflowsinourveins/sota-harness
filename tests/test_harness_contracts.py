@@ -3063,7 +3063,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "c597c6d31532a0eac6b042c7ff2a1250c40860fcbcec74eb8ac4584e063ea87f"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "e86c42b95152d83b01d03438f6a6da55c7ea5fbd189bd18b0e3fca8f1b5e90c2"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3754,10 +3754,11 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
         "relative",
         "link and dots",
         "linked folder after dots",
+        "empty variable",
     ],
 )
 def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
-    dest = tmp_path / "codex"
+    dest = tmp_path / ".codex"
     config, profile = dest / "config.toml", dest / "fast.config.toml"
     if kind != "new":
         dest.mkdir()
@@ -3783,6 +3784,7 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
         "relative": os.path.relpath(dest, REPO_ROOT),
         "link and dots": f"{tmp_path}/link/..",
         "linked folder after dots": f"{tmp_path}/link/../place/.",
+        "empty variable": "",
     }
     env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
@@ -3845,187 +3847,9 @@ def test_a_failed_copy_of_the_codex_profiles_is_an_error(tmp_path: Path) -> None
     assert res.returncode == 7
 
 
-CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
-
-
-def _frontier_models() -> dict[str, Any]:
-    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
-    return tomllib.loads(text)["frontier_models"]
-
-
-def _doctor_host(home: Path) -> dict[str, str]:
-    """Create valid charter links in `home` and return stubs for the commands `just doctor` runs."""
-    (home / ".agents").mkdir()
-    (home / ".agents/CHARTER.md").write_text("charter")
-    for link in CHARTER_LINKS:
-        (home / link).parent.mkdir(exist_ok=True)
-        (home / link).symlink_to(home / ".agents/CHARTER.md")
-    pins = _frontier_models()
-    digest = pins["local_embedding_digests"]["740m-q8_0"]
-    tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
-    (home / "tags").write_text(json.dumps(tags))
-    (home / "pins").write_text(json.dumps(pins))
-    query = "-o=json .frontier_models UPSTREAM_MANIFEST.toml"
-    curl = f"-q -fsS --noproxy * --max-time 5 {pins['local_embedding_endpoint']}/api/tags"
-    return {
-        "uv": 'echo "uv-called $*"',
-        "prek": 'echo "prek-called $*"',
-        "yq": f'[ "$*" = "{query}" ] && cat "$HOME/pins"',
-        "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
-    }
-
-
-@pytest.mark.parametrize(
-    "case",
-    list(EXPECTED_CODEX_PROFILES)
-    + ["good", "codex", "claude", "link", "absent", "missing", "allow", "ask", "deny"]
-    + ["sandbox", "bad", "multi"],
-)
-def test_host_doctor(tmp_path: Path, case: str) -> None:
-    env = {"HOME": str(tmp_path), "CODEX_HOME": ""}
-    dest = tmp_path / (".codex" if case in {"good", "claude"} else "other")
-    claude = tmp_path / (".claude" if case in {"good", "codex"} else "settings")
-    profile = dest / "fast.config.toml"
-    if dest.name == "other":
-        env["CODEX_HOME"] = str(dest)
-        dest.mkdir()
-        profile.write_text("old")
-        (dest / "config.toml").write_text("keep")
-    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    assert res.returncode == 0, res.stderr
-    if env["CODEX_HOME"]:
-        assert (dest / "config.toml").read_text() == "keep"
-    for name in EXPECTED_CODEX_PROFILES:
-        path = dest / f"{name}.config.toml"
-        assert path.read_bytes() == (REPO_ROOT / "configs/codex" / path.name).read_bytes()
-        assert path.stat().st_mode & 0o777 == 0o600
-
-    marker = "fake-marker"
-    cfg = json.loads((REPO_ROOT / "configs/claude/settings.template.json").read_text())
-    cfg["env"]["SAMPLE"] = marker
-    rules = cfg["permissions"]
-    rules["deny"].append("Read(extra)")
-    if case in EXPECTED_CODEX_PROFILES:
-        (dest / f"{case}.config.toml").write_text("drift")
-    elif case == "absent":
-        profile.unlink()
-    elif case == "link":
-        profile.rename(tmp_path / "same")
-        profile.symlink_to(tmp_path / "same")
-    elif case == "missing":
-        rules["deny"].pop(0)
-    elif case in {"allow", "ask", "deny"}:
-        rules.setdefault(case, []).append("Write(example)")
-    elif case == "sandbox":
-        cfg["sandbox"] = None
-    elif case == "bad":
-        rules["deny"] = marker
-    env["CLAUDE_CONFIG_DIR"] = str(claude) if claude.name == "settings" else ""
-    stubs = _doctor_host(tmp_path)
-    claude.mkdir(exist_ok=True)
-    (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
-    res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
-    assert marker not in res.stdout + res.stderr
-    gateway = "tests/test_gateway_configs.py"
-    report = "run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
-    called = f"uv-called run --no-sync pytest -q {gateway}\nuv-called {report} {gateway}\n"
-    assert called in res.stdout
-    assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
-    if case in {"good", "codex", "claude"}:
-        assert res.returncode == 0, res.stderr
-        summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*ports.*races"
-        assert re.search(summary, res.stdout.splitlines()[-1])
-    elif case in {*EXPECTED_CODEX_PROFILES, "link", "absent"}:
-        reason = {"link": "a link", "absent": "missing"}.get(case, "different")
-        assert res.returncode and f"CODEX_HOME {dest}/" in res.stderr
-        assert f"is {reason}" in res.stderr and "Orca" in res.stderr
-    else:
-        reason = "Write" if case in {"allow", "ask", "deny"} else case
-        assert res.returncode and f"CLAUDE_CONFIG_DIR {claude}/settings.json" in res.stderr
-        assert f"— {reason}" in res.stderr and "Write(example)" not in res.stderr
-
-
-def _run_doctor_with_good_configs(
-    home: Path, stubs: dict[str, str]
-) -> subprocess.CompletedProcess[str]:
-    env = {"HOME": str(home), "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}
-    for name in EXPECTED_CODEX_PROFILES:
-        shutil.copy(REPO_ROOT / f"configs/codex/{name}.config.toml", home / ".codex")
-    shutil.copy(REPO_ROOT / "configs/claude/settings.template.json", home / ".claude/settings.json")
-    return _run_just_with_stubs("doctor", home, stubs, env)
-
-
-@pytest.mark.parametrize(
-    ("link", "kind"),
-    [(link, "elsewhere") for link in CHARTER_LINKS]
-    + [(CHARTER_LINKS[0], kind) for kind in ("absent", "hardlink", "dangling", "directory")],
-)
-def test_host_doctor_charter_links(tmp_path: Path, link: str, kind: str) -> None:
-    stubs = _doctor_host(tmp_path)
-    charter, path = tmp_path / ".agents/CHARTER.md", tmp_path / link
-    (charter if kind in {"dangling", "directory"} else path).unlink()
-    if kind == "hardlink":
-        path.hardlink_to(charter)
-    elif kind == "directory":
-        charter.mkdir()
-    elif kind == "elsewhere":
-        (tmp_path / "other").write_text("charter")
-        path.symlink_to(tmp_path / "other")
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    assert res.returncode != 0
-    assert f"{path} is not a link to an existing file {charter}" in res.stderr
-
-
-@pytest.mark.parametrize(
-    ("models", "ok"),
-    [
-        ({"embeddinggemma-2:740m": "740m-q8_0", "embeddinggemma-2:740m-q8_0": "740m-q8_0"}, True),
-        ({"embeddinggemma-2:740m": "740m-mxfp8"}, True),
-        ({"embeddinggemma-2:740m-q8_0": "740m-q8_0"}, False),
-        ({"embeddinggemma-2:740m": "740m-q8_0", "chat:1b": "0" * 64}, False),
-        ({"embeddinggemma-2:740m": "0" * 64}, False),
-        ({"embeddinggemma-2:740m": None}, False),
-        ({}, False),
-        (None, False),
-    ],
-)
-def test_host_doctor_ollama_has_only_pinned_models(
-    tmp_path: Path, models: dict[str, str | None] | None, ok: bool
-) -> None:
-    stubs = _doctor_host(tmp_path)
-    if models is None:
-        # Ollama did not answer: the text is valid, so only the exit code of curl can tell.
-        stubs["curl"] += "; exit 7"
-    else:
-        pins = _frontier_models()["local_embedding_digests"]
-        entries = [
-            {"name": name} | ({} if tag is None else {"digest": pins.get(tag, tag)})
-            for name, tag in models.items()
-        ]
-        (tmp_path / "tags").write_text(json.dumps({"models": entries}))
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    assert (res.returncode == 0) is ok, res.stderr
-    assert ("Ollama on 127.0.0.1:11434 did not answer" in res.stderr) is not ok
-
-
-@pytest.mark.parametrize("kind", ["two documents", "models is an object", "yq fails"])
-def test_host_doctor_rejects_malformed_ollama_input(tmp_path: Path, kind: str) -> None:
-    stubs = _doctor_host(tmp_path)
-    tags = tmp_path / "tags"
-    good = json.loads(tags.read_text())
-    if kind == "two documents":
-        chat = {"models": [{"name": "chat:1b", "digest": "0" * 64}]}
-        tags.write_text(json.dumps(chat) + tags.read_text())
-    elif kind == "models is an object":
-        tags.write_text(json.dumps({"models": {"a": good["models"][0]}}))
-    else:
-        stubs["yq"] += "; exit 7"
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    assert res.returncode != 0 and "Validated" not in res.stdout
-
-
 def test_embedding_digests_match_the_adr() -> None:
-    digests = _frontier_models()["local_embedding_digests"]
+    text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
+    digests = tomllib.loads(text)["frontier_models"]["local_embedding_digests"]
     assert set(digests) == {"740m-q8_0", "740m-mxfp8"}
     adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0002-*.md")).read_text(encoding="utf-8")
     for tag, digest in digests.items():
@@ -6555,8 +6379,6 @@ def _just_dump(justfile: Path) -> dict[str, Any]:
 # The Bash programs that are left in the workflows and the justfile. Each is due to move to an
 # upstream feature or to tests/ (ADR-0007), so this list may only get shorter.
 PROGRAMS_LEFT = [
-    ("justfile", "doctor"),
-    ("justfile", "gateway-validate-keys"),
     ("justfile", "gateway-validate-runtime"),
 ]
 # `ast-grep` has one kind for `for` and `select`, and one for `while` and `until`. `ERROR` is text
