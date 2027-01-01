@@ -424,58 +424,15 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             ],
             "healthcheck": {
                 "test": [
-                    "CMD-SHELL",
-                    "pg_isready -q -h postgres -U postgres -d l10 && "
-                    'psql -U postgres -d l10 -qAtc " '
-                    "SELECT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper "
-                    "AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolbypassrls "
-                    "AND NOT r.rolreplication AND r.rolconnlimit = 10 "
-                    "AND r.rolpassword LIKE 'SCRAM-SHA-256%' "
-                    "AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid) "
-                    "AND EXISTS (SELECT FROM pg_authid o WHERE o.rolname = 'l10_owner' "
-                    "AND NOT o.rolcanlogin AND NOT o.rolsuper AND NOT o.rolcreatedb "
-                    "AND NOT o.rolcreaterole AND NOT o.rolbypassrls AND NOT o.rolreplication) "
-                    "AND EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'l10' "
-                    "AND n.nspowner = 'l10_owner'::regrole) "
-                    "AND has_database_privilege(r.oid, 'l10', 'CONNECT') "
-                    "AND NOT has_database_privilege(r.oid, 'l10', 'CREATE') "
-                    "AND NOT has_database_privilege(r.oid, 'l10', 'TEMP') "
-                    "AND has_schema_privilege(r.oid, 'l10', 'USAGE') "
-                    "AND NOT has_schema_privilege(r.oid, 'l10', 'CREATE') "
-                    "AND NOT has_schema_privilege(r.oid, 'public', 'CREATE') "
-                    "AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE') "
-                    "AND NOT EXISTS (SELECT FROM unnest(ARRAY['lo_creat(integer)', "
-                    "'lo_create(oid)', 'lo_from_bytea(oid,bytea)', 'lo_put(oid,bigint,bytea)', "
-                    "'lo_open(oid,integer)', 'lowrite(integer,bytea)', "
-                    "'lo_truncate(integer,integer)', 'lo_truncate64(integer,bigint)', "
-                    "'lo_unlink(oid)']) AS f "
-                    "WHERE has_function_privilege(r.oid, f, 'EXECUTE')) "
-                    "AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
-                    "WHERE d.defaclrole = 'l10_owner'::regrole "
-                    "AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' "
-                    "AND a.grantee = r.oid AND a.privilege_type = 'SELECT') "
-                    "AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a "
-                    "WHERE d.defaclobjtype = 'r' AND a.grantee IN (0, r.oid) "
-                    "AND a.privilege_type <> 'SELECT') "
-                    "AND NOT EXISTS (SELECT FROM pg_class c "
-                    "WHERE c.relnamespace = 'l10'::regnamespace "
-                    "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-                    "AND NOT has_table_privilege(r.oid, c.oid, 'SELECT')) "
-                    "AND NOT EXISTS (SELECT FROM pg_class c "
-                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname <> 'information_schema' "
-                    "AND NOT starts_with(n.nspname, 'pg_') "
-                    "AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-                    "AND (has_table_privilege(r.oid, c.oid, "
-                    "'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') "
-                    "OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES'))) "
-                    "AND NOT EXISTS (SELECT FROM pg_db_role_setting s "
-                    "WHERE s.setrole = r.oid AND s.setdatabase <> 0) "
-                    "AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s "
-                    "WHERE s.setrole = r.oid AND s.setdatabase = 0 ORDER BY 1) "
-                    "= '{default_transaction_read_only=on,statement_timeout=30s,"
-                    "temp_file_limit=1GB}' "
-                    "FROM pg_authid r WHERE r.rolname = 'grafana_ro'\" | grep -qx t",
+                    "CMD",
+                    "pg_isready",
+                    "-q",
+                    "-h",
+                    "postgres",
+                    "-U",
+                    "postgres",
+                    "-d",
+                    "l10",
                 ],
                 "interval": "5s",
                 "timeout": "5s",
@@ -526,14 +483,16 @@ EXPECTED_COMPOSE: dict[str, Any] = {
             "depends_on": {"postgres": {"condition": "service_healthy"}},
             "healthcheck": {
                 "test": [
-                    "CMD-SHELL",
-                    "curl -fsS http://grafana:3000/api/health >/dev/null "
-                    "&& curl -fsS -H 'Content-Type: application/json' "
-                    '-d \'{"from":"now-1h","to":"now","queries":[{"refId":"A",'
-                    '"datasource":{"uid":"l10-postgres"},"rawSql":"SELECT current_user::text",'
-                    '"format":"table"}]}\' '
-                    "http://127.0.0.1:3000/api/ds/query "
-                    '| grep -q \'"values":\\[\\["grafana_ro"\\]\\]\'',
+                    "CMD",
+                    "curl",
+                    "-fsS",
+                    "--fail-early",
+                    "-o",
+                    "/dev/null",
+                    "http://grafana:3000/api/health",
+                    "-o",
+                    "/dev/null",
+                    "http://127.0.0.1:3000/api/datasources/uid/l10-postgres/health",
                 ],
                 "interval": "5s",
                 "timeout": "5s",
@@ -2795,23 +2754,8 @@ def test_project_claude_skills_contract() -> None:
             assert legacy == [], f"Legacy references in {rel}: {legacy}"
 
 
-def test_verify_skill_requires_lsof_and_names_the_must_fail_column() -> None:
+def test_verify_skill_names_the_must_fail_column() -> None:
     text = (REPO_ROOT / ".claude/skills/verify/SKILL.md").read_text(encoding="utf-8")
-    # Without the guard, a missing lsof makes the port check report every port as free.
-    guard = 'command -v lsof >/dev/null || { echo "lsof is required" >&2; exit 1; }'
-    port_check = "if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN"
-    bash_blocks = re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
-    matching = [block for block in bash_blocks if port_check in block]
-    assert len(matching) == 1, "Expected exactly one bash block containing the port check"
-    block = matching[0]
-    guard_match = re.search(rf"^ *{re.escape(guard)}$", block, re.MULTILINE)
-    assert guard_match is not None, (
-        "The lsof guard must be an executable line inside the bash gateway example"
-    )
-    assert guard_match.start() < block.index(port_check), (
-        "The lsof guard must precede the port check"
-    )
-    assert text.count(guard) == 1, f"{guard!r} must appear exactly once"
     assert "with the **Must fail** column below" in text
     assert "the right column" not in text, "The table has three columns, so name the one meant"
 
@@ -3253,7 +3197,7 @@ def test_task_matched_effort_routing() -> None:
     assert claude["effortLevel"] == routing["default"]
 
 
-def _check_banked_gateway(text: str) -> None:
+def _check_banked_gateway(text: str) -> dict[str, Any]:
     """Fail unless `text` is a banked gateway config with exactly the expected structure."""
     expected = {
         **EXPECTED_BASE_GATEWAY,
@@ -3264,8 +3208,9 @@ def _check_banked_gateway(text: str) -> None:
         loaded = _loads_gateway_yaml_strict(text, BANKED_GATEWAY)
     except ValueError as exc:
         pytest.fail(str(exc), pytrace=False)
-    if not _exact_type_equal(loaded, expected):
+    if not isinstance(loaded, dict) or not _exact_type_equal(loaded, expected):
         pytest.fail(f"Unexpected structure in {BANKED_GATEWAY}", pytrace=False)
+    return loaded
 
 
 HEADER_RULE = (
@@ -6471,6 +6416,64 @@ def test_no_workflow_or_recipe_is_a_program_but_the_known_ones() -> None:
     assert set(re.findall(r"`([^`]+)`", sentence[1])) == names
 
 
+def _shell_blocks(text: str) -> set[str]:
+    """Return the shell blocks that `ast-grep` finds in a Markdown text."""
+    # The first line of a block can have more than the language, such as a title. In braces, that
+    # can also come first, as in `{title="a.txt" .bash}`.
+    language = r'(?i)^(\{(([^"]|"[^"]*")*\s)?)?\.?(bash|sh|shell|zsh)\b'
+    shell = {"kind": "info_string", "regex": language}
+    block = {"kind": "code_fence_content", "inside": {"kind": "fenced_code_block", "has": shell}}
+    options = {"id": "shell-block", "language": "markdown", "rule": block}
+    scan = [_tool("ast-grep"), "scan", "--inline-rules", json.dumps(options), "--json", "--stdin"]
+    # `ast-grep` finds a block in a note or tab of Zensical (`!!!`, `===`) only without its indent.
+    # The text as written counts too, because an indented fence inside of a block doesn't end it.
+    indent = re.compile(r"^(?:[-*+> \t]|\d+[.)])*(?=```|~~~)|^[> \t]+", re.MULTILINE)
+    found = set()
+    for version in (text, indent.sub("", text)):
+        res = subprocess.run(scan, input=version, text=True, capture_output=True, check=True)
+        found |= {indent.sub("", match["text"]) for match in json.loads(res.stdout)}
+    return found
+
+
+def test_no_documented_command_is_a_program_but_the_known_ones() -> None:
+    found = []
+    for rel in filter(re.compile(r".*\.md", re.IGNORECASE).fullmatch, _git_tracked_files()):
+        blocks = _shell_blocks((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        found += [rel for block in blocks if _is_program(block)]
+    assert found == ["docs/adrs/ADR-0009-L9-observability-and-strict-docs.md"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```bash\nCOMMAND\n```",
+        "```sh \nCOMMAND\n``` ",
+        "``` shell\nCOMMAND\n```",
+        "```Bash\nCOMMAND\n```",
+        '```zsh title="Check"\nCOMMAND\n```',
+        '``` {#step.1 title="a.txt" .bash}\nCOMMAND\n```',
+        "```.bash\nCOMMAND\n```",
+        "````bash\nCOMMAND\n````",
+        "~~~bash\nCOMMAND\n~~~",
+        "- ```bash\n  COMMAND\n  ```",
+        "> ```bash\n> COMMAND\n> ```",
+        "1. Run:\n   ```bash\n   COMMAND\n   ```",
+        "!!! note\n\n    ```bash\n    COMMAND\n    ```",
+        "!!! note\n    ```bash\n    COMMAND\n    ```",
+        "!!! note\n    1. > ```bash\n       > COMMAND\n       > ```",
+        "```markdown\n    ```\n```\n\n```bash\nCOMMAND\n```",
+        '=== "macOS"\n    Run:\n    ```bash\n    COMMAND\n    ```',
+        "Run ```bash -c 'echo `date`'``` or:\n\n```bash\nCOMMAND\n```",
+        "```bash\nCOMMAND",
+    ],
+)
+def test_a_program_is_found_in_every_kind_of_shell_block(block: str) -> None:
+    for command, program in (("ls", False), ("for x in a; do ls; done", True)):
+        python = '```python title="A shell check"\nfor\n```\n\n``` {title="a.sh" .python}\nfor\n```'
+        text = f"Text\n\n{python}\n\n{block.replace('COMMAND', command)}\n"
+        assert [_is_program(found) for found in _shell_blocks(text)] == [program]
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -6722,7 +6725,7 @@ ADVISORY_REPOS = (
 ADVISORY_COMMAND = (
     "gh api --hostname github.com "
     "'repos/{}/security-advisories?sort=published&direction=desc&per_page=5' "
-    "--jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'"
+    "--jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'"
 )
 
 

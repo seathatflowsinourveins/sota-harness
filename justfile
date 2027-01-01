@@ -42,12 +42,12 @@ security: lock-sources
 # (ADR-0004, ADR-0005, ADR-0007, ADR-0008) and those outside `uv.lock` (ADR-0001, ADR-0005). It compares no versions.
 # Intentionally excluded from `just check` so CI stays deterministic without extra token scopes.
 advisory-check:
-    gh api --hostname github.com 'repos/pydantic/httpx2/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
-    gh api --hostname github.com 'repos/pydantic/pydantic-ai/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
-    gh api --hostname github.com 'repos/agentgateway/agentgateway/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
-    gh api --hostname github.com 'repos/UKGovernmentBEIS/inspect_ai/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
-    gh api --hostname github.com 'repos/urllib3/urllib3/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
-    gh api --hostname github.com 'repos/jdx/mise/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .ghsa_id, .severity, .summary] | @tsv'
+    gh api --hostname github.com 'repos/pydantic/httpx2/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
+    gh api --hostname github.com 'repos/pydantic/pydantic-ai/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
+    gh api --hostname github.com 'repos/agentgateway/agentgateway/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
+    gh api --hostname github.com 'repos/UKGovernmentBEIS/inspect_ai/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
+    gh api --hostname github.com 'repos/urllib3/urllib3/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
+    gh api --hostname github.com 'repos/jdx/mise/security-advisories?sort=published&direction=desc&per_page=5' --jq '.[] | [.published_at, .severity, .html_url, .summary] | @tsv'
 
 docs:
     uv run --no-sync zensical build --clean --strict

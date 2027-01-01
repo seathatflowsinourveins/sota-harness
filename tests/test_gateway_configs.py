@@ -8,13 +8,24 @@ import os
 import platform
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
 
+import httpx2
 import pytest
 import yaml
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    stop_after_delay,
+    wait_fixed,
+)
+
+from test_harness_contracts import _check_banked_gateway
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "UPSTREAM_MANIFEST.toml"
@@ -29,8 +40,8 @@ KEYS = dict.fromkeys(
 )
 
 
-def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
-    """Let agentgateway check a config. It only runs if the manifest pins its SHA-256."""
+def pinned_gateway(manifest: Path = MANIFEST) -> Path:
+    """Return the path of agentgateway, but only if the manifest pins its SHA-256."""
     command = ["mise", "where", "github:agentgateway/agentgateway"]
     found = subprocess.run(command, cwd=REPO_ROOT, check=False, capture_output=True, text=True)
     assert found.returncode == 0, f"Run `mise install`: {found.stderr}"
@@ -41,6 +52,12 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
     key = {"Darwin-arm64": "darwin_arm64", "Linux-x86_64": "linux_amd64"}[system]
     pins = tomllib.loads(manifest.read_text(encoding="utf-8"))["layers"]["L5"]
     assert digest == pins["agentgateway_sha256"][key], f"{gateway} is not the pinned agentgateway"
+    return gateway
+
+
+def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
+    """Let agentgateway check a config."""
+    gateway = pinned_gateway(manifest)
     # The gateway writes into some files that it may write to, so it gets a copy.
     with tempfile.TemporaryDirectory() as folder:
         command = [str(gateway), "--validate-only", "-f", shutil.copy(config, folder)]
@@ -55,6 +72,48 @@ def test_agentgateway_accepts_the_base_config() -> None:
 def test_agentgateway_accepts_the_banked_config() -> None:
     res = validate(BANKED)
     assert res.returncode == 0, res.stderr
+
+
+def test_banked_gateway_login_and_request_limit(tmp_path: Path) -> None:
+    gateway = pinned_gateway()
+    # Check every listener and route before starting even when this test runs alone.
+    config = _check_banked_gateway(BANKED.read_text(encoding="utf-8"))
+    copy = tmp_path / BANKED.name
+    # Hold all three ports at once so the system gives us three different ones.
+    with socket.socket() as api, socket.socket() as stats, socket.socket() as readiness:
+        for listener in (api, stats, readiness):
+            listener.bind(("127.0.0.1", 0))
+        port = api.getsockname()[1]
+        config["gateways"]["banked-api-loopback"]["port"] = port
+        config["config"]["statsAddr"] = f"127.0.0.1:{stats.getsockname()[1]}"
+        config["config"]["readinessAddr"] = f"127.0.0.1:{readiness.getsockname()[1]}"
+        copy.write_text(json.dumps(config), encoding="utf-8")
+        copy.chmod(0o400)
+
+    process = subprocess.Popen([gateway, "-f", copy], env=KEYS)
+    try:
+        with httpx2.Client(
+            base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=1
+        ) as client:
+            for attempt in Retrying(
+                stop=stop_after_attempt(50) | stop_after_delay(5),
+                wait=wait_fixed(0.1),
+                retry=retry_if_exception_type(httpx2.HTTPError),
+                reraise=True,
+            ):
+                assert process.poll() is None
+                with attempt:
+                    client.get("/healthz").raise_for_status()
+
+            assert client.get("/v1/models").status_code == 401
+            client.headers["Authorization"] = "Bearer placeholder"
+            for _ in range(60):
+                assert client.get("/v1/models").status_code == 200
+            assert client.get("/v1/models").status_code == 429
+            assert process.poll() is None
+    finally:
+        process.terminate()
+        process.wait()
 
 
 def test_agentgateway_refuses_a_misspelled_field(tmp_path: Path) -> None:
