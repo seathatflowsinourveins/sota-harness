@@ -64,6 +64,14 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
         return subprocess.run(command, env=KEYS, check=False, capture_output=True, text=True)
 
 
+def test_the_service_copies_the_checked_program() -> None:
+    """mise names the folder of the program, so the service file must use the same names."""
+    unit = REPO_ROOT / "configs/systemd/sota-agentgateway.service"
+    installed = Path(*pinned_gateway().parts[-4:])
+    source = f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/share/mise/{installed} "
+    assert source in unit.read_text(encoding="utf-8")
+
+
 def test_agentgateway_accepts_the_base_config() -> None:
     res = validate(BASE)
     assert res.returncode == 0, res.stderr
@@ -107,6 +115,10 @@ def test_banked_gateway_login_and_request_limit(tmp_path: Path) -> None:
 
             assert client.get("/v1/models").status_code == 401
             client.headers["Authorization"] = "Bearer placeholder"
+            # GHSA-p599-486r-7964. CEL must see the header even with a non-UTF-8 value.
+            for name in (b"x-api-key", b"x-goog-api-key", b"api-key", b"proxy-authorization"):
+                headers = [(name, b"placeholder"), (name, b"\xff")]
+                assert client.get("/v1/models", headers=headers).status_code == 403
             for _ in range(60):
                 assert client.get("/v1/models").status_code == 200
             assert client.get("/v1/models").status_code == 429

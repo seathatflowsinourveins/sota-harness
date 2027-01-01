@@ -71,21 +71,21 @@ signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.ym
 repository_ids = { repository = "1078762196" }
 
 [[tools."github:agentgateway/agentgateway"]]
-version = "1.8.1"
+version = "1.9.0"
 backend = "github:agentgateway/agentgateway"
-specifiers = ["1.8.1"]
+specifiers = ["1.9.0"]
 
 [tools."github:agentgateway/agentgateway"."platforms.linux-x64"]
-checksum = "sha256:69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191"
+checksum = "sha256:7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c"
 checksum_source = "mise-versions"
-url = "https://github.com/agentgateway/agentgateway/releases/download/v1.8.1/agentgateway-linux-amd64"
-url_api = "https://api.github.com/repos/agentgateway/agentgateway/releases/assets/818248890"
+url = "https://github.com/agentgateway/agentgateway/releases/download/v1.9.0/agentgateway-linux-amd64"
+url_api = "https://api.github.com/repos/agentgateway/agentgateway/releases/assets/973299752"
 
 [tools."github:agentgateway/agentgateway"."platforms.macos-arm64"]
-checksum = "sha256:90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945"
+checksum = "sha256:23b1e6a07c984ab6f1b3dd1ddc51fd14083998b9c08f36c059225e57f457ca2a"
 checksum_source = "mise-versions"
-url = "https://github.com/agentgateway/agentgateway/releases/download/v1.8.1/agentgateway-darwin-arm64"
-url_api = "https://api.github.com/repos/agentgateway/agentgateway/releases/assets/818248887"
+url = "https://github.com/agentgateway/agentgateway/releases/download/v1.9.0/agentgateway-darwin-arm64"
+url_api = "https://api.github.com/repos/agentgateway/agentgateway/releases/assets/973299746"
 
 [[tools."github:quint-co/quint"]]
 version = "0.35.1"
