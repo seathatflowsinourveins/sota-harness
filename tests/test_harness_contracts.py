@@ -2283,39 +2283,47 @@ def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None
 
 
 def test_canonical_docs_share_one_noesis_boundary() -> None:
-    """Each document states the whole boundary, up to the end of its line."""
+    """Each document states the whole boundary in one complete line."""
     adr = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
     allowed = (
         "(branches, pull requests, reviews, comments, and issues), under that repository's own"
     )
+    current = "as long as rule 6 of our AGENTS.md says so on the current main"
     confirmed = "needs the owner's direct confirmation outside GitHub"
     for rel, boundary in (
         (
             "AGENTS.md",
-            f"stays isolated in {CANONICAL_TRADING_REPO}. Never touch live trading services or "
-            f"broker ports from sota-harness. Agents may work on GitHub in noesis {allowed} "
-            "AGENTS.md and REVIEW.md. Any other L11 work, such as a live switch, starting or "
-            "stopping paper or live trading, or a change on the trading host, "
-            f"{confirmed}. See [docs/{adr}](docs/{adr}).\n",
+            "6. **Live Trading Boundary (L11):** Live trading runtime custody stays isolated in "
+            f"{CANONICAL_TRADING_REPO}. Never touch live trading services or broker ports from "
+            f"sota-harness. Agents may work on GitHub in noesis {allowed} AGENTS.md and REVIEW.md, "
+            "as long as this rule says so on the current main. Any other L11 work, such as a live "
+            "switch, starting or stopping paper or live trading, or a change on the trading host, "
+            f"{confirmed}. See [docs/{adr}](docs/{adr}).",
         ),
         (
             "configs/fleet/SOUL_BASE.md",
+            "- **Two-Lane Isolation:** seathatflowsinourveins/sota-harness (L0–L10) and "
             f"{CANONICAL_TRADING_REPO} (L11). Agents may work on GitHub in noesis {allowed} "
-            f"AGENTS.md and REVIEW.md. Any other L11 work {confirmed} (ADR-0010).\n",
+            f"AGENTS.md and REVIEW.md, {current}. Any other L11 work {confirmed} (ADR-0010).",
         ),
         (
             "HANDOFF_BOOTSTRAP.md",
-            f"isolated in {CANONICAL_TRADING_REPO}. Agents may work on GitHub there {allowed} "
-            f"AGENTS.md and REVIEW.md. Any other L11 work {confirmed}, as defined in docs/{adr}.\n",
+            f"4. Keep L11 live-trading custody isolated in {CANONICAL_TRADING_REPO}. Agents may "
+            f"work on GitHub there {allowed} AGENTS.md and REVIEW.md, {current}. Any other L11 "
+            f"work {confirmed}, as defined in docs/{adr}.",
         ),
         (
             "docs/index.md",
-            f"Isolated in {CANONICAL_TRADING_REPO}. Agents may work on GitHub there {allowed} "
-            f"rules. Any other L11 work {confirmed} — see [ADR-0010]({adr}).\n",
+            f"- **Live-Trading Custody (L11):** Isolated in {CANONICAL_TRADING_REPO}. Agents may "
+            f"work on GitHub there {allowed} rules, {current}. Any other L11 work {confirmed} — "
+            f"see [ADR-0010]({adr}).",
         ),
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
-        assert text.count(boundary) == 1, f"The noesis boundary in {rel} differs"
+        _, found, after = f"\n{text}".partition(f"\n{boundary}\n")
+        assert found, f"The noesis boundary in {rel} differs"
+        # Any other next line would still belong to this list item.
+        assert re.match(r"\Z|\n(?![ \t])|[-#]|\d+\. ", after), f"Text was added to it in {rel}"
         assert "during the freeze" not in text.lower(), f"{rel} still applies the lifted freeze"
 
 
@@ -2726,7 +2734,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "d6b9a8edce5345af4e6cd9b61be5585a36bfaeb38757b8dc3a3e4d76d1bc3040"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "f66a282d8b053d08aba03c7a5fbcef4517761b85862b3e86723993c5f2804a13"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
