@@ -33,7 +33,10 @@ JOB_PERMISSIONS = {
     "ci.yml": {"linux-gates": READ_ONLY, "macos-arm64-native": READ_ONLY},
     "codeql.yml": {"analyze": {"contents": "read", "security-events": "write"}},
     "pages.yml": {"build": READ_ONLY, "deploy": {"pages": "write", "id-token": "write"}},
-    "trivy-images.yml": {"discover": READ_ONLY, "scan": READ_ONLY},
+    "trivy-images.yml": {
+        "discover": READ_ONLY,
+        "scan": {"contents": "read", "security-events": "write"},
+    },
     "zizmor-online.yml": {"zizmor-online": READ_ONLY},
 }
 # `audit` doesn't enforce an allowlist. macOS runners can't block, and the Pages build runs only on
@@ -67,11 +70,13 @@ REQUIRED_BLOCK_ENDPOINTS: dict[tuple[str, str], frozenset[str]] = {
     ),
     ("trivy-images.yml", "scan"): frozenset(
         {
+            "api.github.com:443",
             "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443",
             "get.trivy.dev:443",
             "github.com:443",
             "mirror.gcr.io:443",
             "release-assets.githubusercontent.com:443",
+            "uploads.github.com:443",
         }
     ),
 }

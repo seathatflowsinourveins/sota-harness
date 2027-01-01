@@ -47,13 +47,13 @@ jobs:
           version: "2026.12.18"
           install_args: "yq"
 
-      # Fails on an empty list, an odd service name, or an image without a digest, so no image is skipped silently.
+      # yq fails on an empty list. CI checks the service names and image digests.
       - name: List digest-pinned compose images
         id: images
         shell: bash
         run: |
           set -euo pipefail
-          images="$(yq -e -o=json '.services' configs/observability/compose.yaml | jq -ce '[to_entries[] | {service: .key, image: .value.image}] | if length > 0 and all(.[]; (.service | type == "string" and test("\\A[A-Za-z0-9._-]+\\z")) and (.image | type == "string" and test("\\A[A-Za-z0-9_./:-]+@sha256:[0-9a-f]{64}\\z"))) then . else error("invalid compose images") end')"
+          images="$(yq -e -o=json -I=0 '.services | to_entries | map({"service": .key, "image": .value.image}) | select(length > 0)' configs/observability/compose.yaml)"
           printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
 
   scan:
@@ -62,7 +62,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # covers setup-trivy's default `token-setup-trivy` (github.token) for public aquasecurity/trivy releases; the scan needs no write or security-events permission
+      contents: read
+      security-events: write # upload-sarif sends the scan results to GitHub code scanning
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +75,7 @@ jobs:
           egress-policy: block
           # get.trivy.dev, github.com, mirror.gcr.io, and release-assets.githubusercontent.com (all :443) cover cold Trivy DB and binary cache misses.
           allowed-endpoints: >-
+            api.github.com:443
             auth.docker.io:443
             check.trivy.dev:443
             docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
@@ -85,6 +87,7 @@ jobs:
             pkg-containers.githubusercontent.com:443
             production.cloudfront.docker.com:443
             release-assets.githubusercontent.com:443
+            uploads.github.com:443
 
       - name: Verify Harden runner initialized
         shell: bash
@@ -100,12 +103,15 @@ jobs:
           scanners: "vuln"
           ignore-unfixed: "true"
           severity: "HIGH,CRITICAL"
-          # Baseline of 2026-12-30, awaiting upstream rebuilds (trivy 0.77.0 --ignore-unfixed --severity HIGH,CRITICAL):
-          # - otel/opentelemetry-collector:0.167.0: 0 CRITICAL, 0 HIGH (clean)
-          # - ghcr.io/mlflow/mlflow:v3.19.0: 0 CRITICAL, 16 HIGH (9 unique: 14 debian 13.7 + 2 python jaraco.context/wheel)
-          # - postgres:18.7-alpine3.24: 1 CRITICAL (CVE-2025-68121 in gosu stdlib v1.24.6), 38 HIGH (33 unique: 9 alpine 3.24.4 + 30 gosu total incl. critical)
-          # - grafana/grafana:13.4.1: 0 CRITICAL, 98 HIGH (12 unique: 13 alpine 3.24.4 + 85 bundled Go datasource plugins)
-          # Flip to "1" once upstream rebuilds clear all 4 images.
+          # Each finding is an alert in the Security tab. GitHub reports new alerts and closes fixed ones.
           exit-code: "0"
-          format: "table"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          limit-severities-for-sarif: "true"
           version: "v0.77.0"
+
+      - name: Upload Trivy results
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-results.sarif
+          category: "trivy-${{ matrix.target.service }}"
