@@ -54,7 +54,7 @@ def check_report(report: Path, root: Path, may_skip: set[str], only: Path | None
     plugins = [*root.glob("conftest.py"), *(root / "tests").rglob("conftest.py")]
     tests = set()
     for file in [root / only] if only else (root / "tests").rglob("*.py"):
-        if file.name == "observability_stack.py" and not only:
+        if file == root / "tests" / "observability_stack.py" and not only:
             continue  # It needs Docker, so it has its own recipe and report.
         tree = ast.parse(file.read_text(encoding="utf-8"))
         tests |= _named_like_tests(tree, ".".join(file.relative_to(root).with_suffix("").parts))
@@ -128,6 +128,11 @@ def test_the_docker_tests_have_a_report_of_their_own(tmp_path: Path) -> None:
     check_report(report, tmp_path, set())
     with pytest.raises(AssertionError, match=r"stack.test_a', 'tests.observability_stack.test_b"):
         check_report(report, tmp_path, set(), Path("tests/observability_stack.py"))
+    nested = tmp_path / "tests" / "x" / "observability_stack.py"
+    nested.parent.mkdir()
+    nested.write_text("def test_d(): pass", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"tests\.x\.observability_stack\.test_d"):
+        check_report(report, tmp_path, set())
 
 
 def test_a_plugin_is_refused(tmp_path: Path) -> None:
