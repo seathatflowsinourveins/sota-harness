@@ -5408,6 +5408,12 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         )
         assert syncs == [python], f"Python pin drift in {label}: {syncs} != [{python!r}]"
 
+    # `mise lock --check` accepts any other digest, so OPA's have to change in the evidence too.
+    adr = next((REPO_ROOT / "docs/adrs").glob("ADR-0007-*.md")).read_text(encoding="utf-8")
+    for platform in MISE_LOCK_PLATFORMS:
+        recorded = f"`{platform}` `sha256:{digest('opa', platform)}`"
+        assert recorded in adr, f"ADR-0007 lacks the {platform} checksum of OPA"
+
     linux = ci["linux-gates"]
     assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
     zizmor_online = _load_yaml_mapping(".github/workflows/zizmor-online.yml")["jobs"]
