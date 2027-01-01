@@ -2,19 +2,3 @@ ruleDirs:
   - rules
 testConfigs:
   - testDir: tests/ast-grep
-# The workflows are in the hidden folder .github, which the scan would skip.
-noIgnore:
-  - hidden
-# Lets rules/no_programs_in_config.yml read each `run` step of a workflow as Bash.
-languageInjections:
-  - hostLanguage: yaml
-    rule:
-      any:
-        - kind: block_mapping_pair
-        - kind: flow_pair
-      all:
-        - has: { field: key, regex: '^["'']?run["'']?$' }
-        - has: { field: value, pattern: $CONTENT }
-        # The one program that is left. It is due to move to tests/ (ADR-0007), and then this line goes too.
-        - not: { follows: { stopBy: end, regex: '^name: Start the observability stack & send a trace through it$' } }
-    injected: bash

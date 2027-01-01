@@ -1242,7 +1242,7 @@ def _non_test_script_files() -> list[str]:
         )
         if (
             mode == "100755"
-            or rel.lower().endswith(tuple(BANNED_SCRIPT_EXTENSIONS))
+            or rel.rstrip().lower().endswith(tuple(BANNED_SCRIPT_EXTENSIONS))
             or _has_shebang(oid, path)
         ):
             scripts.append(rel)
@@ -1297,6 +1297,14 @@ _StrictSafeLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
     _construct_unique_mapping,
 )
+# PyYAML follows YAML 1.1, where 1e3, 089, and 0o17 are text. The tools that read these files follow
+# YAML 1.2, where they are numbers. The patterns are from https://yaml.org/spec/1.2.2/#1032-tag-resolution.
+_StrictSafeLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$"),
+    list("-+.0123456789"),
+)
+_StrictSafeLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"0o[0-7]+$"), ["0"])
 
 
 class _GatewaySafeLoader(_StrictSafeLoader):
@@ -1363,6 +1371,10 @@ def _loads_json_strict(text: str, label: str) -> object:
 def _loads_yaml_strict(
     text: str, label: str, loader: type[yaml.SafeLoader] = _StrictSafeLoader
 ) -> object:
+    # A tag such as `!!int` sets the type, whatever the value looks like. No file here needs one.
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if getattr(event, "tag", None) is not None:
+            raise ValueError(f"Explicit YAML tag {event.tag!r} in {label}")
     try:
         return yaml.load(text, Loader=loader)  # noqa: S506
     except ValueError as exc:
@@ -1419,10 +1431,7 @@ def _validate_adr_frontmatter(text: str, label: str) -> tuple[str, str, str, str
 
 
 def _loads_gateway_yaml_strict(text: str, label: str) -> object:
-    try:
-        return yaml.load(text, Loader=_GatewaySafeLoader)  # noqa: S506
-    except ValueError as exc:
-        raise ValueError(f"{exc} in {label}") from exc
+    return _loads_yaml_strict(text, label, _GatewaySafeLoader)
 
 
 def _exact_type_equal(actual: object, expected: object) -> bool:
@@ -1683,6 +1692,7 @@ def test_script_detector_flags_every_banned_kind(
         "UPPER.PY": "x\n",
         "mod.mts": "x\n",
         "mod.cts": "x\n",
+        "line-break.py\n": "x\n",
     }
     clean = {"clean.txt": "x\n#!/bin/sh\n", "worktree-shebang": "x\n", "tests/t.sh": "#!/bin/sh\n"}
     for rel, text in (scripts | clean).items():
@@ -1958,7 +1968,9 @@ def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
     # Git also lists files in subfolders, such as docs/adrs/ADR-0003-notes/bind.md.
-    tracked = [p for p in _git_tracked_files() if re.fullmatch(r"docs/adrs/ADR-.*\.md", p)]
+    tracked = [
+        p for p in _git_tracked_files() if p.startswith("docs/adrs/ADR-") and p.endswith(".md")
+    ]
     assert sorted(tracked) == [f"docs/adrs/{adr.name}" for adr in adrs]
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
@@ -2103,8 +2115,8 @@ VALID_ADR_FRONTMATTER = (
         ("date: 2026-12-23", "date: 20261223", "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-1-5", "Expected one YYYY-MM-DD date"),
         ("date: 2026-12-23", "date: 2026-12-23\n  00:00:00", "Expected one YYYY-MM-DD date"),
-        ("date: 2026-12-23", "date: !!timestamp 2026-1-5", "Expected one YYYY-MM-DD date"),
-        ("date: 2026-12-23", 'date: !!timestamp "2026-12-23"', "Expected one YYYY-MM-DD date"),
+        ("date: 2026-12-23", "date: !!timestamp 2026-1-5", "Explicit YAML tag"),
+        ("date: 2026-12-23", 'date: !!timestamp "2026-12-23"', "Explicit YAML tag"),
         ("date: 2026-12-23", "date: 2026-02-30", "day .* in ADR-test.md"),
         ("date: 2026-12-23", "date: 2026-12-23\ndate: 2026-12-23", "Duplicate YAML mapping key"),
         ('evidence_checked_utc: "2026-12-23T00:00:00Z"\n', "", "Unexpected frontmatter keys"),
@@ -2451,6 +2463,89 @@ def test_eval_shape_check_refuses_every_unreviewed_change() -> None:
             config = json.loads(text)
             change(config)
             assert not accepted(rel, config), f"{rel} with {name}"
+
+
+def _check_readers(file: Path) -> None:
+    """Fail if `yq` reads anything else from a file than the contract tests do.
+
+    PyYAML follows YAML 1.1 and takes more, such as a comment right behind a quote, and `tomllib`
+    takes numbers such as 0b10. The recipes use `yq`, and the tools that load the files differ too.
+    """
+    # Python would turn a lone carriage return into a line break, and TOML doesn't allow one.
+    text = file.read_text(encoding="utf-8", newline="")
+    if file.suffix == ".md":
+        # Agents and skills have a header. The other files of a skill need none.
+        frontmatter = FRONTMATTER_RE.match(text)
+        assert frontmatter or not text.startswith("---"), file
+        text = frontmatter[1] if frontmatter else "{}"
+    if file.suffix in (".toml", ".lock"):
+        ours: object = tomllib.loads(text)
+        command = ["-p=toml", "-o=json", "."]
+    else:
+        docs = list(yaml.load_all(text, Loader=_StrictSafeLoader))  # noqa: S506
+        # PyYAML reads the key `on` of a workflow as a Boolean.
+        if file.parent == REPO_ROOT / ".github" / "workflows":
+            docs = [{"on" if k is True else k: value for k, value in doc.items()} for doc in docs]
+        ours = docs
+        command = ["eval-all", "-o=json", "[.]", "-"]
+    res = subprocess.run(
+        [_tool("yq"), *command], input=text, text=True, capture_output=True, check=False
+    )
+    assert res.returncode == 0, f"{file}: {res.stderr}"
+    assert _exact_type_equal(ours, json.loads(res.stdout)), f"yq reads {file} differently"
+
+
+def test_yq_reads_the_same_from_every_config_file() -> None:
+    files = re.compile(
+        r".*\.ya?ml|(configs/.*|UPSTREAM_MANIFEST|pyproject)\.toml|uv\.lock|\.claude/.*\.md"
+    )
+    for rel in filter(files.fullmatch, _git_tracked_files()):
+        _check_readers(REPO_ROOT / rel)
+
+
+@pytest.mark.parametrize(
+    ("name", "good", "text"),
+    [
+        ("x.yaml", 'a: "x" # a comment\n---\nb: [1, 1.5, true, null]\n', 'a: "x"# a comment\n'),
+        ("x.yaml", "a: false\n", "a: no\n"),
+        ("x.yaml", "a: 90\n", "a: 1:30\n"),
+        ("x.yaml", 'a: "2026-12-31"\n', "a: 2026-12-31\n"),
+        ("x.md", "---\na: x # a comment\n---\n", '---\na: "x"# a comment\n---\n'),
+        ("x.md", "# A file without a header\n", "---\r\na: x\r\n---\r\n"),
+        ("x.toml", "a = [1, 1.5, true]\n", "a = 0b10\n"),
+        ("x.toml", "a = 1\r\nb = 2\n", "a = 1\rb = 2\n"),
+    ],
+)
+def test_a_file_that_two_readers_read_differently_is_refused(
+    tmp_path: Path, name: str, good: str, text: str
+) -> None:
+    file = tmp_path / name
+    file.write_text(good, encoding="utf-8", newline="")
+    _check_readers(file)
+    file.write_text(text, encoding="utf-8", newline="")
+    with pytest.raises((AssertionError, tomllib.TOMLDecodeError)):
+        _check_readers(file)
+
+
+@pytest.mark.parametrize("target", ["12e34", "1.5e3", "1E5", "089", "0o17", "1.30", "0x1F"])
+def test_an_eval_target_that_yaml_reads_as_a_number_is_refused(target: str) -> None:
+    """Promptfoo follows YAML 1.2, which also reads the first five as numbers."""
+    text = (REPO_ROOT / OFFLINE_EVAL).read_text(encoding="utf-8")
+    quoted = 'value: "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"\n'
+    assert text.count(quoted) == 1
+    for value, allowed in ((target, False), (f'"{target}"', True)):
+        config = _loads_yaml_strict(text.replace(quoted, f"value: {value}\n"), OFFLINE_EVAL)
+        assert isinstance(config, dict)
+        if allowed:
+            _check_eval_shape(OFFLINE_EVAL, config)
+        else:
+            with pytest.raises(AssertionError, match="must quote every target"):
+                _check_eval_shape(OFFLINE_EVAL, config)
+
+
+@pytest.mark.parametrize("text", ["1.33.1", "12e", "e3", "0o8", "1e3x", "v1.2", "12-3", "+", "."])
+def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None:
+    assert _loads_yaml_strict(f"x: {text}", "x") == {"x": text}
 
 
 def test_freeze_date_and_signal_in_canonical_docs() -> None:
@@ -3212,6 +3307,16 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
         _check_banked_gateway(text.replace(old, new))
 
 
+@pytest.mark.parametrize("value", ["!!int 20128", '!!int "20128"', "!!float 20128", "! 20128"])
+def test_yaml_with_an_explicit_tag_is_refused(value: str) -> None:
+    text = (REPO_ROOT / BASE_GATEWAY).read_text(encoding="utf-8")
+    assert text.count("port: 20128\n") == 1
+    edited = text.replace("port: 20128\n", f"port: {value}\n")
+    for load in (_loads_gateway_yaml_strict, _loads_yaml_strict):
+        with pytest.raises(ValueError, match="Explicit YAML tag"):
+            load(edited, BASE_GATEWAY)
+
+
 @pytest.mark.parametrize("word", ["no", "off", "No", "OFF"])
 def test_gateway_yaml_accepts_only_true_and_false_as_booleans(word: str) -> None:
     """PyYAML reads `no` as false. agentgateway reads the text "no" and refuses to start."""
@@ -3950,8 +4055,9 @@ def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> 
     [
         ("bin-mode", "binary mode must be 500, got 755"),
         ("config-mode", "config mode must be 400, got 644"),
-        ("bin-setuid", "binary mode must be 500, got 4500"),
-        ("config-setuid", "config mode must be 400, got 4400"),
+        # tests/test_report.py names these two cases.
+        pytest.param("bin-setuid", "binary mode must be 500, got 4500", id="bin-setuid"),
+        pytest.param("config-setuid", "config mode must be 400, got 4400", id="config-setuid"),
         ("bin-link", "binary is a link"),
         ("config-link", "config is a link"),
         ("digest", "agentgateway SHA-256 mismatch"),
@@ -5395,7 +5501,7 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         return action_step(job, action)["with"]
 
     linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
-    macos_args = "python ast-grep opa just yq fnox prek gitleaks lychee"
+    macos_args = "python ast-grep opa just yq fnox prek syft gitleaks lychee"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -6029,10 +6135,28 @@ def test_no_adopted_tool_is_in_the_quality_firewall() -> None:
     ]
 
 
+HARNESS_POLICY = REPO_ROOT / "policy" / "sota_harness.rego"
+
+
+def _opa_eval(payload: dict[str, Any], policy: Path = HARNESS_POLICY) -> dict[str, Any]:
+    """Evaluate the harness policy, and fail if one of its built-in functions fails.
+
+    Without the strict flag, OPA would skip that rule, so a denial could go missing.
+    """
+    command = [_tool("opa"), "eval", "--strict-builtin-errors", "--format", "raw"]
+    res = subprocess.run(
+        [*command, "-d", str(policy), "-I", "data.sota.harness"],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
 def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
     """Evaluate the live policy package on a compliant input with the given fields replaced."""
-    opa = shutil.which("opa")
-    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
     payload = {
         "non_test_script_files": [],
         "dependencies": ["pytest"],
@@ -6042,15 +6166,15 @@ def _opa_verdict(**fields: list[str] | list[int]) -> dict[str, Any]:
         "active_models": ["claude-opus-5-6"],
         **fields,
     }
-    policy = str(REPO_ROOT / "policy" / "sota_harness.rego")
-    res = subprocess.run(
-        [opa, "eval", "--format", "raw", "-d", policy, "-I", "data.sota.harness"],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return json.loads(res.stdout)
+    return _opa_eval(payload)
+
+
+def test_opa_eval_stops_at_a_failing_built_in(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.rego"
+    rule = 'deny contains "x" if {\n\tsome dep in input.dependencies\n\tto_number(dep) > 0\n}\n'
+    broken.write_text(f"{HARNESS_POLICY.read_text(encoding='utf-8')}\n{rule}", encoding="utf-8")
+    with pytest.raises(AssertionError, match="eval_builtin_error"):
+        _opa_eval({"dependencies": ["pytest"]}, broken)
 
 
 def _banned_names() -> list[str]:
@@ -6309,10 +6433,8 @@ def test_build_requirements_must_be_a_list() -> None:
     assert _declared_names('[build-system]\nrequires = ["litellm>=1"]\n') == ["litellm"]
 
 
-def test_opa_live_policy_allows_repo() -> None:
-    opa = shutil.which("opa")
-    assert opa is not None, "opa binary is required to verify policy/sota_harness.rego"
-
+def _live_policy_verdict() -> dict[str, Any]:
+    """Return what the policy says about the repository. `tests/test_gates.py` checks it."""
     hosts: set[str] = set()
     ports: set[int] = set()
     for rel in (BASE_GATEWAY, BANKED_GATEWAY):
@@ -6388,187 +6510,371 @@ def test_opa_live_policy_allows_repo() -> None:
         "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
         "active_models": models,
     }
-    res = subprocess.run(
-        [
-            opa,
-            "eval",
-            "--format",
-            "raw",
-            "-d",
-            str(REPO_ROOT / "policy" / "sota_harness.rego"),
-            "-I",
-            "data.sota.harness.allow",
-        ],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=True,
+    return _opa_eval(payload)
+
+
+def test_syft_lists_every_locked_package() -> None:
+    """`just policy` and the SBOM that CI uploads show only the packages that Syft finds."""
+    sbom = subprocess.check_output(
+        [_tool("syft"), "file:uv.lock", "-o", "cyclonedx-json", "-q"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "SYFT_CHECK_FOR_APP_UPDATE": "false"},
     )
-    assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
-
-
-def _locked_names(lock: str) -> list[str]:
-    """Return the name of every package in the text of a uv.lock, transitive ones included."""
-    return sorted({package["name"] for package in tomllib.loads(lock)["package"]})
-
-
-def test_locked_packages_pass_the_opa_policy() -> None:
-    locked = _locked_names((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    declared = _declared_names((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert locked
-    verdict = _opa_verdict(dependencies=sorted({*declared, *locked}))
-    assert verdict["deny"] == []
-    assert verdict["allow"] is True
-
-
-@pytest.mark.parametrize("banned", ["litellm", "yfinance"])
-def test_opa_denies_a_banned_package_in_uv_lock(banned: str) -> None:
-    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
-    lock += f'\n[[package]]\nname = "{banned}"\nversion = "1.0.0"\n'
-    verdict = _opa_verdict(dependencies=_locked_names(lock))
-    assert verdict["allow"] is False
-    assert verdict["deny"] == [f"banned package in dependencies: {banned}"]
-
-
-def test_ci_and_just_check_run_the_policy_tests_and_every_contract_test() -> None:
-    """Only the contract tests evaluate the policy on the live repository, so all of them must run.
-
-    Each CI job runs this test, so it also notices when the other job stops running the tests.
-    """
-    policy = "opa test --fail-on-empty policy -v"
-    contracts = "uv run --no-sync pytest -n auto --dist worksteal -q"
-    jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
-    for name in ("linux-gates", "macos-arm64-native"):
-        job = jobs[name]
-        assert job.keys() <= {"name", "runs-on", "timeout-minutes", "permissions", "steps"}, name
-        for command, program in ((policy, "opa "), (contracts, "pytest")):
-            steps = [
-                step
-                for step in job["steps"]
-                if any(program in line for line in step.get("run", "").splitlines())
-                and "/opa/releases/" not in step["run"]
-            ]
-            assert len(steps) == 1, f"{name} must have one step with {command!r}"
-            # Any other key, such as `if` or `continue-on-error`, needs a review here first.
-            assert steps[0].keys() == {"name", "run"}, f"{name}: {sorted(steps[0])}"
-            lines = steps[0]["run"].splitlines()
-            assert [line for line in lines if program in line] == [command], name
-    dump = subprocess.check_output(
-        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
-    )
-    recipes = json.loads(dump)["recipes"]
-    assert recipes["policy"]["body"] == [[policy]]
-    assert recipes["test"]["body"] == [[contracts]]
-    assert {"policy", "test"} <= {dep["recipe"] for dep in recipes["check"]["dependencies"]}
-
-
-# The recipes that are still Bash programs. Each is due to move to an upstream feature or to tests/
-# (ADR-0007), so this set may only get smaller.
-PROGRAM_RECIPES = {
-    "doctor",
-    "gateway-validate",
-    "gateway-validate-keys",
-    "gateway-validate-runtime",
-    "sync-codex-profiles",
-}
-PROGRAM_RULES = "rules/no_programs_in_config.yml"
-
-
-def _scan_workflow(folder: Path, text: str) -> set[str]:
-    """Scan a workflow as `just lint` does, and return the rules that it breaks."""
-    workflow = folder / ".github/workflows/ci.yml"
-    if not workflow.exists():
-        workflow.parent.mkdir(parents=True)
-        shutil.copy(REPO_ROOT / "sgconfig.yml", folder)
-        shutil.copytree(REPO_ROOT / "rules", folder / "rules")
-    workflow.write_text(text, encoding="utf-8")
-    command = [_tool("ast-grep"), "scan", "--config", "sgconfig.yml", "--json=compact"]
-    res = subprocess.run(command, cwd=folder, text=True, capture_output=True, check=False)
-    found = {match["ruleId"] for match in json.loads(res.stdout)}
-    assert res.returncode == bool(found), res.stderr
-    return found
+    listed = {item["name"] for item in json.loads(sbom)["components"] if item["type"] != "file"}
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert listed == {package["name"] for package in lock["package"]}
 
 
 @pytest.mark.parametrize(
-    ("step", "rule"),
+    ("added", "reason"),
     [
-        ("- run: |\n    set -e\n    for x in 1 2; do echo; done", "ban-program-in-workflow"),
-        ("- run: for x in 1 2; do echo; done", "ban-program-in-workflow"),
-        ("- run: >-\n    while true; do\n    echo; done", "ban-program-in-workflow"),
-        ("- { run: until true; do echo; done }", "ban-program-in-workflow"),
-        ('- "run": if true; then echo; fi', "ban-program-in-workflow"),
-        ("- run: for ((i = 0; i < 3; i++)); do echo; done", "ban-program-in-workflow"),
-        ("- run: |\n    case x in x) echo ;; esac", "ban-program-in-workflow"),
-        ("- run: |\n    fail() { exit 1; }", "ban-program-in-workflow"),
-        ('- run: |\n    X="$(for x in 1 2; do echo; done)"', "ban-program-in-workflow"),
-        ("- run: |\n    python3 - <<'PY'\n    print(1)\n    PY", "ban-program-in-workflow"),
-        ('- run: "if true; then echo; fi"', "ban-unreadable-workflow-step"),
-        ("- run: 'if true; then echo; fi'", "ban-unreadable-workflow-step"),
-        ("- run: print(1)\n  shell: python", "ban-unreadable-workflow-step"),
-        ("- run: echo \"for you, if true\" | jq -e 'if . then 1 else 2 end'\n  shell: bash", None),
+        ("", None),
+        (
+            '\n[[package]]\nname = "litellm"\nversion = "1.0.0"\n',
+            "banned package in the SBOM: litellm",
+        ),
+        # uv would refuse this name. Syft lists it.
+        ('\n[[package]]\nname = "typo-"\nversion = "1.0.0"\n', "the SBOM lists something else"),
+        ("\n[[", "the SBOM lists no PyPI package"),
+    ],
+    ids=["as it is", "banned package", "broken name", "broken file"],
+)
+def test_just_policy_checks_every_package_in_uv_lock(
+    tmp_path: Path, added: str, reason: str | None
+) -> None:
+    shutil.copytree(REPO_ROOT / "policy", tmp_path / "policy")
+    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    (tmp_path / "uv.lock").write_text(f"{lock}{added}", encoding="utf-8")
+    _, line, _ = _just_dump(REPO_ROOT / "justfile")["recipes"]["policy"]["body"]
+    shell = [_tool("bash"), "-euo", "pipefail", "-c"]
+    # A mise shim finds no version in a folder without mise.toml.
+    folders = [str(Path(_tool(name)).parent) for name in ("opa", "syft")]
+    env = {**os.environ, "PATH": os.pathsep.join([*folders, os.environ["PATH"]])}
+    res = subprocess.run(
+        [*shell, *line], cwd=tmp_path, env=env, text=True, capture_output=True, check=False
+    )
+    assert res.returncode == bool(reason), res.stdout + res.stderr
+    assert reason is None or reason in res.stderr
+
+
+def _just_dump(justfile: Path) -> dict[str, Any]:
+    command = [_real_just(), "--justfile", str(justfile), "--dump", "--dump-format", "json"]
+    return json.loads(subprocess.check_output(command, env=_clean_just_env()))
+
+
+# The Bash programs that are left in the workflows and the justfile. Each is due to move to an
+# upstream feature or to tests/ (ADR-0007), so this list may only get shorter.
+PROGRAMS_LEFT = [
+    (".github/workflows/ci.yml", "Start the observability stack & send a trace through it"),
+    ("justfile", "doctor"),
+    ("justfile", "gateway-validate"),
+    ("justfile", "gateway-validate-keys"),
+    ("justfile", "gateway-validate-runtime"),
+    ("justfile", "sync-codex-profiles"),
+]
+# `ast-grep` has one kind for `for` and `select`, and one for `while` and `until`. `ERROR` is text
+# that it can't read, although Bash can, such as a `for` loop in braces.
+PROGRAM_KINDS = (
+    "ERROR",
+    "for_statement",
+    "c_style_for_statement",
+    "while_statement",
+    "if_statement",
+    "case_statement",
+    "ternary_expression",
+    "function_definition",
+    "heredoc_redirect",
+)
+# Behind `time` or `!`, it reads a program as plain commands, so these words are taken out first,
+# and with `time` its options `-p` and `--`.
+PROGRAM_PREFIXES = re.compile(r"(?<![^\s;&|(){`])(time([\s\\]+-p)?([\s\\]+--)?|!)\\?(?=[\s(])")
+
+
+def _is_program(command: str) -> bool:
+    """Return whether a command has a loop, a branch, a function, a coprocess, or a here-document.
+
+    Text that is no Bash counts too, such as a loop in Python.
+
+    GitHub fills in `${{ ... }}` before Bash starts. A program could hide there, so it counts too.
+    This must never hand the command to a shell: some of the recipes send paid requests.
+    """
+    if "${{" in command:
+        return True
+    command = PROGRAM_PREFIXES.sub("", command)
+    # `ast-grep` takes `coproc` for a command, and a program behind it for its arguments.
+    coprocess = {"kind": "command_name", "regex": "^coproc$"}
+    rule = {"any": [coprocess, *({"kind": kind} for kind in PROGRAM_KINDS)]}
+    options = {"id": "program", "language": "bash", "severity": "error", "rule": rule}
+    scan = [_tool("ast-grep"), "scan", "--inline-rules", json.dumps(options), "--stdin"]
+    res = subprocess.run(scan, input=command, text=True, capture_output=True, check=False)
+    assert res.returncode in (0, 1), res.stderr
+    return res.returncode == 1
+
+
+def _workflow_programs(rel: str, text: str) -> list[tuple[str, str]]:
+    """Return the steps of a workflow or an action that are programs, or that Bash doesn't run."""
+    doc = _loads_yaml_strict(text, rel)
+    assert isinstance(doc, dict), rel
+    found = []
+
+    def walk(steps: list[dict[str, Any]], defaults: list[dict[str, Any]]) -> None:
+        for step in steps:
+            shell = next(
+                (scope["shell"] for scope in (step, *defaults) if "shell" in scope), "bash"
+            )
+            # PyYAML reads `run: true` as a Boolean.
+            if "run" in step and (shell != "bash" or _is_program(str(step["run"]))):
+                found.append((rel, str(step.get("name"))))
+            walk(step.get("parallel", []), defaults)
+
+    for job in (*doc.get("jobs", {}).values(), doc.get("runs", {})):
+        scopes = [scope.get("defaults", {}).get("run", {}) for scope in (job, doc)]
+        walk(job.get("steps", []), scopes)
+    return found
+
+
+def _recipe_programs(justfile: Path) -> list[tuple[str, str]]:
+    """Return the recipes of a justfile that are programs."""
+    dump = _just_dump(justfile)
+    recipes = dump["recipes"].values()
+    values = [
+        *(assignment["value"] for assignment in dump["assignments"].values()),
+        *(param["default"] or "" for recipe in recipes for param in recipe["parameters"]),
+        *(arg for recipe in recipes for dep in recipe["dependencies"] for arg in dep["arguments"]),
+        *(part for recipe in recipes for line in recipe["body"] for part in line),
+    ]
+    # An `if`, backticks, and `{{ ... }}` are lists here. A program could hide in them.
+    plain = all(isinstance(value, str) for value in values)
+    # It could also hide in an attribute, in another file, or in a recipe for another system. The
+    # JSON leaves out those recipes and a file that is missing here, but the text names them.
+    text = subprocess.check_output(
+        [_real_just(), "--justfile", str(justfile), "--dump"], env=_clean_just_env(), text=True
+    )
+    others = set(re.findall(r"^(?:\[|(?:import|mod)\??\s).*", text, re.MULTILINE))
+    plain = plain and others <= {"[positional-arguments]"}
+    assert plain, "Write plain commands, without expressions, attributes, modules, or imports"
+    found = []
+    for name, recipe in dump["recipes"].items():
+        # `just` takes `@` and `-` off a line, adds the next one to it if it ends with a backslash,
+        # and runs each in a Bash of its own.
+        body = re.sub(r"\\\n[ \t]*", "", "\n".join("".join(line) for line in recipe["body"]))
+        if recipe["shebang"] or any(_is_program(line.lstrip("@-")) for line in body.split("\n")):
+            found.append(("justfile", name))
+    return found
+
+
+def test_there_is_only_one_justfile() -> None:
+    """In any folder, `just` runs the nearest file with this name, in any letter case."""
+    name = re.compile(r"(.*/)?\.?justfile|.*\.just", re.IGNORECASE)
+    assert list(filter(name.fullmatch, _git_tracked_files())) == ["justfile"]
+
+
+def test_no_workflow_or_recipe_is_a_program_but_the_known_ones() -> None:
+    found = _recipe_programs(REPO_ROOT / "justfile")
+    for rel in _git_tracked_files():
+        # The manifest of an action can be in any folder.
+        if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml|(.*/)?action\.ya?ml", rel):
+            found += _workflow_programs(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
+    assert sorted(found) == PROGRAMS_LEFT
+    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0007-*.md")).read_text(encoding="utf-8")
+    sentence = re.search(r"\*\*Bash programs that are left:\*\* (.+?)\. ", adr)
+    assert sentence, "ADR-0007 must list the programs that are left"
+    names = {"ci.yml", *(name for _, name in PROGRAMS_LEFT)}
+    assert set(re.findall(r"`([^`]+)`", sentence[1])) == names
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for x in 1 2; do echo; done",
+        "for ((i = 0; i < 3; i++)); do echo; done",
+        "select x in 1 2; do echo; done",
+        "while true; do echo; done",
+        "until true; do echo; done",
+        "if true; then echo; fi",
+        "case x in x) echo ;; esac",
+        "fail() { exit 1; }",
+        "function fail { exit 1; }",
+        'X="$(for x in 1 2; do echo; done)"',
+        "echo x | while read -r x; do echo; done",
+        "time for x in 1 2; do echo; done",
+        "! while false; do echo; done",
+        "! if true; then echo; fi",
+        "time for x in 1 2; { echo; }",
+        "! time -p for ((i = 0; i < 3; i++)); { echo; }",
+        "! { while false; do echo; done; }",
+        "! until true; do echo; done",
+        "time select x in 1 2; do echo; done",
+        "time ! for x in 1 2; do echo; done",
+        "time -p while true; do echo; done",
+        "! while(false); do echo; done",
+        "time while\n  read -r x\ndo\n  echo\ndone",
+        "true && ! if\n  true\nthen\n  echo\nfi",
+        "time \\\n  until true; do echo; done",
+        "time\\\n  for x in 1 2; do echo; done",
+        "(time for x in 1 2; do echo; done)",
+        "time (( 1 ? 2 : 3 ))",
+        "! f() { echo; }",
+        "coproc while read -r x; do echo; done",
+        "time coproc P { for x in 1 2; do echo; done; }",
+        "! coproc\\\n  if true; then echo; fi",
+        "time -- for x in 1 2; do echo; done",
+        "time \\\n  -p \\\n  -- for x in 1 2; do echo; done",
+        "!((1 ? 2 : 3))",
+        "time(for x in 1 2; do echo; done)",
+        "time -p case x in x) echo ;; esac",
+        "! case x in\nesac",
+        "time function f { echo; }",
+        "X=$((Y > 1 ? Y - 1 : 1))",
+        "python3 - <<'PY'\nprint(1)\nPY",
     ],
 )
-def test_ast_grep_refuses_a_program_in_a_workflow_step(
-    tmp_path: Path, step: str, rule: str | None
-) -> None:
-    # `languageInjections` is experimental, so this also shows that the pinned version still has it.
-    steps = "".join(f"      {line}\n" for line in step.splitlines())
-    text = f"on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"
-    assert _scan_workflow(tmp_path, text) == ({rule} if rule else set())
+def test_bash_statements_make_a_program(command: str) -> None:
+    assert _is_program(command)
+    assert _is_program(f"set -euo pipefail\n{command}\necho")
 
 
-def test_ast_grep_reads_every_step_of_ci_but_the_known_program(tmp_path: Path) -> None:
-    ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert _scan_workflow(tmp_path, ci) == set()
-    known = "- name: Start the observability stack & send a trace through it\n"
-    renamed = ci.replace(known, "- name: Another step\n")
-    assert ci.count(known) == 1
-    assert _scan_workflow(tmp_path, renamed) == {"ban-program-in-workflow"}
-    lint = "          actionlint\n"
-    looped = ci.replace(lint, "          for x in 1 2; do actionlint; done\n")
-    assert ci.count(lint) == 1
-    assert _scan_workflow(tmp_path, looped) == {"ban-program-in-workflow"}
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo \"for you, if true\" | jq -e 'if . then 1 else 2 end'",
+        "test -f x && echo while || echo case && echo coproc",
+        "time just test && ! grep -q done x && echo fi",
+        "time { echo for a; echo if; } && ! ( echo while; echo case )",
+        "[[ ! -f x ]] && find . ! -name y -print0 | xargs -0 -- git diff --quiet --",
+        '[[ "$x" == -p || "$x" == -- ]] && mkdir -p x',
+        'psql <<<"$SQL" | grep -q t',
+        "uv run --no-sync \\\n  pytest -q # if it runs at all",
+    ],
+)
+def test_upstream_commands_are_no_program(command: str) -> None:
+    assert not _is_program(command)
 
 
-def test_no_recipe_is_a_program_but_the_known_ones() -> None:
-    dump = subprocess.check_output(
-        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+@pytest.mark.parametrize(
+    "command",
+    [
+        "foreach ($x in 1..3) { echo $x }",
+        "for x in range(3):\n    print(x)",
+        "echo 'an open quote\nfor x in 1 2; do echo; done",
+        "echo ${{ matrix.command }}",
+        "echo '${{ matrix.command }}'",
+        "echo ${{\n  github.sha\n}}",
+    ],
+)
+def test_a_command_that_is_no_bash_counts_as_a_program(command: str) -> None:
+    assert _is_program(command)
+
+
+def test_a_program_is_found_however_its_step_is_written() -> None:
+    loop = {"name": "a loop", "run": "for x in 1 2; do\n  echo\ndone\n"}
+    for style in (None, "'", '"', "|", ">"):
+        text = yaml.safe_dump({"jobs": {"x": {"steps": [loop]}}}, default_style=style)
+        assert _workflow_programs("ci.yml", text) == [("ci.yml", "a loop")], text
+    aliased = "jobs: {x: {steps: [{run: &x while true; do echo; done}, {run: *x}]}}"
+    assert _workflow_programs("ci.yml", aliased) == [("ci.yml", "None")] * 2
+    group = {"parallel": [{"run": "echo"}, {"parallel": [loop]}]}
+    grouped = yaml.safe_dump({"jobs": {"x": {"steps": [group, loop]}}})
+    assert _workflow_programs("ci.yml", grouped) == [("ci.yml", "a loop")] * 2
+    action = yaml.safe_dump({"runs": {"using": "composite", "steps": [loop]}})
+    assert _workflow_programs("action.yml", action) == [("action.yml", "a loop")]
+
+
+def test_a_step_in_another_shell_counts_as_a_program() -> None:
+    step, python = {"name": "x", "run": "print(1)"}, {"defaults": {"run": {"shell": "python"}}}
+    for workflow in (
+        {"jobs": {"x": {"steps": [{**step, "shell": "python"}]}}},
+        {"jobs": {"x": {**python, "steps": [step]}}},
+        {**python, "jobs": {"x": {"steps": [step]}}},
+    ):
+        assert _workflow_programs("ci.yml", yaml.safe_dump(workflow)) == [("ci.yml", "x")]
+    # GitHub takes the shell of the step, then that of the job, then that of the workflow.
+    bash = {"defaults": {"run": {"shell": "bash"}}}
+    for job in (
+        {"steps": [{"run": "echo", "shell": "bash"}]},
+        {**bash, "steps": [{"run": "echo"}]},
+    ):
+        assert _workflow_programs("ci.yml", yaml.safe_dump({**python, "jobs": {"x": job}})) == []
+    # `run` and `shell` are only special in a step.
+    inputs = {"workflow_dispatch": {"inputs": {"shell": {"type": "string"}, "run": {}}}}
+    fine = {"on": inputs, "jobs": {"x": {"steps": [{"run": "echo"}, {"run": True}]}}}
+    assert _workflow_programs("ci.yml", yaml.safe_dump(fine)) == []
+
+
+def test_a_program_is_found_in_every_kind_of_recipe(tmp_path: Path) -> None:
+    justfile = tmp_path / "justfile"
+    justfile.write_text(
+        textwrap.dedent(
+            """
+            set shell := ["bash", "-euo", "pipefail", "-c"]
+
+            quiet:
+                @for x in 1 2; do echo; done
+
+            ignored:
+                -if true; then echo; fi
+
+            both:
+                -@while true; do echo; done
+
+            continued:
+                if true; then \\
+                  echo; \\
+                fi
+
+            arguments x="1":
+                for y in "$@"; do echo; done
+
+            quotes:
+                -echo "version:
+                -for x in 1 2; do echo; done
+                -echo done"
+
+            shebang:
+                #!/usr/bin/env python3
+                print(1)
+
+            upstream x="1": (arguments "2")
+                @echo "for you" "$1" | jq 'if . then 1 else 2 end'
+                -uv run \\
+                  pytest -q # a comment \\
+                  for x in 1 2; do echo; done
+            """
+        ),
+        encoding="utf-8",
     )
-    recipes = json.loads(dump)["recipes"]
-    # `just` sets this field for a recipe that starts with `#!` and for one with `[script]`.
-    assert {name for name, recipe in recipes.items() if recipe["shebang"]} == PROGRAM_RECIPES
-    commands = "\n".join(
-        "".join(map(str, line))
-        for recipe in recipes.values()
-        if not recipe["shebang"]
-        for line in recipe["body"]
-    )
-    rule = next(yaml.safe_load_all((REPO_ROOT / PROGRAM_RULES).read_text(encoding="utf-8")))
-    assert rule["id"] == "ban-program-in-workflow"
-    del rule["files"]
-    for text, status in ((commands, 0), (f"{commands}\nfor x in 1 2; do echo; done", 1)):
-        res = subprocess.run(
-            [_tool("ast-grep"), "scan", "--inline-rules", json.dumps(rule), "--stdin"],
-            input=text,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert res.returncode == status, res.stdout + res.stderr
+    programs = ["arguments", "both", "continued", "ignored", "quiet", "quotes", "shebang"]
+    assert sorted(_recipe_programs(justfile)) == [("justfile", name) for name in programs]
 
 
-def test_every_lint_scans_the_whole_repository() -> None:
-    # With a path, ast-grep would scan only that part. sgconfig.yml adds the hidden folder .github.
-    scan = "ast-grep scan --config sgconfig.yml"
-    dump = subprocess.check_output(
-        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x := `date`\n\na:\n    echo\n",
+        'x := if os() == "linux" { "a" } else { "b" }\n\na:\n    echo\n',
+        "a x=`date`:\n    echo\n",
+        "a:\n    echo {{`if true; then echo; fi`}}\n",
+        'a:\n    echo {{ shell("date") }}\n',
+        'a:\n    ruff check {{ if os() == "linux" { "--fix" } else { "" } }}\n',
+        'x := "for y in 1 2; do echo; done"\n\na:\n    {{ x }}\n',
+        'a x:\n    echo\n\nb: (a if os() == "linux" { "1" } else { "2" })\n    echo\n',
+        "mod b\n\na:\n    echo\n",
+        "mod? missing\n\na:\n    echo\n",
+        "import 'b.just'\n\na:\n    echo\n",
+        "import? 'missing.just'\n\na:\n    echo\n",
+        "[script]\na:\n    echo\n",
+        "[env('X', `for y in 1 2; do echo; done`)]\na:\n    echo\n",
+        "a:\n    echo\n\n[windows]\nb:\n    for x in 1 2; do echo; done\n",
+    ],
+)
+def test_a_justfile_that_is_more_than_plain_text_is_refused(tmp_path: Path, text: str) -> None:
+    (tmp_path / "b.just").write_text(
+        "[windows]\nc:\n    while true; do echo; done\n", encoding="utf-8"
     )
-    assert json.loads(dump)["recipes"]["lint"]["body"].count([scan]) == 1
-    steps = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]["linux-gates"]["steps"]
-    runs = [step for step in steps if scan in step.get("run", "").splitlines()]
-    assert [step.keys() for step in runs] == [{"name", "run"}]
-    hooks = _load_yaml_mapping(".pre-commit-config.yaml")["repos"][0]["hooks"]
-    assert [hook["entry"] for hook in hooks if hook["id"] == "ast-grep"] == [scan]
+    justfile = tmp_path / "justfile"
+    justfile.write_text(f'set shell := ["bash", "-c"]\n\n{text}', encoding="utf-8")
+    with pytest.raises(AssertionError, match="Write plain commands"):
+        _recipe_programs(justfile)
 
 
 def test_adr0008_live_eval_is_only_the_recipe() -> None:

@@ -1,7 +1,7 @@
 """Contracts for the allow rules, deny rules and hook in .claude/settings.json (ADR-0003).
 
-tests/test_harness_contracts.py and ci.yml compare the allow rules and the hook with an exact copy.
-The tests here check what every such copy has to satisfy, so one bad edit made in all of them fails.
+tests/test_harness_contracts.py compares the allow rules and the hook with an exact copy.
+The tests here check what any such rule and hook has to satisfy, so a bad edit made in both fails.
 
 An allow rule skips the permission prompt and the auto mode classifier, so every rule has to be one
 exact command. A wildcard also matches extra arguments: `Bash(just check:*)` would approve

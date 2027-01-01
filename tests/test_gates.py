@@ -1,0 +1,80 @@
+"""The checks that `just policy` runs, and CI once more without `just`.
+
+Both run this file as a plain Python program, because pytest could leave out a check and still exit
+with 0. Plain Python shows only the message of an assertion, so each one here needs a message.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+from test_harness_contracts import (
+    REPO_ROOT,
+    _just_dump,
+    _live_policy_verdict,
+    _load_yaml_mapping,
+)
+
+
+def test_opa_live_policy_allows_repo() -> None:
+    verdict = _live_policy_verdict()
+    assert verdict["deny"] == [], verdict["deny"]
+    assert verdict["allow"] is True, verdict
+
+
+def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
+    """Nothing else does what these recipes do, so both CI jobs and `just check` must run them.
+
+    Each of the two recipes runs this check, and so does a step of its own in each CI job, which
+    doesn't go through `just`. So one wrong line can't switch this check off together with a gate.
+    """
+    # With JUST_DRY_RUN, for example, `just` only prints the commands.
+    options = [name for name in os.environ if name.startswith("JUST_")]
+    assert not options, options
+    # With -E, Python ignores its own variables. PYTHONOPTIMIZE would take out every assertion.
+    gates = "uv run --no-sync python -E tests/test_gates.py"
+    sbom = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q"
+    evaluate = "opa eval --fail --strict-builtin-errors --stdin-input -d policy"
+    lines = [
+        'set shell := ["bash", "-euo", "pipefail", "-c"]',
+        # pytest also reads options and plugins from these, and options from `addopts` in its
+        # settings, which this empties. The last line of `test` reads the report.
+        'export PYTEST_ADDOPTS := "-ra -o addopts= --junitxml=.pytest_cache/report.xml"',
+        'export PYTEST_PLUGINS := ""',
+        "check: lint policy security docs test",
+        *("lint:", "security:", "docs:"),
+        "policy:",
+        "    opa test --fail-on-empty policy -v",
+        f"    {sbom} | {evaluate} 'data.sota.sbom.allow = true'",
+        f"    {gates}",
+        "test:",
+        "    uv run --no-sync pytest -n auto --dist worksteal -q",
+        "    uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml",
+    ]
+    with tempfile.TemporaryDirectory() as folder:
+        reviewed = Path(folder) / "justfile"
+        reviewed.write_text("\n".join(lines), encoding="utf-8")
+        expected = _just_dump(reviewed)
+    actual = _just_dump(REPO_ROOT / "justfile")
+    for part in ("settings", "assignments"):
+        assert actual[part] == expected[part], f"{part} of the justfile: {actual[part]}"
+    for name in ("check", "policy", "test"):
+        recipe = {**actual["recipes"][name], "doc": None}
+        assert recipe == expected["recipes"][name], f"recipe {name}: {recipe}"
+    workflow = _load_yaml_mapping(".github/workflows/ci.yml")
+    assert "defaults" not in workflow, "ci.yml must not set defaults for its steps"
+    for name in ("linux-gates", "macos-arm64-native"):
+        job = workflow["jobs"][name]
+        keys = {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
+        assert job.keys() == keys, f"job {name}: {sorted(job)}"
+        for command in (gates, "just policy", "just test"):
+            # Anything more in the step, such as `if` or another line, needs a review here first.
+            steps = [s for s in job["steps"] if s == {"name": s.get("name"), "run": command}]
+            assert len(steps) == 1, f"{name} must have one step that runs only {command}"
+
+
+if __name__ == "__main__":
+    test_opa_live_policy_allows_repo()
+    test_ci_and_just_check_run_the_policies_and_every_contract_test()
