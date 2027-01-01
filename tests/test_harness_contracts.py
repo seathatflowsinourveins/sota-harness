@@ -2283,28 +2283,39 @@ def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None
 
 
 def test_canonical_docs_share_one_noesis_boundary() -> None:
+    """Each document states the whole boundary, up to the end of its line."""
+    adr = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
     allowed = (
         "(branches, pull requests, reviews, comments, and issues), under that repository's own"
     )
-    for rel, work in (
-        ("AGENTS.md", f"Agents may work on GitHub in noesis {allowed} AGENTS.md and REVIEW.md."),
+    confirmed = "needs the owner's direct confirmation outside GitHub"
+    for rel, boundary in (
+        (
+            "AGENTS.md",
+            f"stays isolated in {CANONICAL_TRADING_REPO}. Never touch live trading services or "
+            f"broker ports from sota-harness. Agents may work on GitHub in noesis {allowed} "
+            "AGENTS.md and REVIEW.md. Any other L11 work, such as a live switch, starting or "
+            "stopping paper or live trading, or a change on the trading host, "
+            f"{confirmed}. See [docs/{adr}](docs/{adr}).\n",
+        ),
         (
             "configs/fleet/SOUL_BASE.md",
-            f"Agents may work on GitHub in noesis {allowed} AGENTS.md and REVIEW.md.",
+            f"{CANONICAL_TRADING_REPO} (L11). Agents may work on GitHub in noesis {allowed} "
+            f"AGENTS.md and REVIEW.md. Any other L11 work {confirmed} (ADR-0010).\n",
         ),
         (
             "HANDOFF_BOOTSTRAP.md",
-            f"Agents may work on GitHub there {allowed} AGENTS.md and REVIEW.md.",
+            f"isolated in {CANONICAL_TRADING_REPO}. Agents may work on GitHub there {allowed} "
+            f"AGENTS.md and REVIEW.md. Any other L11 work {confirmed}, as defined in docs/{adr}.\n",
         ),
-        ("docs/index.md", f"Agents may work on GitHub there {allowed} rules."),
+        (
+            "docs/index.md",
+            f"Isolated in {CANONICAL_TRADING_REPO}. Agents may work on GitHub there {allowed} "
+            f"rules. Any other L11 work {confirmed} — see [ADR-0010]({adr}).\n",
+        ),
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
-        before, _, after = text.partition(work)
-        rest = after.partition("\n")[0]
-        words = before.rpartition("\n")[2].replace(".", " ").split()
-        assert CANONICAL_TRADING_REPO in words, f"Wrong repository in {rel}"
-        assert rest.startswith(" Any other L11 work"), f"Incomplete noesis boundary in {rel}"
-        assert "needs the owner's direct confirmation outside GitHub" in rest, rel
+        assert text.count(boundary) == 1, f"The noesis boundary in {rel} differs"
         assert "during the freeze" not in text.lower(), f"{rel} still applies the lifted freeze"
 
 
