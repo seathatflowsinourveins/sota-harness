@@ -41,7 +41,7 @@ This is advice for authors and never a finding. ADR-0008 has the numbers behind 
 - **Claims:** a statement in an ADR, config comment, or PR body that its citation or command output does not support.
 - **Primary-source convergence:** a newly adopted or recommended model, library, or tool without live primary-source dates (`createdAt`/`published_at`), its archive and maintenance status, its adoption, an SPDX license (for provenance only), proof that the official tag or registry entry exists, host and hardware fit, and a falsification table of rejected alternatives.
 - **Quality and maintenance:** a new dependency, action, image, or tool that is archived, stale or unmaintained, or a low-quality or low-adoption wrapper; an adopted winner that `[quality_maintenance_firewall]` rejects; or license terms that the evidence or `license_notes` leave out or get wrong. The license itself is never a reason to reject.
-- **`L11` boundary:** wording that weakens the `noesis#622` freeze signal, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.
+- **`L11` boundary:** wording that weakens the owner's confirmation for `L11` work, the no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.
 
 Report each finding with a severity (`P0`, `P1`, `P2`), a `file:line`, and a failure someone else can reproduce. In `/code-review`, `P0` and `P1` are Important and `P2` is a Nit.
 
