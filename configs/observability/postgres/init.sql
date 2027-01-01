@@ -1,5 +1,5 @@
 -- Runs once, as the superuser postgres, in the empty database l10. The image never runs it a second time, so it is
--- one transaction: after an error or an interruption, nothing of it is left, and the health check fails.
+-- one transaction. If it fails, grafana_ro is missing and Grafana's data source health check fails.
 \set ON_ERROR_STOP on
 \set reader_password `cat /run/secrets/l10_reader_password`
 BEGIN;
@@ -37,6 +37,6 @@ ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
 -- ADR-0009 has the commands that restore the role.
 ALTER ROLE grafana_ro SET default_transaction_read_only = on;
 ALTER ROLE grafana_ro SET statement_timeout = '30s';
--- No TCP login as the superuser after this. The image trusts the Unix socket, which the health check uses.
+-- No TCP login as the superuser after this. The image trusts the Unix socket.
 ALTER ROLE postgres PASSWORD NULL;
 COMMIT;
