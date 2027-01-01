@@ -77,12 +77,18 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# In the place of a profile, `install` replaces a link or a hard link, and not the file behind it. If it fails at a
-# folder there, other profiles may already be copied. This copies nothing if config.toml is a link, because that could
-# lead to a profile and change with it. Run it while the Codex folder is idle.
+# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
+# On macOS, `Fast.config.toml` is the same file as `fast.config.toml`, but `find` compares each letter and doesn't see it.
+# `install` then replaces a link and not the file behind it, and it fails at a folder or a pipe, maybe after other copies.
+# A hard link to config.toml does no harm either. Run this while the Codex folder is idle. `test -L` follows a link that
+# ends in `/.`, so `cd -L` takes that off.
 sync-codex-profiles:
-    mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
+    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
     test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
+    mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
+    CDPATH= cd -L -- "${CODEX_HOME:-$HOME/.codex}" && test ! -L "$PWD"
+    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -name fast.config.toml -o -name standard.config.toml \
+      -o -name deep.config.toml -o -name adversarial.config.toml \) -print -exec false {} +
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate
