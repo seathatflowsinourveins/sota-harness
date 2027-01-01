@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "1.5.0"
+version: "1.6.0"
 date: 2027-01-01
 evidence_checked_utc: "2026-12-31T22:09:22Z"
 layer: L10-L11
@@ -34,24 +34,7 @@ Live trading execution services run on WSL2 and were put under a switch freeze. 
 
     This read-only query prints the time and link of every unedited, visible comment from the owner's account with that first line and a date that counts, and nothing otherwise. On a pull request, a top-level comment can appear in the timeline either as an `IssueComment` (`#issuecomment-...`, timestamped by `createdAt`) or as a submitted `PullRequestReview` (`#pullrequestreview-...` with `state == "COMMENTED"`, timestamped by `submittedAt`), both of which carry the same `lastEditedAt`, `includesCreatedEdit`, and `isMinimized` integrity fields (`PENDING`, `DISMISSED`, `APPROVED`, and `CHANGES_REQUESTED` reviews are excluded). Its output counts only if it exits with `0`: after an error, `gh` can print GitHub's raw answer without the filter. `--hostname` keeps an inherited `GH_HOST` from sending the query to another server. It asks for `lastEditedAt`, which `gh pr view` does not offer, because `includesCreatedEdit` can be `false` for an edited comment. It cannot show who wrote the comment or whether a later comment withdrew it. Before any `L11` action, the owner must confirm via the independent channel above (never solely via another GitHub comment under `seathatflowsinourveins`) that the owner personally posted the qualifying comment, that the owner has not withdrawn it, and which `L11` work may start. Whoever runs the query also reads the later comments on `noesis#622`, because a withdrawal there cancels the lift.
 
-    ```bash
-    gh api graphql --hostname github.com --paginate -f query='query($endCursor: String) {
-      repository(owner: "seathatflowsinourveins", name: "noesis") { pullRequest(number: 622) {
-        timelineItems(first: 100, after: $endCursor, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW]) {
-          nodes { __typename
-            ... on IssueComment { author { login } body createdAt includesCreatedEdit isMinimized lastEditedAt url }
-            ... on PullRequestReview { author { login } body includesCreatedEdit isMinimized lastEditedAt state submittedAt url } }
-          pageInfo { endCursor hasNextPage } } } } }' --jq '.data.repository.pullRequest.timelineItems.nodes[]
-      | select(type == "object")
-      | (if .__typename == "IssueComment" then .createdAt
-         elif .__typename == "PullRequestReview" and .state == "COMMENTED" then .submittedAt
-         else null end) as $ts
-      | select(($ts | type == "string" and .[:10] >= "2026-12-24")
-        and .author.login == "seathatflowsinourveins"
-        and (has("lastEditedAt") and .lastEditedAt == null) and .includesCreatedEdit == false and .isMinimized == false
-        and (.body | type == "string" and [. | splits("\r?\n")][0] == "FREEZE LIFTED: seathatflowsinourveins/noesis#622"))
-      | "\($ts) \(.url)"'
-    ```
+    [Archived command and query](https://github.com/seathatflowsinourveins/sota-harness/blob/ba1d707cc48c742d733dff70b2dcc556306c18b2/docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md#L37-L54)
 
 - **GitHub Credentials (Full-Access Default + Optional Test/E2E Fine-Grained PAT):** Per the owner directive of 2026-12-25, both the Mac and `SOTA-Harness-VM` use a full-access GitHub credential of `seathatflowsinourveins` as the default for seamless `L0`–`L10` automation, superseding the earlier pre-freeze credential-stripping prerequisite recorded in the [clarification on sota-harness#45](https://github.com/seathatflowsinourveins/sota-harness/issues/45#issuecomment-7982328453). A GitHub fine-grained personal access token (`github_pat_...`) scoped via `Only select repositories` to `seathatflowsinourveins/sota-harness` alone (`Contents`, `Pull requests`, and `Issues` read and write; `Workflows` write; `Actions`, `Commit statuses`, and `Metadata` read-only; zero account permissions; zero write access to `noesis`) is retained as an optional non-default credential for restricted testing, end-to-end validation, and least-privilege checks (selecting it via `GH_TOKEN` scopes `gh` CLI calls only; least-privilege end-to-end validation that also runs native `git` operations must isolate Git credentials separately — disabling SSH keys and non-`gh` credential helpers — so native `git` cannot fall back to the full-access default). Because the default credential on Mac and `SOTA-Harness-VM` can write to `noesis` under `seathatflowsinourveins` — and because neither `.claude/settings.json` (which contains only secret-file `Read` and `Edit` deny rules matching `configs/claude/settings.template.json`, plus `16` exact allow rules that are no security boundary; it has no `gh pr merge` deny and intentionally omits broad literal `Bash(*:<port>*)` denies per [ADR-0003](ADR-0003-L2-interactive-harnesses-and-orca-fleet.md)), the committed Codex profiles, nor the Hyper-V broker-port ACLs enforce GitHub repository write denial — there is no technical GitHub write block against `noesis` under that default credential. The owner explicitly accepts that tradeoff for seamless `L0`–`L10` automation; `L11` protection therefore relies on enforced runtime/broker isolation (`MAC_BROKER_PORTS=0`, Hyper-V kernel/network separation, `15` extended ACL deny rules, and `3` Windows Defender Firewall blocks for broker ports and the host gateway), zero `noesis` checkout on `SOTA-Harness-VM` during the freeze, procedural prohibition (`AGENTS.md` rule 6 and `configs/fleet/SOUL_BASE.md` explicitly forbidding all `noesis` GitHub writes and mutations — including comments, reviews, pull requests, issues, and pushes — during the freeze), and independent out-of-band owner confirmation before any `L11` cutover or maintenance step.
 - **Visualization Winners:** `perspective-dev/perspective` (`Apache-2.0`) + Grafana + Official TradingView Cloud MCP (`https://mcp.tradingview.com/mcp`, zero CDP `:9223`, personal interactive chart inspection only).
