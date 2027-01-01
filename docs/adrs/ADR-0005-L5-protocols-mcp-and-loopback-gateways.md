@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.8.0"
+version: "1.9.0"
 date: 2027-01-01
-evidence_checked_utc: "2027-01-01T16:39:44Z"
+evidence_checked_utc: "2027-01-01T22:59:47Z"
 layer: L5
 ---
 
@@ -72,6 +72,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
   - **Pinned tools:** The unit calls `just`, `yq`, and `fnox` by their full `mise` install paths, not through shims. Contract tests and CI compare those versions with `UPSTREAM_MANIFEST.toml` `[layers.L0]`.
   - **Environment:** `/usr/bin/env -i` starts `just` with only `PATH` and `HOME`, so an inherited `JUST_DRY_RUN` or other `JUST_*` variable cannot skip the checks. It starts `fnox` with only `PATH`, `HOME`, `NO_PROXY`, and `no_proxy`, because `fnox exec` passes the variables it inherits to the gateway. This keeps consumer OAuth tokens such as `CLAUDE_CODE_OAUTH_TOKEN`, proxy settings, and `ADMIN_ADDR` away from `agentgateway`. `UnsetEnvironment=` also drops `JUST_DRY_RUN`, proxy settings, `ADMIN_ADDR`, `STATS_ADDR`, and `READINESS_ADDR`.
   - **Keys:** `fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY` resolves only those four keys. Only validation uses placeholder values.
+  - **Start limit:** `[Unit]` sets `StartLimitIntervalSec=infinity`. With `Restart=on-failure` and `RestartSec=5s`, systemd's default `DefaultStartLimitIntervalSec=10s` resets the burst counter before `DefaultStartLimitBurst=5` is reached, so a missing key or crash loop would restart the unit indefinitely and refill the in-memory rate-limit buckets on every restart. Setting `infinity` keeps systemd's built-in burst of `5` starts with no custom threshold. Manual starts also count toward those `5` starts; once hit, run `systemctl --user reset-failed sota-agentgateway.service` before starting the unit again.
 - **Tracked Candidates (Not Adopted Yet):** `a2aproject/A2A`.
 - **Rejected:** `litellm` (malicious releases, critical advisories), archived `tensorzero`, stale `Portkey-AI/gateway`, and OAuth-proxying `CLIProxyAPI`.
 
@@ -102,6 +103,7 @@ On 2027-01-01 we used the pinned Mac binary, read-only copies on temporary loopb
 | [tensorzero/tensorzero](https://github.com/tensorzero/tensorzero) | Apache-2.0 | — | Rejected. Checked 2026-12-25. The repository was archived 2026-06-12. |
 | [Portkey-AI/gateway](https://github.com/Portkey-AI/gateway) | MIT | — | Rejected. Checked 2026-12-25. Stale: the latest release is from 2026-01-12, and the last [commit on `main`](https://github.com/Portkey-AI/gateway/commit/669825cbe89ee51569918b8f78a9db486fd69dd4) from 2026-05-25. Not archived. |
 | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | MIT | — | Rejected. Checked 2026-12-25. On policy: its [README](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/README.md) offers Codex and Claude Code through OAuth login. Not a license or maintenance finding. |
+| [systemd/systemd](https://github.com/systemd/systemd/releases/tag/v259) | LGPL-2.1-or-later | — | Checked 2027-01-01 UTC against upstream `v259` documentation and C source ([`man/systemd.unit.xml`](https://github.com/systemd/systemd/blob/v259/man/systemd.unit.xml), [`man/systemd-system.conf.xml`](https://github.com/systemd/systemd/blob/v259/man/systemd-system.conf.xml), [`src/core/load-fragment-gperf.gperf.in`](https://github.com/systemd/systemd/blob/v259/src/core/load-fragment-gperf.gperf.in), [`src/basic/time-util.c`](https://github.com/systemd/systemd/blob/v259/src/basic/time-util.c), [`src/basic/ratelimit.h`](https://github.com/systemd/systemd/blob/v259/src/basic/ratelimit.h), [`src/basic/ratelimit.c`](https://github.com/systemd/systemd/blob/v259/src/basic/ratelimit.c)): defaults are `10s` and `5`, `StartLimitIntervalSec=infinity` parses to `USEC_INFINITY` to cap total starts at `5` even across large intervals, and manual starts count until `systemctl --user reset-failed`. Live Linux `systemd --user` runtime execution remains pending `SOTA-Harness-VM` Step 5 gateway activation. |
 
 Falsification table for the limit on the client key, checked with 1.9.0 on 2027-01-01 UTC.
 
