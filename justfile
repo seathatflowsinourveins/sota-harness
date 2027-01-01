@@ -78,10 +78,12 @@ install-hooks:
     prek install
 
 # Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
-# On macOS, `Fast.config.toml` is the same file as `fast.config.toml`, but `find` compares each letter and doesn't see it.
-# `install` then replaces a link and not the file behind it, and it fails at a folder or a pipe, maybe after other copies.
-# A hard link to config.toml does no harm either. Run this while the Codex folder is idle. `test -L` follows a link that
-# ends in `/.`, so `cd -L` takes that off.
+# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
+# Codex folder is idle. `test -L` follows a link that ends in `/.`, so `cd -L` takes that off.
+# Two rare cases get past the checks. On a macOS disk that ignores case (the default), `find` doesn't see a link, a
+# folder, or a pipe named `Fast.config.toml`. `install` replaces the link, and not the file behind it. It fails at the
+# other two, maybe after other copies. And if CODEX_HOME has `..` after a link and ends in `/.`, `cd -L` looks at another
+# folder, so a Codex folder that is a link isn't refused.
 sync-codex-profiles:
     test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
     test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"

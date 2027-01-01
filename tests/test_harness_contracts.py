@@ -3744,7 +3744,17 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
 
 
 @pytest.mark.parametrize(
-    "kind", ["new", "old", "hardlink", "link with a capital", "slash", "relative", "link and dots"]
+    "kind",
+    [
+        "new",
+        "old",
+        "hardlink",
+        "link with a capital",
+        "slash",
+        "relative",
+        "link and dots",
+        "linked folder after dots",
+    ],
 )
 def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
     dest = tmp_path / "codex"
@@ -3762,10 +3772,17 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
     elif kind == "link and dots":
         (dest / "sub").mkdir()
         (tmp_path / "link").symlink_to(dest / "sub")
+    elif kind == "linked folder after dots":
+        # The recipe checks `place`, and not the link `real/place` that the path leads to.
+        (tmp_path / "place").mkdir()
+        (tmp_path / "real/sub").mkdir(parents=True)
+        (tmp_path / "real/place").symlink_to(dest)
+        (tmp_path / "link").symlink_to(tmp_path / "real/sub")
     paths = {
         "slash": f"{dest}//",
         "relative": os.path.relpath(dest, REPO_ROOT),
         "link and dots": f"{tmp_path}/link/..",
+        "linked folder after dots": f"{tmp_path}/link/../place/.",
     }
     env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
@@ -3775,7 +3792,7 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
     others = {"config.toml", "mine.config.toml"} | ({"sub"} if kind == "link and dots" else set())
     found = {path.name for path in dest.iterdir()} - others
     if kind == "link with a capital":
-        # On macOS, this is usually the same name, and the folder keeps showing the old one.
+        # On a disk that ignores case, this is the same file, and the folder keeps its old name.
         found = found - {"Fast.config.toml"} | {"fast.config.toml"}
     assert found == names
     for name in names:
