@@ -3743,68 +3743,83 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     assert runs == []
 
 
-@pytest.mark.parametrize("kind", ["new", "old", "hardlink", "slash", "relative"])
+@pytest.mark.parametrize(
+    "kind",
+    ["new", "old", "hard link", "link", "dangling link", "link with a capital"]
+    + ["slash", "relative", "empty variable", "linked folder", "link and two dots"],
+)
 def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
-    dest = tmp_path / "codex"
+    """`install` replaces a link in the place of a profile and not the file behind it."""
+    dest = tmp_path / (".codex" if kind == "empty variable" else "codex")
     config, profile = dest / "config.toml", dest / "fast.config.toml"
     if kind != "new":
-        dest.mkdir()
+        (dest / "sub").mkdir(parents=True)
         config.write_text("mine")
         (dest / "mine.config.toml").symlink_to(config)
     if kind == "old":
         profile.write_text("old")
-    elif kind == "hardlink":
+    elif kind == "hard link":
         profile.hardlink_to(config)
-    paths = {"slash": f"{dest}//", "relative": os.path.relpath(dest, REPO_ROOT)}
+    elif kind in {"link", "dangling link"}:
+        profile.symlink_to(config if kind == "link" else dest / "missing")
+    elif kind == "link with a capital":
+        (dest / "Fast.config.toml").symlink_to(config)
+    (tmp_path / "link").symlink_to(dest / "sub" if kind == "link and two dots" else dest)
+    paths = {
+        "slash": f"{dest}//",
+        "relative": os.path.relpath(dest, REPO_ROOT),
+        "empty variable": "",
+        "linked folder": f"{tmp_path}/link",
+        "link and two dots": f"{tmp_path}/link/..",
+    }
     env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode == 0, res.stderr
     assert kind == "new" or (dest / "mine.config.toml").read_text() == "mine"
-    names = [f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES]
-    others = {"config.toml", "mine.config.toml"}
-    assert {path.name for path in dest.iterdir()} - others == set(names)
+    names = {f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES}
+    found = {path.name for path in dest.iterdir()} - {"config.toml", "mine.config.toml", "sub"}
+    if kind == "link with a capital":
+        # On macOS, this is usually the same name, and the folder keeps showing the old one.
+        found = found - {"Fast.config.toml"} | {"fast.config.toml"}
+    assert found == names
     for name in names:
         assert (dest / name).read_bytes() == (REPO_ROOT / "configs/codex" / name).read_bytes()
         assert stat.S_IMODE((dest / name).lstat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
-@pytest.mark.parametrize(
-    "kind", ["home", "slash", "dot", "config", "link", "dangling", "folder", "pipe"]
-)
-def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
-    tmp_path: Path, kind: str, name: str
+@pytest.mark.parametrize("path", ["codex", "new/../link"])
+@pytest.mark.parametrize("target", ["fast.config.toml", "../mine", "missing"])
+def test_no_codex_profile_is_copied_if_the_config_is_a_link(
+    tmp_path: Path, target: str, path: str
 ) -> None:
+    """A link to a profile would change the base settings together with the profile."""
     dest = tmp_path / "codex"
     dest.mkdir()
-    (tmp_path / "alias").symlink_to(dest)
-    for other in EXPECTED_CODEX_PROFILES:
-        (dest / f"{other}.config.toml").write_text("mine")
-    place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
-    if kind not in {"home", "slash", "dot"}:
-        place.unlink(missing_ok=True)
-    if kind in {"config", "link", "dangling"}:
-        place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
-        (tmp_path / "target").write_text("mine")
-    elif kind == "folder":
-        place.mkdir()
-    elif kind == "pipe":
-        os.mkfifo(place)
-    alias = tmp_path / "alias"
-    paths = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/."}
-    env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
+    (tmp_path / "link").symlink_to(dest)
+    (tmp_path / "mine").write_text("mine")
+    for name in EXPECTED_CODEX_PROFILES:
+        (dest / f"{name}.config.toml").write_text("mine")
+    (dest / "config.toml").symlink_to(target)
 
     def state() -> dict[str, tuple[int, str | None]]:
         return {
-            path.name: (path.lstat().st_mode, path.read_text() if path.is_file() else None)
-            for path in dest.iterdir()
+            file.name: (file.lstat().st_mode, file.read_text() if file.is_file() else None)
+            for file in [tmp_path / "mine", *dest.iterdir()]
         }
 
     before = state()
-    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    assert res.returncode != 0
+    env = {"HOME": str(tmp_path), "CODEX_HOME": f"{tmp_path}/{path}"}
+    assert _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env).returncode != 0
     assert state() == before
-    assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
+
+
+def test_a_folder_in_the_place_of_a_codex_profile_is_an_error(tmp_path: Path) -> None:
+    place = tmp_path / "codex/deep.config.toml"
+    place.mkdir(parents=True)
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(place.parent)}
+    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
+    assert res.returncode != 0 and place.name in res.stderr
+    assert list(place.iterdir()) == []
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
