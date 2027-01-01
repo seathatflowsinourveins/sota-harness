@@ -25,3 +25,30 @@ updates:
     open-pull-requests-limit: 5
     allow:
       - dependency-type: "all"
+    groups:
+      uv-indirect:
+        patterns: ["*"]
+        exclude-patterns:
+          - alembic
+          - dbos
+          - httpx2
+          - hypothesis
+          - inspect-ai
+          - mcp
+          - mlflow-skinny
+          - openai
+          - opentelemetry-api
+          - opentelemetry-sdk
+          - packaging
+          - pydantic
+          - pydantic-ai-slim
+          - "pydantic-ai-slim[openai]" # The name from pyproject.toml. The one above is from uv.lock.
+          - pytest
+          - pytest-xdist
+          - pyyaml
+          - ruff
+          - sqlalchemy
+          - tenacity
+          - tomli
+          - ty
+          - zensical

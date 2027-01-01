@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "1.3.0"
+version: "1.4.0"
 date: 2027-01-01
 evidence_checked_utc: "2026-12-31T00:00:05Z"
 layer: L2
@@ -77,7 +77,7 @@ Interactive agent CLIs auto-update independently of lockfile cooldowns. Long-liv
     - The pin is required. Without `--bind`, `orca serve` `1.4.319` listens on `0.0.0.0` from startup. The desktop app without `serve` starts on loopback, but moves to `0.0.0.0` as soon as a network pairing link is created, and starts there once such a device has connected. Both states are outside this exception.
     - The exception is defined only here. `AGENTS.md` rule 3, the `REVIEW.md` bind check, and the six other canonical docs that state the loopback rule point to it and to the one in ADR-0010.
 - **Loopback-only headless Orca server on Linux (Option A, for `SOTA-Harness-VM`):** The target runtime of `SOTA-Harness-VM` is the headless Orca server (`orca-ide serve`) of the same upstream, `stablyai/orca` (`MIT`). It is `upstream_stable_per_machine` like the Orca on the Mac, so no pin and no cooldown apply. The owner approved it on 2026-12-25, but it is not installed or tested yet. [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) has the architectural decision, observed release, and deferred runbook status.
-    - **Deferred runbook:** Headless `orca-ide serve` is not installed, tested, or authorized to run yet. Its installation, profile isolation, runtime verification, account enrollment, and remote pairing runbook is deferred to a separate, independently reviewed amendment of `ADR-0010` written and tested against the live VM once `SOTA-Harness-VM` exists.
+    - **Deferred runbook:** Headless `orca-ide serve` is not installed, tested, or authorized to run yet. Its installation, profile isolation, runtime verification, account enrollment, and remote pairing runbook is deferred to a separate, independently reviewed amendment of `ADR-0010` written and tested against the live `SOTA-Harness-VM`, which has existed since 2026-12-26.
     - **No new exception:** For `v1.4.323` on the VM, allow one RPC listener at `127.0.0.1:6768` and only attributed loopback listeners for the agent-hook and relays, including the relay in the detached terminal daemon. The auxiliary ports are random. Require zero non-loopback listeners and zero forbidden ports, even on loopback. Keep zero standing bots (`target_ecosystem_front_door_bots = 0`) and use stateless ephemeral worktrees only.
     - **Option B, a listener on a Tailscale or other non-loopback address of the virtual machine:** Rejected, because it would widen the attack surface and need a third host-bind exception.
     - **Option C, the virtual machine as a plain SSH target of the Mac's Orca:** Rejected, because the Mac's Orca then [sets up and updates a server of its own](https://github.com/stablyai/orca/blob/v1.4.319/docs/site/content/docs/ssh.mdx) there instead of the archive that the owner checks. By default, `orca` commands on such a host also cannot reach accounts.

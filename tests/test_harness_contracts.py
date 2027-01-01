@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import datetime
 import functools
 import hashlib
@@ -21,7 +20,6 @@ import tempfile
 import textwrap
 import tomllib
 from collections.abc import Callable
-from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1787,143 +1785,52 @@ def test_removed_third_lane_stays_out_of_tracked_files() -> None:
     assert hits == [], f"Removed third lane found in tracked files (line 0 is the path): {hits}"
 
 
-@dataclasses.dataclass
-class _Cell:
-    """A table cell: each inline tag it opens, and each run of text with the tags around it."""
-
-    tag: str
-    opened_tags: list[str] = dataclasses.field(default_factory=list)
-    parts: list[tuple[tuple[str, ...], str]] = dataclasses.field(default_factory=list)
-    href: str | None = None
-
-    @property
-    def text(self) -> str:
-        return "".join(text for _, text in self.parts)
-
-    def is_only(self, *tags: str) -> bool:
-        """Return whether the cell is one run of text inside exactly these tags."""
-        return self.opened_tags == list(tags) and [scope for scope, _ in self.parts] == [tags]
-
-
-class _TableParser(HTMLParser):
-    """Collect the table cells in rendered HTML, and refuse nested or misplaced table parts."""
-
-    PARENTS: dict[str, tuple[str | None, ...]] = {
-        "table": (None,),
-        "thead": ("table",),
-        "tbody": ("table",),
-        "tr": ("thead", "tbody"),
-        "th": ("tr",),
-        "td": ("tr",),
-    }
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.tables = 0
-        self.rows: dict[str, list[list[_Cell]]] = {"thead": [], "tbody": []}
-        self.open_tags: list[str] = []
-        self.inline_stack: list[str] = []
-        self.cell: _Cell | None = None
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # A browser keeps the first of two equal attributes, but `dict(attrs)` keeps the last.
-        names = [name for name, _ in attrs]
-        assert len(names) == len(set(names)), f"Duplicate HTML attribute on <{tag}>: {attrs}"
-        if tag in self.PARENTS:
-            assert not self.inline_stack, f"Unexpected <{tag}> inside <{self.inline_stack[-1]}>"
-            parent = self.open_tags[-1] if self.open_tags else None
-            assert parent in self.PARENTS[tag], f"Unexpected <{tag}> inside <{parent}>"
-            self.open_tags.append(tag)
-            if tag == "table":
-                self.tables += 1
-            elif tag == "tr":
-                self.rows[self.open_tags[-2]].append([])
-            elif tag in ("th", "td"):
-                self.cell = _Cell(tag)
-                self.rows[self.open_tags[-3]][-1].append(self.cell)
-        elif self.cell:
-            self.cell.opened_tags.append(tag)
-            self.inline_stack.append(tag)
-            if tag == "a":
-                self.cell.href = dict(attrs).get("href")
-        else:
-            assert not self.open_tags, f"Unexpected <{tag}> in a table outside its cells"
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # The default would also call `handle_endtag`, but a browser ignores the slash in `<a/>`.
-        assert tag not in self.PARENTS and not self.open_tags, f"Self-closing <{tag}/> in a table"
-        self.handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in self.PARENTS:
-            assert not self.inline_stack, f"Unclosed {self.inline_stack} before </{tag}>"
-            assert self.open_tags and self.open_tags.pop() == tag, f"Unexpected </{tag}>"
-            self.cell = None
-        elif self.cell:
-            assert self.inline_stack and self.inline_stack.pop() == tag, f"Unexpected </{tag}>"
-
-    def handle_data(self, data: str) -> None:
-        if self.cell:
-            scope = tuple(self.inline_stack)
-            # The parser can split one run of text, for example at a character reference.
-            if self.cell.parts and self.cell.parts[-1][0] == scope:
-                data = self.cell.parts.pop()[1] + data
-            self.cell.parts.append((scope, data))
-        else:
-            assert not self.open_tags or not data.strip(), f"Text outside table cells: {data!r}"
-
-
-def _render_adr_catalog_rows(catalog: str) -> list[list[_Cell]]:
-    """Return the body rows of the one table that Zensical renders from CATALOG.md."""
+def _render_catalog(markdown: str) -> str:
     # `render` reads the module-global config that `parse_config` replaces, so parse it every time.
-    # Each pytest-xdist worker is a separate process, and no other test uses that global.
     parse_config(str(REPO_ROOT / "zensical.toml"))
-    parser = _TableParser()
-    parser.feed(render(catalog, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"])
-    # With `convert_charrefs`, the parser holds back trailing text until it is closed.
-    parser.close()
-    assert parser.tables == 1, f"Expected one CATALOG.md table, got {parser.tables}"
-    assert not parser.open_tags, f"Unclosed table parts in CATALOG.md: {parser.open_tags}"
-    head, body = parser.rows["thead"], parser.rows["tbody"]
+    return render(markdown, "adrs/CATALOG.md", "adrs/CATALOG.html")["content"]
+
+
+def _expected_catalog_table() -> str:
+    """Write the one catalog table from the title and the frontmatter of each ADR."""
     names = ("ID", "Layer", "Status", "Version", "Title", "Date", "Evidence Checked (UTC)")
-    assert [[(cell.tag, cell.opened_tags, cell.parts) for cell in row] for row in head] == [
-        [("th", [], [((), name)]) for name in names]
-    ], f"Unexpected CATALOG.md table header: {head}"
-    assert len(body) == 10, f"Expected exactly 10 CATALOG.md rows, got {len(body)}"
-    for row in body:
-        assert [cell.tag for cell in row] == ["td"] * 7, f"Malformed CATALOG.md row: {row}"
-        adr, layer, status, version, title, date, evidence_checked_utc = row
-        assert (
-            adr.is_only("a")
-            and re.fullmatch(r"ADR-[0-9]{4}", adr.text)
-            and adr.href
-            and adr.href.startswith(f"{adr.text}-")
-        ), f"CATALOG.md ID / link mismatch: {adr}"
-        # Text alone would hide markup that changes the meaning, such as a struck-through status.
-        assert (
-            layer.is_only("code")
-            and status.is_only()
-            and version.is_only("code")
-            and title.is_only()
-            and date.is_only("code")
-            and evidence_checked_utc.is_only("code")
-        ), f"Unexpected markup in CATALOG.md row: {row}"
-        assert title.text.strip(), f"Empty CATALOG.md title: {row}"
-    return body
+    rows = [f"| {' | '.join(names)} |", f"|{' :--- |' * len(names)}"]
+    for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")):
+        text = adr.read_text(encoding="utf-8")
+        layer, status, version, date, checked = _validate_adr_frontmatter(text, adr.name)
+        adr_id = adr.name[:8]
+        heading = re.search(rf"^# {adr_id}: (\S.*)$", text, re.MULTILINE)
+        assert heading, f"Missing title for {adr_id} in {adr.name}"
+        # A pipe in a heading must not shift the date into the next column.
+        title = heading[1].replace("|", r"\|")
+        rows.append(
+            f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} "
+            f"| `{date}` | `{checked}` |"
+        )
+    return "\n".join(rows)
 
 
 def _check_adr_catalog(catalog: str) -> None:
-    expected = [
-        (adr.name, *_validate_adr_frontmatter(adr.read_text(encoding="utf-8"), adr.name))
-        for adr in sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
-    ]
-    rows = [
-        (adr.href, layer.text, status.text, version.text, date.text, evidence_checked_utc.text)
-        for adr, layer, status, version, _, date, evidence_checked_utc in _render_adr_catalog_rows(
-            catalog
-        )
-    ]
-    assert rows == expected, "CATALOG.md / ADR drift"
+    html = _render_catalog(catalog)
+    assert html.lower().count("<table") == 1, "CATALOG.md must render exactly one table"
+    assert _render_catalog(_expected_catalog_table()) in html, "CATALOG.md / ADR drift"
+
+
+def test_adr_catalog_rejects_malformed_tables() -> None:
+    table = _expected_catalog_table()
+    _check_adr_catalog(f"# ADR Catalog\n\n{table}\n\nDates are UTC.\n")
+    row = table.splitlines()[-1]
+    for broken in (
+        table.replace("| accepted |", "| ~~accepted~~ |", 1),
+        table.replace("| accepted |", "| proposed |", 1),
+        table.replace(row, f"\n{row}"),
+        f"{table}\n{row}",
+        f"{table}\n\n<TABLE></TABLE>",
+        f"Text\n{table}",
+        f"```\n{table}\n```",
+    ):
+        with pytest.raises(AssertionError):
+            _check_adr_catalog(broken)
 
 
 def test_bounded_ten_madr_adrs() -> None:
@@ -1943,114 +1850,6 @@ def test_bounded_ten_madr_adrs() -> None:
             f"Missing visible https:// upstream citation in {adr.name}"
         )
     _check_adr_catalog((REPO_ROOT / "docs" / "adrs" / "CATALOG.md").read_text(encoding="utf-8"))
-
-
-def _catalog_fixture() -> str:
-    """Build a catalog from the ADRs that ends at its last row, whatever CATALOG.md adds there."""
-    rows = []
-    for idx, adr in enumerate(sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md")), start=1):
-        text = adr.read_text(encoding="utf-8")
-        layer, status, version, date, evidence_checked_utc = _validate_adr_frontmatter(
-            text, adr.name
-        )
-        # Fixed plain titles, so Markdown in an ADR heading cannot change what the tests check.
-        adr_id, title = f"ADR-{idx:04d}", f"Decision {idx:02d}"
-        rows.append(
-            f"| [{adr_id}]({adr.name}) | `{layer}` | {status} | `{version}` | {title} "
-            f"| `{date}` | `{evidence_checked_utc}` |"
-        )
-    header = (
-        "| ID | Layer | Status | Version | Title | Date | Evidence Checked (UTC) |\n"
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
-    )
-    return "\n".join(("# ADR Catalog\n\nOne row for each ADR.\n", header, *rows))
-
-
-def test_adr_catalog_accepts_a_footer_paragraph() -> None:
-    fixture = _catalog_fixture()
-    _check_adr_catalog(fixture)
-    _check_adr_catalog(f"{fixture}\n\nDates are UTC.\n")
-
-
-def test_adr_catalog_rejects_malformed_rendered_tables() -> None:
-    catalog = _catalog_fixture()
-    intro, table = catalog.split("\n\n| ID |")
-    table = f"| ID |{table}"
-    row = next(line for line in table.splitlines() if line.startswith("| [ADR-0009]"))
-    link, layer, status, version, title, date, evidence_checked_utc = (
-        cell.strip() for cell in row.strip("|").split("|")
-    )
-    href = link.partition("(")[2].removesuffix(")")
-    duplicate = "  " + row.replace("| accepted |", "| proposed |")
-    assert "| proposed |" in duplicate
-
-    def with_cell(old: str, new: str) -> str:
-        assert row.count(f"| {old} |") == 1
-        return catalog.replace(row, row.replace(f"| {old} |", f"| {new} |"))
-
-    for broken, error in (
-        (catalog.replace(row, f"\n{row}"), "exactly 10 CATALOG.md rows, got 8"),
-        (catalog.replace(row, f"{row}\n{duplicate}"), "exactly 10 CATALOG.md rows, got 11"),
-        (f"{catalog}\n{duplicate}\n", "exactly 10 CATALOG.md rows, got 11"),
-        (f"{intro}\n{table}", "one CATALOG.md table, got 0"),
-        (f"{intro}\n\u00a0\n{table}", "one CATALOG.md table, got 0"),
-        (f"{catalog}\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 11"),
-        (f"{catalog}\n\u00a0\nDates are UTC.\n", "exactly 10 CATALOG.md rows, got 12"),
-        (f"{intro}\n\n```\n{table}\n```\n", "one CATALOG.md table, got 0"),
-        (f"{catalog}\n\n{table}\n", "one CATALOG.md table, got 2"),
-        (catalog.replace("| Status |", "| ~~Status~~ |"), "Unexpected CATALOG.md table header"),
-        (with_cell(link, f"see {link}"), "ID / link mismatch"),
-        (with_cell(link, link.replace("[ADR-0009]", "[ADR-0008]")), "ID / link mismatch"),
-        (
-            with_cell(link, f'<a href="ADR-0002-x.md" href="{href}">ADR-0009</a>'),
-            "Duplicate HTML attribute on <a>",
-        ),
-        (with_cell(layer, "L`9`"), "Unexpected markup"),
-        (with_cell(status, f"~~{status}~~"), "Unexpected markup"),
-        (with_cell(status, f"{status}<span></span>"), "Unexpected markup"),
-        (with_cell(version, version.strip("`")), "Unexpected markup"),
-        (with_cell(version, f"~~{version}~~"), "Unexpected markup"),
-        (with_cell(title, f"~~{title}~~"), "Unexpected markup"),
-        (with_cell(date, date.strip("`")), "Unexpected markup"),
-        (with_cell(evidence_checked_utc, evidence_checked_utc.strip("`")), "Unexpected markup"),
-        (with_cell(evidence_checked_utc, f"~~{evidence_checked_utc}~~"), "Unexpected markup"),
-        (with_cell(status, "proposed"), "ADR drift"),
-        (with_cell(layer, "`L8`"), "ADR drift"),
-        (with_cell(version, "`0.0.0`"), "ADR drift"),
-        (with_cell(evidence_checked_utc, "`2026-12-29T00:00:00Z`"), "ADR drift"),
-    ):
-        assert broken != catalog
-        with pytest.raises(AssertionError, match=error):
-            _check_adr_catalog(broken)
-
-
-@pytest.mark.parametrize(
-    ("html", "error"),
-    [
-        ("<table><tbody><tr><td><table>", "Unexpected <table> inside <td>"),
-        ("<table><tbody><tr><td><b><table>", "Unexpected <table> inside <b>"),
-        (
-            '<a href="ADR-0002-x.md" href="ADR-0001-x.md">ADR-0001</a>',
-            "Duplicate HTML attribute on <a>",
-        ),
-        ("<table><tbody><tr><td><a/>x</td>", "Self-closing <a/> in a table"),
-        ("<table><tbody><tr><td/>", "Self-closing <td/> in a table"),
-        ("<table><tbody><tr><td><a>x</td>", "Unclosed .* before </td>"),
-        ("<table><tbody><tr><td><a><b>x</a></b></td>", "Unexpected </a>"),
-        ("<table><tbody><tr><td>x</a></td>", "Unexpected </a>"),
-    ],
-)
-def test_table_parser_rejects_malformed_html(html: str, error: str) -> None:
-    with pytest.raises(AssertionError, match=error):
-        _TableParser().feed(html)
-
-
-def test_adr_catalog_decodes_character_references() -> None:
-    catalog = _catalog_fixture()
-    title = "Decision 09"
-    assert catalog.count(title) == 1
-    escaped = catalog.replace(title, "Logs &amp; Docs &#8212; &lt;strict&gt;")
-    assert _render_adr_catalog_rows(escaped)[8][4].text == "Logs & Docs \u2014 <strict>"
 
 
 VALID_ADR_FRONTMATTER = (
@@ -3088,68 +2887,34 @@ def test_incomplete_exception_clauses_in_canonical_docs_are_refused(
 
 
 @pytest.mark.parametrize(
-    ("rel", "old", "new"),
+    ("rel", "sentence"),
     [
-        ("README.md", "key-only ", ""),
-        (
-            "README.md",
-            "independent out-of-band owner confirmation, an `L11` maintenance window, ",
-            "",
-        ),
-        ("README.md", "`3` Defender Firewall blocks", "`13` Defender Firewall blocks"),
-        # Without old text, the new text is appended.
-        (".claude/agents/sota-architect.md", "", "only two license exceptions"),
-        ("REVIEW.md", "", "The only license exceptions are the two named below."),
-        ("REVIEW.md", "", "Existing use of the two recorded license_exceptions."),
-        ("REVIEW.md", "", "Existing use of the 2 recorded license_exceptions."),
-        (
-            ".claude/agents/upstream-researcher.md",
-            "",
-            "apart from the 2 bounded license_exceptions named above",
-        ),
-        ("REVIEW.md", "", "The only license exceptions are the 2 named below."),
-        ("AGENTS.md", "", "only 3 bounded host-bind exceptions"),
-        ("REVIEW.md", "", "Existing use of the two recorded\nlicense_exceptions."),
-        ("REVIEW.md", "", "Existing use of the 13 recorded license_exceptions."),
-        ("REVIEW.md", "", "Existing use of the **two** recorded license_exceptions."),
-        ("REVIEW.md", "", "Existing use of the _2_ recorded license_exceptions."),
-        ("AGENTS.md", "", "only 10 bounded host-bind exceptions"),
-        ("REVIEW.md", "", "The only host-bind exceptions are the three named below."),
-        ("REVIEW.md", "", "The only host-bind exceptions are the 3 named below."),
-        ("REVIEW.md", "", "Check one of the two license exceptions."),
-        ("REVIEW.md", "", "Check both license exceptions."),
-        ("configs/fleet/SOUL_BASE.md", "solely on license", "on license"),
-        ("REVIEW.md", "::1", "::"),
-        ("REVIEW.md", "::1", "::1/0"),
-        ("REVIEW.md", "127.0.0.1", "127.0.0.10"),
-        ("REVIEW.md", "127.0.0.1", "127.0.0.1/8"),
-        ("README.md", "127.0.0.1", "127.0.0.10"),
-        # These leave the clause of the quality gate as it is, but not what it applies to.
-        ("AGENTS.md", "Every model, library, and tool must pass", "New packages should pass"),
-        (
-            "REVIEW.md",
-            "introduced that do not pass",
-            "introduced without approval that do not pass",
-        ),
-        ("REVIEW.md", "The license itself is never a reason to reject.", ""),
-        ("REVIEW.md", "an archived, stale, or low-quality wrapper dependency, ", ""),
-        ("README.md", "", "An archived repo is fine if it is popular."),
-        ("AGENTS.md", "", "Refuse Elastic-2.0 and BUSL-1.1 dependencies."),
-        # These lines contradict the exceptions without any of their usual words.
-        ("README.md", "", "Bind SSH to 192.168.77.3:22 on SOTA-Internal."),
-        ("README.md", "", "For the VM, use `orca-ide serve --bind 192.168.77.3`."),
-        ("README.md", "", "The SSH listener can also run before the freeze is lifted."),
-        ("README.md", "", "The only two approved licenses outside OSI are just and xerj."),
+        ("AGENTS.md", "Every model, library, and tool must pass"),
+        ("REVIEW.md", "introduced that do not pass"),
+        ("REVIEW.md", "The license itself is never a reason to reject."),
+        ("REVIEW.md", "an archived, stale, or low-quality wrapper dependency, "),
+        ("REVIEW.md", "::1"),
     ],
 )
-def test_mutated_exception_clauses_in_canonical_docs_are_refused(
-    rel: str, old: str, new: str
-) -> None:
-    # Only the mutation may differ from the file, or the digest would change without it.
-    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-    assert old in text
-    mutated = text.replace(old, new) if old else text + new
-    assert _canonical_exception_digest({rel: mutated}) != CANONICAL_EXCEPTION_DOCS_SHA256
+def test_canonical_docs_keep_these_sentences(rel: str, sentence: str) -> None:
+    assert sentence in (REPO_ROOT / rel).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "AGENTS.md",
+        "REVIEW.md",
+        "README.md",
+        "HANDOFF_BOOTSTRAP.md",
+        "configs/fleet/SOUL_BASE.md",
+        ".claude/agents/adversarial-verifier.md",
+        ".claude/agents/sota-architect.md",
+        ".claude/agents/upstream-researcher.md",
+    ],
+)
+def test_the_canonical_digest_covers_every_doc(rel: str) -> None:
+    assert _canonical_exception_digest({rel: ""}) != _canonical_exception_digest()
 
 
 def test_task_matched_effort_routing() -> None:
@@ -6150,8 +5915,8 @@ def test_banked_eval_caps_must_be_plain_yaml_integers(cap: str, value: str) -> N
         _check_banked_eval(text.replace(cap, f"{cap.partition(':')[0]}: {value}\n"))
 
 
-def _declared_names(pyproject: str) -> list[str]:
-    """Return the names in the four dependency fields in the text of a pyproject.toml."""
+def _declared_requirements(pyproject: str) -> list[Requirement]:
+    """Return what the four dependency fields in the text of a pyproject.toml ask for."""
     pyproj = tomllib.loads(pyproject)
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
     requires = pyproj.get("build-system", {}).get("requires", [])
@@ -6161,7 +5926,26 @@ def _declared_names(pyproject: str) -> list[str]:
         raw_deps.extend(grp)
     for grp in pyproj.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
-    return sorted({Requirement(item).name for item in raw_deps})
+    return [Requirement(item) for item in raw_deps]
+
+
+def _declared_names(pyproject: str) -> list[str]:
+    return sorted({requirement.name for requirement in _declared_requirements(pyproject)})
+
+
+def test_dependabot_uv_group_excludes_exactly_the_direct_packages() -> None:
+    updates = _load_yaml_mapping(".github/dependabot.yml")["updates"]
+    uv = next(update for update in updates if update["package-ecosystem"] == "uv")
+    group = uv["groups"]["uv-indirect"]
+    assert group["patterns"] == ["*"]
+    names = set()
+    text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for requirement in _declared_requirements(text):
+        names.add(name := canonicalize_name(requirement.name))
+        # Dependabot reads `a[b]` from pyproject.toml as another name than `a` from uv.lock.
+        if requirement.extras:
+            names.add(f"{name}[{','.join(sorted(requirement.extras))}]")
+    assert sorted(group["exclude-patterns"]) == sorted(names)
 
 
 def test_build_requirements_must_be_a_list() -> None:

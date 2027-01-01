@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "2.9.0"
+version: "2.10.0"
 date: 2027-01-01
-evidence_checked_utc: "2027-01-01T10:49:15Z"
+evidence_checked_utc: "2027-01-01T12:57:07Z"
 layer: L0
 ---
 
@@ -70,7 +70,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified, activel
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was read again at that time or later that day. A row that was added or changed after that day has a later check date, given in the next sentence or in the row itself. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, the Python rows below were re-checked on 2026-12-31 UTC, and the `mise` row below was re-checked on 2027-01-01 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was read again at that time or later that day. A row that was added or changed after that day has a later check date, given here or in the row itself. The `fnox` advisories were checked on 2027-01-01 UTC. The `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, the Python rows below were re-checked on 2026-12-31 UTC, and the `mise` row below was re-checked on 2027-01-01 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
@@ -78,7 +78,7 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.18) | MIT | `2026.12.18` | 2026-12-25T10:46:39Z | 2027-01-01T10:46:39Z | Pinned in both CI jobs, the Pages build, and the Trivy image scan. The release is immutable (`immutable: true`). No new published advisory covers it; adds zero-config `mise upgrade --pr`, monorepo/skills/Nix improvements, and retains `registry/arbitre.toml` (ADR-0007). |
 | [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.14.0) | MIT OR Apache-2.0 | `0.14.0` | 2026-12-17T22:59:47Z | 2026-12-24T22:59:47Z | Latest release. License from its [`Cargo.toml`](https://github.com/astral-sh/uv/blob/0.14.0/Cargo.toml). The `setup-uv` checksums match `mise.lock`. |
-| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | No published advisory (`0` GitHub advisories, `0` OSV entries); adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
+| [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | Checked 2027-01-01 UTC. GHSA-7rqj-67hh-cpf9 (Low, fixed in `1.58.0`) covers this version. See below. This release adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | 2026-12-01T14:22:08Z | 2026-12-08T14:22:08Z | Latest release. `age-keygen` defaults to post-quantum keys. |
 | [j178/prek](https://github.com/j178/prek/releases/tag/v0.6.2) | MIT | `0.6.2` | 2026-12-21T05:40:05Z | 2026-12-28T05:40:05Z | No published advisory (0 GitHub advisories). |
 | [casey/just](https://github.com/casey/just/releases/tag/1.60.0) | CC0-1.0 | `1.60.0` | 2026-12-20T03:39:28Z | 2026-12-27T03:39:28Z | Its [`CC0-1.0`](https://spdx.org/licenses/CC0-1.0.html) dedication is a provenance note, see above. `0` GitHub advisories; replaces `dotenvy` with a recursive-descent parser and adds `set dry-run`. |
@@ -115,6 +115,7 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 
 | Advisory | Severity | Fixed in | Effect here |
 | :--- | :--- | :--- | :--- |
+| [GHSA-7rqj-67hh-cpf9](https://github.com/jdx/fnox/security/advisories/GHSA-7rqj-67hh-cpf9) | Low | `fnox` `1.58.0` | Needs two overlapping `fnox proxy run --sandbox` commands in one folder with `bwrap` on Linux. This repository does not use that command. |
 | CVEs in [Python `3.14.11`](https://www.python.org/downloads/release/python-31411/) | Medium or none | `3.14.12`, [planned](https://peps.python.org/pep-0745/) for 2027-02-02 | The [PSF advisories](https://github.com/psf/advisory-database/tree/main/advisories/python) in OSV cover the commit of `v3.14.11` with [CVE-2026-147483](https://www.cve.org/CVERecord?id=CVE-2026-147483), [CVE-2026-19552](https://www.cve.org/CVERecord?id=CVE-2026-19552), and [CVE-2026-159501](https://www.cve.org/CVERecord?id=CVE-2026-159501). `3.15.3` has the same three. |
 | More CVEs in Python `3.14.11` | Medium | No `3.14` release | The CVE records of [CVE-2025-15367](https://www.cve.org/CVERecord?id=CVE-2025-15367) and [CVE-2025-12781](https://www.cve.org/CVERecord?id=CVE-2025-12781) cover every version before `3.15.0a6`. |
 
@@ -122,7 +123,7 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 
 | Release | License | Published (UTC) | Cooled (UTC) | Decision |
 | :--- | :--- | :--- | :--- | :--- |
-| [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Wait. No published advisory; blocks macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
+| [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Skip. GHSA-7rqj-67hh-cpf9 also covers `1.55.0`. The next target is [`1.58.0`](https://github.com/jdx/fnox/releases/tag/v1.58.0), allowed from `2027-01-05T18:56:42Z`. Version `1.55.0` blocks the macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
 | [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2027-01-01 UTC (`published_at + 604800s`). |
 | [mise 2026.12.23](https://github.com/jdx/mise/releases/tag/v2026.12.23) | MIT | 2026-12-31T12:50:54Z | 2027-01-07T12:50:54Z | Wait. Latest release on 2027-01-01 UTC. `2026.12.20` to `2026.12.22` are not cooled either. |
 
