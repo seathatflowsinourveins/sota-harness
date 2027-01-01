@@ -11,7 +11,6 @@ from typing import Any, Literal
 
 import httpx2
 import pytest
-import yaml
 from tenacity import (
     RetryCallState,
     Retrying,
@@ -308,6 +307,48 @@ def test_host_and_service_limits(stack: Stack) -> None:
     stack.request(MLFLOW + "/gateway/mlflow/v1/models", status=501)
 
 
+ROLE_CHECK = """
+SELECT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper AND NOT r.rolcreatedb
+AND NOT r.rolcreaterole AND NOT r.rolbypassrls AND NOT r.rolreplication
+AND r.rolconnlimit = 10 AND r.rolpassword LIKE 'SCRAM-SHA-256%'
+AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid)
+AND EXISTS (SELECT FROM pg_authid o WHERE o.rolname = 'l10_owner' AND NOT o.rolcanlogin
+AND NOT o.rolsuper AND NOT o.rolcreatedb AND NOT o.rolcreaterole
+AND NOT o.rolbypassrls AND NOT o.rolreplication)
+AND EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'l10'
+  AND n.nspowner = 'l10_owner'::regrole)
+AND has_database_privilege(r.oid, 'l10', 'CONNECT')
+AND NOT has_database_privilege(r.oid, 'l10', 'CREATE')
+AND NOT has_database_privilege(r.oid, 'l10', 'TEMP')
+AND has_schema_privilege(r.oid, 'l10', 'USAGE')
+AND NOT has_schema_privilege(r.oid, 'l10', 'CREATE')
+AND NOT has_schema_privilege(r.oid, 'public', 'CREATE')
+AND NOT has_language_privilege(r.oid, 'plpgsql', 'USAGE')
+AND NOT EXISTS (SELECT FROM unnest(ARRAY['lo_creat(integer)', 'lo_create(oid)',
+'lo_from_bytea(oid,bytea)', 'lo_put(oid,bigint,bytea)', 'lo_open(oid,integer)',
+'lowrite(integer,bytea)', 'lo_truncate(integer,integer)', 'lo_truncate64(integer,bigint)',
+'lo_unlink(oid)']) AS f WHERE has_function_privilege(r.oid, f, 'EXECUTE'))
+AND EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a
+WHERE d.defaclrole = 'l10_owner'::regrole
+AND d.defaclnamespace = 'l10'::regnamespace AND d.defaclobjtype = 'r' AND a.grantee = r.oid
+AND a.privilege_type = 'SELECT')
+AND NOT EXISTS (SELECT FROM pg_default_acl d, aclexplode(d.defaclacl) a
+WHERE d.defaclobjtype = 'r' AND a.grantee IN (0, r.oid) AND a.privilege_type <> 'SELECT')
+AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relnamespace = 'l10'::regnamespace
+AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT has_table_privilege(r.oid, c.oid, 'SELECT'))
+AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname <> 'information_schema' AND NOT starts_with(n.nspname, 'pg_')
+AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+AND (has_table_privilege(r.oid, c.oid,
+  'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES')))
+AND NOT EXISTS (SELECT FROM pg_db_role_setting s WHERE s.setrole = r.oid AND s.setdatabase <> 0)
+AND ARRAY(SELECT unnest(s.setconfig) FROM pg_db_role_setting s
+  WHERE s.setrole = r.oid AND s.setdatabase = 0 ORDER BY 1)
+= '{default_transaction_read_only=on,statement_timeout=30s,temp_file_limit=1GB}'
+FROM pg_authid r WHERE r.rolname = 'grafana_ro'
+"""
+
 INIT_CHECK = """
 SELECT p.rolpassword IS NULL
   AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datallowconn AND d.datname <> 'l10'
@@ -324,11 +365,7 @@ FROM pg_authid p WHERE p.rolname = 'postgres'
 def test_postgres_privileges_and_first_password(stack: Stack) -> None:
     version = stack.docker("compose", "exec", "-T", "postgres", "postgres", "--version")
     assert version == f"postgres (PostgreSQL) {POSTGRES}"
-    command = yaml.safe_load(COMPOSE.read_text())["services"]["postgres"]["healthcheck"]["test"][1]
-    _, marker, rest = command.partition('psql -U postgres -d l10 -qAtc "')
-    health, end, tail = rest.rpartition('" | grep -qx t')
-    assert marker and end and not tail and health.strip(), command
-    assert stack.psql(f"BEGIN; {health}; ROLLBACK;") == "t"
+    assert stack.psql(ROLE_CHECK) == "t"
     assert stack.psql(INIT_CHECK) == "t"
     for mutation in (
         "ALTER ROLE postgres PASSWORD 'x'",
@@ -373,7 +410,7 @@ def test_postgres_privileges_and_first_password(stack: Stack) -> None:
         "ALTER ROLE l10_owner LOGIN",
         "ALTER ROLE grafana_ro IN DATABASE l10 SET default_transaction_read_only = off",
     ):
-        result = stack.psql(f"BEGIN; {mutation}; {health}; ROLLBACK;")
+        result = stack.psql(f"BEGIN; {mutation}; {ROLE_CHECK}; ROLLBACK;")
         assert result == "f", (mutation, result)
 
 

@@ -34,108 +34,37 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
 
 ## 3. Run the part that changed
 
-- **Gateway config:** First run `just gateway-validate`. It compares the SHA-256 of the installed `agentgateway` with `UPSTREAM_MANIFEST.toml`, and then lets it check both configs. To see it work, run the entire render, assertion, validation, startup, probe, shutdown, and cleanup flow in one self-contained subshell with placeholder keys on alternate loopback ports. Never use real keys, never start the tracked file, and never test against `20128`: the real gateway or a tunnel to it may listen there.
-
-  ```bash
-  (
-    set -euo pipefail
-    just gateway-validate
-    command -v lsof >/dev/null || { echo "lsof is required" >&2; exit 1; }
-    if lsof -nP -iTCP:28128,28020,28021 -sTCP:LISTEN >/dev/null 2>&1; then
-      echo "test port already in use" >&2
-      exit 1
-    fi
-    d="$(mktemp -d)"
-    gw_pid=""
-    cleanup() {
-      if [ -n "$gw_pid" ]; then
-        kill "$gw_pid" 2>/dev/null || true
-        wait "$gw_pid" 2>/dev/null || true
-      fi
-      rm -rf "${d:?}"
-    }
-    trap cleanup EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    gw_bin="$(mise where github:agentgateway/agentgateway)/agentgateway"
-    yq '.gateways.banked-api-loopback.port = 28128 | .config.statsAddr = "127.0.0.1:28020" | .config.readinessAddr = "127.0.0.1:28021"' \
-      configs/gateway/agentgateway.banked.yaml >"$d/gateway.yaml"
-    test -s "$d/gateway.yaml"
-    chmod 0400 "$d/gateway.yaml"
-    yq -e '(.gateways | length) == 1 and .config.enableIpv6 == false and .config.adminAddr == "off" and .config.statsAddr == "127.0.0.1:28020" and .config.readinessAddr == "127.0.0.1:28021" and .gateways.banked-api-loopback.bindAddress == "127.0.0.1" and .gateways.banked-api-loopback.port == 28128 and (.llm.policies.localRateLimit | length) == 2' \
-      "$d/gateway.yaml" >/dev/null
-    env -i SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
-      GEMINI_API_KEY=placeholder "$gw_bin" --validate-only -f "$d/gateway.yaml"
-    env -i SOTA_GATEWAY_API_KEY=placeholder OPENAI_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder \
-      GEMINI_API_KEY=placeholder "$gw_bin" -f "$d/gateway.yaml" >/dev/null 2>&1 &
-    gw_pid=$!
-    ready=0
-    for _ in $(seq 1 50); do
-      if ! kill -0 "$gw_pid" 2>/dev/null; then
-        echo "agentgateway exited before becoming ready" >&2
-        exit 1
-      fi
-      if curl -q -sf --noproxy '*' --max-time 2 http://127.0.0.1:28128/healthz >/dev/null 2>&1 \
-        && kill -0 "$gw_pid" 2>/dev/null \
-        && lsof -nP -a -p "$gw_pid" -iTCP:28128 -sTCP:LISTEN >/dev/null 2>&1; then
-        ready=1
-        break
-      fi
-      sleep 0.1
-    done
-    test "$ready" -eq 1
-    code1="$(curl -q -sS --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:28128/v1/models)"
-    kill -0 "$gw_pid" 2>/dev/null
-    printf '%s\n' "$code1"
-    curl -q -sS --noproxy '*' --fail-early --max-time 5 -o /dev/null -w '%{http_code}\n' --oauth2-bearer placeholder 'http://127.0.0.1:28128/v1/models?n=[1-61]' | sort | uniq -c
-    kill -0 "$gw_pid" 2>/dev/null
-  )
-  ```
-
-  `/v1/models` tests login and the request limit without calling a provider. Expect `401`, then `60` `200` and `1` `429`. The `trap` stops the gateway and deletes `"$d"` on exit.
-
+- **Gateway config:** Run `just gateway-validate`. It checks both configs and starts a copy of the banked one with placeholder keys on free loopback ports. It checks login and the request limit at `/v1/models`, then stops the gateway.
 - **`justfile` recipe:** run the recipe itself.
 - **ADR or other docs:** open every link you added and find the claim on that page.
 
 ## 4. Break it on purpose
 
-A check that can't fail proves nothing. Work in a throwaway clone so your own files stay untouched. `git add` new files first, or the clone won't have them.
-
-Shell variables and `cd` do not persist across separate Bash tool calls. Always run setup, mutation, check, and cleanup inside one subshell invocation, register `EXIT` cleanup separately from signal traps that exit nonzero, and guard every path with `${t:?}/repo` so an unset `t` fails immediately instead of expanding to `/repo`.
+Work in a throwaway worktree. Run `git add` on new files first so the patch includes them. Replace `<path>` throughout with the absolute path of an empty temporary directory outside the repository. Run each command from the original worktree. Stop on any setup error.
 
 ```bash
-(
-  set -euo pipefail
-  t="$(mktemp -d)"
-  trap 'rm -rf "${t:?}"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  git clone -q . "${t:?}/repo"
-  git diff --binary HEAD | git -C "${t:?}/repo" apply --index --allow-empty
-  # Also trusts the copy, in this subshell only. `mise trust` would leave an entry behind on every run.
-  export MISE_TRUSTED_CONFIG_PATHS="${t:?}/repo${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
-  uv --directory "${t:?}/repo" sync --locked --all-groups --no-progress
-  # Mistake:
-  yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"
-  # Check (must fail with its diagnostic and nonzero status):
-  rc=0
-  uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval || rc=$?
-  echo "Check exited $rc"
-  test "$rc" -ne 0
-)
+git worktree add --detach "<path>/verify-break" HEAD
+git diff --binary HEAD --output="<path>/verify-break.patch"
+git -C "<path>/verify-break" apply --index --allow-empty "<path>/verify-break.patch"
+MISE_TRUSTED_CONFIG_PATHS="<path>/verify-break${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}" uv --directory "<path>/verify-break" sync --locked --all-groups
 ```
 
-To test a different mistake, replace the `# Mistake:` command with the left column below and the command before `|| rc=$?` with the **Must fail** column below. If none of the three fits your change, write your own pair in the same shape.
+Make one mistake in the copy and check it with the **Must fail** column below. If none fits the change, choose a mistake and a check that do.
 
 | Mistake in the copy | Must fail | Expected diagnostic |
 | :--- | :--- | :--- |
-| `yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "${t:?}/repo/configs/gateway/agentgateway.banked.yaml"` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k banked_gateway_and_eval` | `Unexpected structure in configs/gateway/agentgateway.banked.yaml` (full-dict check; does not name the field) |
-| `yq -i '.gateways.banked-api-loopback.bindAddress = "0.0.0.0"' "${t:?}/repo/configs/gateway/agentgateway.yaml"` | `just --justfile "${t:?}/repo/justfile" --working-directory "${t:?}/repo" lint` | `ast-grep` wildcard `0.0.0.0` match |
-| `touch "${t:?}/repo/tool.sh" && git -C "${t:?}/repo" add tool.sh` | `uv --directory "${t:?}/repo" run --no-sync pytest -q -k zero_non_test_scripts` | `tool.sh` reported by `zero_non_test_scripts` |
+| `yq -i '.llm.policies.localRateLimit[0].maxTokens = 6000' "<path>/verify-break/configs/gateway/agentgateway.banked.yaml"` | `MISE_TRUSTED_CONFIG_PATHS="<path>/verify-break${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}" uv --directory "<path>/verify-break" run --no-sync pytest -q -k banked_gateway_and_eval` | `Unexpected structure in configs/gateway/agentgateway.banked.yaml` |
+| `yq -i '.gateways.banked-api-loopback.bindAddress = "0.0.0.0"' "<path>/verify-break/configs/gateway/agentgateway.yaml"` | `MISE_TRUSTED_CONFIG_PATHS="<path>/verify-break${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}" just --justfile "<path>/verify-break/justfile" --working-directory "<path>/verify-break" lint` | `ast-grep` wildcard `0.0.0.0` match |
+| Create an empty `tool.sh` in the copy, then run `git -C "<path>/verify-break" add tool.sh` | `MISE_TRUSTED_CONFIG_PATHS="<path>/verify-break${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}" uv --directory "<path>/verify-break" run --no-sync pytest -q -k zero_non_test_scripts` | `tool.sh` reported by `zero_non_test_scripts` |
 
-Read both the printed exit status and the diagnostic: a missing tool or invocation error can also exit nonzero (for example, `uv` exits `2`), so verify the failure matches the mistake. If it still passes, the check is broken; fix the check before going on.
+Read the exit code and the diagnostic. The check must exit nonzero for the mistake you made. A missing tool or a bad command doesn't count. If the check passes, fix it before going on.
+
+Remove the copy and patch even if a command failed.
+
+```bash
+git worktree remove --force "<path>/verify-break"
+rm -- "<path>/verify-break.patch"
+```
 
 ## 5. Report
 
