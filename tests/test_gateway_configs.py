@@ -33,7 +33,7 @@ KEYS = dict.fromkeys(
 type Programs = list[tuple[list[str], Any, bytes | None]]
 
 
-def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
+def validate(config: Path) -> subprocess.CompletedProcess[str]:
     """Let agentgateway check a config. It only runs if the manifest pins its SHA-256."""
     found = subprocess.run(WHERE, cwd=REPO_ROOT, check=False, capture_output=True, text=True)
     assert found.returncode == 0, f"Run `mise install`: {found.stderr}"
@@ -42,7 +42,7 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     system = f"{platform.system()}-{platform.machine()}"
     key = {"Darwin-arm64": "darwin_arm64", "Linux-x86_64": "linux_amd64"}[system]
-    pins = tomllib.loads(manifest.read_text(encoding="utf-8"))["layers"]["L5"]
+    pins = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["layers"]["L5"]
     assert digest == pins["agentgateway_sha256"][key], f"{gateway} is not the pinned agentgateway"
     # The gateway writes into some files that it may write to, so it gets a copy.
     with tempfile.TemporaryDirectory() as folder:
@@ -58,7 +58,7 @@ def started(monkeypatch: pytest.MonkeyPatch) -> Programs:
         def __init__(self, args: list[str], **options: Any) -> None:
             file = Path(args[-1])
             programs.append(
-                (args, options.get("env"), file.read_bytes() if file.exists() else None)
+                (args, options.get("env"), file.read_bytes() if file.is_file() else None)
             )
             super().__init__(args, **options)
 
@@ -94,19 +94,21 @@ def test_agentgateway_gets_a_copy_and_only_placeholder_keys(
     validate(BANKED)
     (where, _, _), (command, env, config) = started
     assert where == WHERE
-    gateway = subprocess.check_output(WHERE, cwd=REPO_ROOT, text=True).strip() + "/agentgateway"
+    folder = subprocess.check_output(WHERE, cwd=REPO_ROOT, text=True).strip()
     copy = command[-1]
-    assert command == [gateway, "--validate-only", "-f", copy]
+    assert command == [str(Path(folder) / "agentgateway"), "--validate-only", "-f", copy]
     assert config == BANKED.read_bytes()
     assert env == KEYS
     assert not Path(copy).resolve().is_relative_to(REPO_ROOT)
     assert not Path(copy).parent.exists(), "The copy was left behind"
 
 
-def test_a_file_with_another_digest_never_runs(tmp_path: Path, started: Programs) -> None:
-    pins = "\n".join(f"{system} = '{'0' * 64}'" for system in ("darwin_arm64", "linux_amd64"))
-    manifest = tmp_path / "manifest.toml"
-    manifest.write_text(f"[layers.L5.agentgateway_sha256]\n{pins}", encoding="utf-8")
+def test_a_file_with_another_digest_never_runs(
+    monkeypatch: pytest.MonkeyPatch, started: Programs, tmp_path: Path
+) -> None:
+    # `echo` takes the place of `mise where`, so the folder with another file is found.
+    monkeypatch.setitem(globals(), "WHERE", ["echo", str(tmp_path)])
+    (tmp_path / "agentgateway").write_bytes(b"another file")
     with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
-        validate(BANKED, manifest)
-    assert started == [(WHERE, None, None)]
+        validate(BANKED)
+    assert started == [(["echo", str(tmp_path)], None, None)]

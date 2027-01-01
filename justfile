@@ -77,12 +77,17 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# A linked folder is followed, because Codex does the same:
-# https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/utils/home-dir/src/lib.rs#L9-L10
-# In that folder, `install` puts a new file in the place of an old one. So it never writes through a link or a hard link
-# there, and it fails at a folder. Run this while the Codex folder is idle.
+# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
+# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
+# Codex folder is idle. `test -L` follows a link that ends in `/.`, so `cd -L` takes that off. macOS ignores capitals in
+# file names, so `find` does too.
 sync-codex-profiles:
+    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
+    test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
     mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
+    CDPATH= cd -L -- "${CODEX_HOME:-$HOME/.codex}" && test ! -L "$PWD"
+    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -iname fast.config.toml -o -iname standard.config.toml \
+      -o -iname deep.config.toml -o -iname adversarial.config.toml \) -print -exec false {} +
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate
