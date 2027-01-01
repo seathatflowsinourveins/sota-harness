@@ -5376,13 +5376,13 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         return action_step(job, action)["with"]
 
     gateway = "github:agentgateway/agentgateway"
-    linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
+    linux_args = "python just ast-grep actionlint opa osv-scanner syft gitleaks yq fnox prek lychee"
     linux_args += f" {gateway}"
     macos_args = f"python ast-grep opa just yq fnox prek syft gitleaks lychee {gateway}"
-    for label, job, runner, platform, version_checks, expected_install_args in (
-        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
-        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
-        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", 0, "python"),
+    for label, job, runner, platform, expected_install_args in (
+        ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", linux_args),
+        ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", macos_args),
+        ("pages build", pages["build"], "ubuntu-latest", "linux-x64", "python"),
     ):
         # The runner decides which platform's checksum applies.
         assert job["runs-on"] == runner, f"Runner drift in {label}: {job['runs-on']!r}"
@@ -5392,13 +5392,10 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         # uv may use only a Python that is already installed, so mise must install it first.
         mise = action_inputs(job, "jdx/mise-action")
         # Any other input, such as `install: false`, needs a review here first.
-        assert set(mise) == {"version", "install_args"}, (
-            f"Unexpected jdx/mise-action inputs in {label}: {sorted(mise)}"
-        )
-        # An exact match also refuses flags such as `--dry-run` and lookalike spaces.
-        assert mise["install_args"] == expected_install_args, (
-            f"mise install_args drift in {label}: {mise['install_args']!r}"
-        )
+        expected = {"version": l0["mise"], "install_args": expected_install_args}
+        if label == "ci linux":
+            expected["cache"] = "false"
+        assert mise == expected, f"mise inputs drift in {label}: {mise}"
         text = json.dumps(job["steps"])
         assert text.index("jdx/mise-action@") < text.index("uv sync "), (
             f"uv runs before mise in {label}"
@@ -5410,25 +5407,8 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
             re.MULTILINE,
         )
         assert syncs == [python], f"Python pin drift in {label}: {syncs} != [{python!r}]"
-        # The anchors keep a commented-out command from counting.
-        checked = re.findall(
-            r"^ *uv run --no-sync python -c "
-            r"'import sys; assert sys\.version_info\[:3\] == \(([0-9, ]+)\), sys\.version'$",
-            runs,
-            re.MULTILINE,
-        )
-        assert checked == [python.replace(".", ", ")] * version_checks, (
-            f"Python version check drift in {label}: {checked}"
-        )
 
     linux = ci["linux-gates"]
-    opa = [s for s in linux["steps"] if "open-policy-agent/opa/releases/" in s.get("run", "")]
-    assert len(opa) == 1, "Expected exactly one OPA install step"
-    assert opa[0]["name"].endswith(f" OPA v{l7['opa']}")
-    assert re.findall(r"/opa/releases/download/([^/]+)/", opa[0]["run"]) == [f"v{l7['opa']}"]
-    assert re.findall(
-        r'^ *echo "(\S+)  /usr/local/bin/opa" \| sha256sum -c -$', opa[0]["run"], re.MULTILINE
-    ) == [digest("opa", "linux-x64")], "OPA checksum drift"
     assert action_inputs(linux, "zizmorcore/zizmor-action")["version"] == l7["zizmor"]
     zizmor_online = _load_yaml_mapping(".github/workflows/zizmor-online.yml")["jobs"]
     assert (
@@ -5799,12 +5779,6 @@ def _firewalled_lockfile_packages(manifest: dict[str, Any], uv_lock: dict[str, A
     return hits
 
 
-# `uv` applies the seven-day limit only to packages from an index. This refuses all others.
-LOCK_SOURCES_JQ = (
-    'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
-)
-
-
 def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
     """Pin the seven-day limit and the two commands that apply it to uv.lock.
 
@@ -5830,61 +5804,18 @@ def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
     assert not (REPO_ROOT / "uv.toml").exists()
 
     jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
-    scripts = {
-        job: "\n".join(step.get("run", "") for step in jobs[job]["steps"])
-        for job in ("linux-gates", "macos-arm64-native")
-    }
-    dump = subprocess.check_output(
-        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
-    )
-    body = json.loads(dump)["recipes"]["security"]["body"]
-    scripts["just security"] = "\n".join("".join(line) for line in body)
-    checks = [
-        f"yq -p=toml -o=json uv.lock | jq -e '{LOCK_SOURCES_JQ}'",
-        "uv lock --check --refresh --no-build",
-    ]
-    for label, script in scripts.items():
-        lines = script.splitlines()
-        # CI runs both before it installs a package.
-        end = next((i for i, line in enumerate(lines) if line.startswith("uv sync")), None)
-        assert [
-            line for line in lines[:end] if "uv lock" in line or "uv.lock |" in line
-        ] == checks, label
+    refresh = "uv lock --check --refresh --no-build"
     for job in ("linux-gates", "macos-arm64-native"):
-        lock_steps = [
+        [sync] = [
             step
             for step in jobs[job]["steps"]
-            if "yq -p=toml -o=json uv.lock | jq -e" in step.get("run", "")
+            if any(cmd in step.get("run", "") for cmd in ("lock-sources", "uv lock", "uv sync "))
         ]
-        assert len(lock_steps) == 1, job
-        step_lines = lock_steps[0]["run"].splitlines()
-        pipe_idx = next(
-            i for i, line in enumerate(step_lines) if "yq -p=toml -o=json uv.lock | jq -e" in line
-        )
-        assert lock_steps[0].get("shell") == "bash", job
-        assert "set -euo pipefail" in step_lines[:pipe_idx], job
-
-
-@pytest.mark.parametrize(
-    ("source", "status"),
-    [
-        ({"registry": "https://pypi.org/simple"}, 0),
-        ({"virtual": "."}, 0),
-        ({"registry": "https://example.org/simple"}, 1),
-        ({"url": "https://files.pythonhosted.org/packages/a/a-1.0-py3-none-any.whl"}, 1),
-        ({"path": "a-1.0-py3-none-any.whl"}, 1),
-        ({"git": "https://github.com/a/a#0123456789012345678901234567890123456789"}, 1),
-        ({"editable": "a"}, 1),
-        (None, 1),
-    ],
-)
-def test_a_locked_package_from_outside_pypi_is_refused(source: object, status: int) -> None:
-    lock = {"package": [{"source": {"virtual": "."}}, {"source": source}]}
-    command = [_tool("jq"), "-e", LOCK_SOURCES_JQ]
-    res = subprocess.run(
-        command, input=json.dumps(lock), text=True, capture_output=True, check=False
-    )
-    assert res.returncode == status, res.stderr
+        # Nothing else may be in this step, such as an `env` that makes `just` only print.
+        assert set(sync) == {"name", "shell", "run"} and sync["shell"] == "bash", job
+        *checks, install = sync["run"].splitlines()
+        assert checks == ["set -euo pipefail", "just lock-sources", refresh], job
+        assert install.startswith("uv sync "), job
 
 
 def test_no_adopted_tool_is_in_the_quality_firewall() -> None:

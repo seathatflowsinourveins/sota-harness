@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "2.4.0"
+version: "2.5.0"
 date: 2027-01-01
 evidence_checked_utc: "2027-01-01T05:23:30Z"
 layer: L9
@@ -78,7 +78,7 @@ Custom HTML status dashboards and relaxed documentation builds drift rapidly and
   - **What it refuses although it works:** a page address without `.html`, which GitHub Pages serves, a web address without `https:`, such as `//github.com/`, a short link to another site on the same host, such as `/other/`, and a link that climbs above the web host and back into the site. There may be more cases.
   - **Only in CI:** `just docs` doesn't run the check, and neither does the macOS job. That job installs lychee too, because the contract tests run the script of this step on five small sample pages.
   - **Checksum-locked binary:** `mise.lock` has the SHA-256 checksums of the lychee `0.24.2` archives for `linux-x64` and `macos-arm64`. `mise` compares each archive that it downloads with them, and with `locked = true` it installs nothing that has no entry there. On 2026-12-30, `mise` `2026.12.10` refused both a changed checksum and a missing entry. So the step no longer has to come after every gate. It replaces `lycheeverse/lychee-action`, which downloads the same archive without comparing a checksum. The workflow passes lychee no token.
-  - **What the checksums don't prove:** They don't show who built the archives. GitHub has no attestation for them, so `mise.lock` records no `provenance`. It records `checksum_source = "mise-versions"`, which [means](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md) that `mise lock` took each checksum from the release metadata of that service, without a download. Both were then compared with GitHub's own digests and with the downloaded archives (see the evidence below). GitHub still doesn't mark the release as immutable, so its files can change, but `mise` refuses a changed file. `mise-action` caches installed tools, and `mise` doesn't check a restored cache again (ADR-0001).
+  - **What the checksums don't prove:** They don't show who built the archives. GitHub has no attestation for them, so `mise.lock` records no `provenance`. It records `checksum_source = "mise-versions"`, which [means](https://github.com/jdx/mise/blob/v2026.12.10/docs/dev-tools/mise-lock.md) that `mise lock` took each checksum from the release metadata of that service, without a download. Both were then compared with GitHub's own digests and with the downloaded archives (see the evidence below). GitHub still doesn't mark the release as immutable, so its files can change, but `mise` refuses a changed file. Only the macOS job caches these tools. `mise` doesn't check a restored cache again (ADR-0001).
 - **Tracked Candidates (Not Adopted Yet):** `langfuse/langfuse`, `Arize-ai/phoenix`. Both overlap with MLflow, so one of them would have to replace it (Delete-to-Add).
 - **Rejected:** `mkdocs`, `mkdocs-material`, `streamlit`, `dash`, custom HTML/JS dashboards, `podman`, `podman-compose`, `kubernetes-sigs/kind`, `grafana/alloy`, `jaegertracing/jaeger`, `grafana/docker-otel-lgtm`, `wjdp/htmltest`, `raviqqe/muffet`, `raviqqe/muffy`, and `JustinBeckwith/linkinator`.
 

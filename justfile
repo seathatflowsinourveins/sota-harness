@@ -26,11 +26,12 @@ policy:
     SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o cyclonedx-json -q | opa eval --fail --strict-builtin-errors --stdin-input -d policy 'data.sota.sbom.allow = true'
     uv run --no-sync python -E tests/test_gates.py
 
-# The first line refuses a package from a file, a Git repository, or a direct address, because the 7-day limit doesn't
-# apply to those. `--refresh` then compares every file in uv.lock with PyPI and with the limit as of now. Without it,
-# `uv` accepts a release that is too new, another hash, or another download host (ADR-0001).
-security:
-    yq -p=toml -o=json uv.lock | jq -e 'all(.package[].source; . == {registry: "https://pypi.org/simple"} or . == {virtual: "."})'
+# The 7-day limit does not apply to files, Git repositories or direct addresses (ADR-0001).
+lock-sources:
+    yq -p=toml -o=json uv.lock | opa eval --fail --strict-builtin-errors --stdin-input -d policy/sota_lock.rego 'data.sota.lock.allow = true' --format=discard
+
+# Without `--refresh`, uv accepts a release that is too new, another hash or another download host.
+security: lock-sources
     uv lock --check --refresh --no-build
     MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64
     ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .
