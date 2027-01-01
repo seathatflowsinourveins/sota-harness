@@ -3769,7 +3769,9 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
 
 
 @pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
-@pytest.mark.parametrize("kind", ["home", "slash", "config", "link", "dangling", "folder", "pipe"])
+@pytest.mark.parametrize(
+    "kind", ["home", "slash", "dot", "config", "link", "dangling", "folder", "pipe"]
+)
 def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     tmp_path: Path, kind: str, name: str
 ) -> None:
@@ -3779,7 +3781,7 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     for other in EXPECTED_CODEX_PROFILES:
         (dest / f"{other}.config.toml").write_text("mine")
     place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
-    if kind not in {"home", "slash"}:
+    if kind not in {"home", "slash", "dot"}:
         place.unlink(missing_ok=True)
     if kind in {"config", "link", "dangling"}:
         place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
@@ -3788,7 +3790,8 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
         place.mkdir()
     elif kind == "pipe":
         os.mkfifo(place)
-    paths = {"home": tmp_path / "alias", "slash": f"{tmp_path / 'alias'}//"}
+    alias = tmp_path / "alias"
+    paths = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/."}
     env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
 
     def state() -> dict[str, tuple[int, str | None]]:
@@ -3801,7 +3804,7 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode != 0
     assert state() == before
-    assert kind in {"home", "slash", "config"} or str(place) in res.stdout.replace("//", "/")
+    assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
