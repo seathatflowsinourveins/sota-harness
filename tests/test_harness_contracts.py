@@ -3770,18 +3770,20 @@ def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, k
 
 @pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
 @pytest.mark.parametrize(
-    "kind", ["home", "slash", "dot", "config", "link", "dangling", "folder", "pipe"]
+    "kind", ["home", "slash", "dot", "default", "config", "link", "dangling", "folder", "pipe"]
 )
 def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     tmp_path: Path, kind: str, name: str
 ) -> None:
     dest = tmp_path / "codex"
     dest.mkdir()
-    (tmp_path / "alias").symlink_to(dest)
+    alias = tmp_path / (".codex" if kind == "default" else "alias")
+    alias.symlink_to(dest)
+    folders = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/.", "default": ""}
     for other in EXPECTED_CODEX_PROFILES:
         (dest / f"{other}.config.toml").write_text("mine")
     place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
-    if kind not in {"home", "slash", "dot"}:
+    if kind not in folders:
         place.unlink(missing_ok=True)
     if kind in {"config", "link", "dangling"}:
         place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
@@ -3790,9 +3792,7 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
         place.mkdir()
     elif kind == "pipe":
         os.mkfifo(place)
-    alias = tmp_path / "alias"
-    paths = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/."}
-    env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
+    env = {"HOME": str(tmp_path), "CODEX_HOME": str(folders.get(kind, dest))}
 
     def state() -> dict[str, tuple[int, str | None]]:
         return {
@@ -3804,7 +3804,7 @@ def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
     res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
     assert res.returncode != 0
     assert state() == before
-    assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
+    assert str(alias if kind in folders else place) in res.stderr
 
 
 CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")

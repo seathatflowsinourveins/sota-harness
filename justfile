@@ -77,16 +77,11 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
-# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
-# Codex folder is idle. `test -L` follows a link that ends in `/.`, so `cd -L` takes that off.
+# Copies nothing if the folder or a file in it is a link, or if anything else is in the way. `install` replaces a file
+# instead of writing into it, so a hard link to config.toml does no harm. Run this while the Codex folder is idle.
 sync-codex-profiles:
-    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
-    test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
+    uv run --no-sync python -E tests/test_codex_profiles.py
     mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
-    CDPATH= cd -L -- "${CODEX_HOME:-$HOME/.codex}" && test ! -L "$PWD"
-    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -name fast.config.toml -o -name standard.config.toml \
-      -o -name deep.config.toml -o -name adversarial.config.toml \) -print -exec false {} +
     install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
 
 doctor: gateway-validate prek-validate

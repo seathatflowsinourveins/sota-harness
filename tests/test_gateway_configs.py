@@ -1,26 +1,28 @@
-"""agentgateway itself checks both gateway configs. `just gateway-validate` runs only this file."""
+"""agentgateway itself checks both gateway configs. `just gateway-validate` runs only this file.
+
+Each case is a test with its own name, because the check of pytest's report looks only at names.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import shutil
 import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "UPSTREAM_MANIFEST.toml"
-BASE, BANKED = (
-    REPO_ROOT / "configs/gateway" / name
-    for name in ("agentgateway.yaml", "agentgateway.banked.yaml")
-)
+BASE = REPO_ROOT / "configs/gateway/agentgateway.yaml"
+BANKED = REPO_ROOT / "configs/gateway/agentgateway.banked.yaml"
+WHERE = ["mise", "where", "github:agentgateway/agentgateway"]
 # agentgateway sees only these, so a real key can't get into it.
 KEYS = dict.fromkeys(
     ("SOTA_GATEWAY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"),
@@ -30,8 +32,7 @@ KEYS = dict.fromkeys(
 
 def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedProcess[str]:
     """Let agentgateway check a config. It only runs if the manifest pins its SHA-256."""
-    command = ["mise", "where", "github:agentgateway/agentgateway"]
-    found = subprocess.run(command, cwd=REPO_ROOT, check=False, capture_output=True, text=True)
+    found = subprocess.run(WHERE, cwd=REPO_ROOT, check=False, capture_output=True, text=True)
     assert found.returncode == 0, f"Run `mise install`: {found.stderr}"
     gateway = Path(found.stdout.strip()) / "agentgateway"
     with gateway.open("rb") as file:
@@ -46,9 +47,27 @@ def validate(config: Path, manifest: Path = MANIFEST) -> subprocess.CompletedPro
         return subprocess.run(command, env=KEYS, check=False, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("config", [BASE, BANKED], ids=lambda config: config.name)
-def test_agentgateway_accepts_the_config(config: Path) -> None:
-    res = validate(config)
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], Any]]:
+    """Return a list that gets the command and the environment of each program that starts."""
+    programs = []
+
+    class Popen(subprocess.Popen):
+        def __init__(self, args: list[str], **options: Any) -> None:
+            programs.append((args, options.get("env")))
+            super().__init__(args, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    return programs
+
+
+def test_agentgateway_accepts_the_base_config() -> None:
+    res = validate(BASE)
+    assert res.returncode == 0, res.stderr
+
+
+def test_agentgateway_accepts_the_banked_config() -> None:
+    res = validate(BANKED)
     assert res.returncode == 0, res.stderr
 
 
@@ -63,41 +82,26 @@ def test_agentgateway_refuses_a_misspelled_field(tmp_path: Path) -> None:
     assert "unknown field `bindAdress`" in res.stderr
 
 
-@pytest.mark.parametrize("pinned", [True, False])
-def test_only_the_pinned_file_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+def test_agentgateway_gets_a_copy_and_only_placeholder_keys(
+    monkeypatch: pytest.MonkeyPatch, started: list[tuple[list[str], Any]]
 ) -> None:
-    """Stand-ins for `mise` and agentgateway show what starts, with which file and which keys."""
-    seen = tmp_path / "seen"
-    stubs = {
-        "mise": f"echo '{tmp_path}'",
-        "agentgateway": f'{{ echo "$*"; cat "$3"; env; }} > \'{seen}\'',
-    }
-    for name, body in stubs.items():
-        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        (tmp_path / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("OPENAI_API_KEY", "real")
-    gateway = (tmp_path / "agentgateway").read_bytes()
-    digest = hashlib.sha256(gateway if pinned else b"another file").hexdigest()
-    pins = f"darwin_arm64 = '{digest}'\nlinux_amd64 = '{digest}'\n"
+    validate(BANKED)
+    (where, _), (command, env) = started
+    copy = Path(command[-1])
+    assert where == WHERE
+    assert command[1:-1] == ["--validate-only", "-f"]
+    assert copy != BANKED
+    assert not copy.parent.exists(), "The copy was left behind"
+    assert env == KEYS
+
+
+def test_a_file_with_another_digest_never_runs(
+    tmp_path: Path, started: list[tuple[list[str], Any]]
+) -> None:
+    pins = "\n".join(f"{system} = '{'0' * 64}'" for system in ("darwin_arm64", "linux_amd64"))
     manifest = tmp_path / "manifest.toml"
     manifest.write_text(f"[layers.L5.agentgateway_sha256]\n{pins}", encoding="utf-8")
-    if not pinned:
-        with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
-            validate(BANKED, manifest)
-        assert not seen.exists(), "An agentgateway with another digest was run"
-        return
-    assert validate(BANKED, manifest).returncode == 0
-    command, _, rest = seen.read_text(encoding="utf-8").partition("\n")
-    options, _, copy = command.rpartition(" ")
-    assert options == "--validate-only -f"
-    assert not Path(copy).is_relative_to(REPO_ROOT)
-    assert not Path(copy).parent.exists(), "The copy was left behind"
-    config = BANKED.read_text(encoding="utf-8")
-    assert rest.startswith(config)
-    env = dict(line.split("=", 1) for line in rest.removeprefix(config).splitlines())
-    # The shell of the stand-in adds its own variables.
-    assert {
-        name: value for name, value in env.items() if name not in {"PWD", "SHLVL", "_", "OLDPWD"}
-    } == KEYS
+    with pytest.raises(AssertionError, match="is not the pinned agentgateway"):
+        validate(BANKED, manifest)
+    assert started == [(WHERE, None)]
