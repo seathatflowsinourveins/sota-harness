@@ -1,6 +1,7 @@
 [Unit]
 Description=sota-harness Loopback Banked-API Gateway (agentgateway v1.9.0, 0% OAuth)
 After=network.target
+StartLimitIntervalSec=infinity
 
 [Service]
 Type=simple

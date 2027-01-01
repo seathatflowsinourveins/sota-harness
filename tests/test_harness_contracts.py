@@ -3630,7 +3630,7 @@ def test_systemd_gateway_unit_contract() -> None:
     version = layers["L5"]["agentgateway_version"]
     description, *unit = sections["[Unit]"]
     assert description.startswith("Description=") and f"(agentgateway v{version}, " in description
-    assert unit == ["After=network.target"]
+    assert unit == ["After=network.target", "StartLimitIntervalSec=infinity"]
     assert sections["[Install]"] == ["WantedBy=default.target"]
     just, yq, fnox = (
         f"%h/.local/share/mise/installs/{tool}/{layers['L0']['pins'][tool]}/{tool}"
