@@ -34,7 +34,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE l10_owner REVOKE EXECUTE ON FUNCTIONS FROM PUB
 ALTER ROLE grafana_ro SET temp_file_limit = '1GB';
 -- Defaults only: a visitor can store other ones for grafana_ro, change its secret, and use DROP OWNED to remove its
 -- SELECT on tables that l10_owner creates later. That can lock Grafana out, but gives no right to change data.
--- ADR-0009 has the commands that restore the role.
 ALTER ROLE grafana_ro SET default_transaction_read_only = on;
 ALTER ROLE grafana_ro SET statement_timeout = '30s';
 -- No TCP login as the superuser after this. The image trusts the Unix socket.
