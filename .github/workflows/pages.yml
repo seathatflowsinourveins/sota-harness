@@ -41,7 +41,7 @@ jobs:
       - name: Set up locked Python via mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: "2026.12.17"
+          version: "2026.12.18"
           install_args: "python"
 
       - name: Sync locked dev environment

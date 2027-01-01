@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "2.7.0"
+version: "2.8.0"
 date: 2027-01-01
-evidence_checked_utc: "2027-01-01T00:32:40Z"
+evidence_checked_utc: "2027-01-01T10:49:15Z"
 layer: L0
 ---
 
@@ -23,7 +23,7 @@ Prior foundation repositories accumulated thousands of lines of custom Python va
 
 Adopt a strictly declarative `L0` foundation powered solely by verified, actively maintained upstream tools:
 
-- **`mise` (`2026.12.17` CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
+- **`mise` (`2026.12.18` CI pin / `mise.toml` pinned CLIs)** for cross-platform tool installation, with per-platform checksums (`linux-x64`, `macos-arm64`) recorded in `mise.lock`.
   - `mise lock --check` is an [offline check](https://github.com/jdx/mise/blob/v2026.12.17/docs/dev-tools/mise-lock.md) that `mise.lock` has an entry with a checksum for every tool request in `mise.toml` on both platforms. It downloads nothing and does not verify any artifact digest. It matches an entry by its `specifiers`, so it accepts a locked `version` that differs from the pin (ADR-0007). Its documentation says that it also refuses a missing URL and a malformed checksum, but in a test `mise` `2026.12.10` and `2026.12.17` both accepted `uv` without its URL and with a truncated digest. The contract tests check that every `mise.lock` entry has a well-formed `sha256:` checksum (64 hex digits) and compare selected workflow tool checksums against `mise.lock`, without verifying digests against upstream artifacts.
   - Artifact digests are verified against `mise.lock` when a tool is downloaded and installed (`mise install --locked`, or `locked = true` as here). `mise` does not check tools that are [already on disk](https://github.com/jdx/mise/blob/v2026.12.17/docs/dev-tools/mise-lock.md#L1107-L1109), unless the experimental `verify_installs` is on. It is off by default and not set here. And `mise-action` [caches installed tools by default](https://github.com/jdx/mise/blob/v2026.12.17/docs/continuous-integration.md). So a CI job that restores this cache trusts it as is.
   - **Who built the file (since 2026-12-31 UTC):** With [`locked_verify_provenance = true`](https://github.com/jdx/mise/blob/v2026.12.17/settings.toml), `mise install` also checks the signed proof of who built it: a GitHub attestation or a Sigstore signature. It asks [its own mirror](https://github.com/jdx/mise/blob/v2026.12.17/settings.toml#L5556-L5585) for the attestations first, but the mirror can't forge one, because they are signed. This covers the 11 tools whose lock entry records a provenance. In a test, `mise` `2026.12.10` installed a fake `actionlint` from another address, because its checksum was in the lock file. With the setting it refused.
@@ -62,6 +62,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified, activel
 - **Updated 2026-12-28 UTC:** Bumped `prek` `0.6.1` -> `0.6.2` after its `2026-12-28T05:40:05Z` 7-day cooldown completed (`0` GitHub advisories; verified live with `mise lock --check`, `prek --version`, `prek validate-config`, and full `just check`).
 - **Updated 2026-12-31 UTC:** Moved Python `3.13.18` -> `3.14.11`. No package in `uv.lock` changes its version, and all 138 have a wheel for `3.14` on both platforms. Only `zipfile-zstd` leaves, because `inspect-ai` needs it [only below `3.14`](https://github.com/UKGovernmentBEIS/inspect_ai/blob/0.3.298/pyproject.toml#L207).
 - **Updated 2026-12-31 UTC:** Bumped the `mise` CI pin `2026.12.10` -> `2026.12.17` after its `2026-12-31T22:37:48Z` 7-day cooldown completed, so it needs no exemption. It fixes two advisories (see the evidence below). On `macos-arm64`, the tests above with a damaged `uv` entry and with fake `actionlint`, `gitleaks`, `just`, `quint`, and `fnox` files were repeated with both versions, and the results were the same.
+- **Updated 2027-01-01 UTC:** Bumped the `mise` CI pin `2026.12.17` -> `2026.12.18` after its `2027-01-01T10:46:39Z` 7-day cooldown completed (`0` new advisories; `immutable: true`), and refreshed the one cooled PyPI package in `uv.lock` (`markdown` `3.11.4` -> `3.11.5`, `BSD-3-Clause`, cooled `2027-01-01T01:29:02Z`).
 
 ## Consequences
 
@@ -70,13 +71,13 @@ Adopt a strictly declarative `L0` foundation powered solely by verified, activel
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was read again at that time or later that day. A row that was added or changed after that day has a later check date, given in the next sentence or in the row itself. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, and the Python and `mise` rows below were re-checked on 2026-12-31 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
+Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was read again at that time or later that day. A row that was added or changed after that day has a later check date, given in the next sentence or in the row itself. The `fnox` rows below were re-checked on 2026-12-26 UTC, the `just` rows below were re-checked on 2026-12-27 UTC, the `prek` rows below were re-checked on 2026-12-28 UTC, the Python rows below were re-checked on 2026-12-31 UTC, and the `mise` row below was re-checked on 2027-01-01 UTC. The archive status, dates, and star counts in `[quality_maintenance_firewall]` were read through the GitHub GraphQL API at 2026-12-30T09:05:15Z. Licenses are the SPDX identifiers GitHub reports unless noted. Publish times are `published_at` from the GitHub API. "Cooled" is that time plus the 7 days of the Lockfiles-7d policy.
 
 **Adopted tools.** Every pin is cooled.
 
 | Upstream | License | Version | Published (UTC) | Cooled (UTC) | Proof / status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.17) | MIT | `2026.12.17` | 2026-12-24T22:37:48Z | 2026-12-31T22:37:48Z | Pinned in both CI jobs, the Pages build, and the Trivy image scan. The release is immutable (`immutable: true`). No published advisory covers it, and it fixes two, see below. Unlike `2026.12.10`, it has [`registry/arbitre.toml`](https://github.com/jdx/mise/blob/v2026.12.17/registry/arbitre.toml), which came with `2026.12.11` and starts at `3.0.0` since `2026.12.17` (ADR-0007). |
+| [jdx/mise](https://github.com/jdx/mise/releases/tag/v2026.12.18) | MIT | `2026.12.18` | 2026-12-25T10:46:39Z | 2027-01-01T10:46:39Z | Pinned in both CI jobs, the Pages build, and the Trivy image scan. The release is immutable (`immutable: true`). No new published advisory covers it; adds zero-config `mise upgrade --pr`, monorepo/skills/Nix improvements, and retains `registry/arbitre.toml` (ADR-0007). |
 | [astral-sh/uv](https://github.com/astral-sh/uv/releases/tag/0.14.0) | MIT OR Apache-2.0 | `0.14.0` | 2026-12-17T22:59:47Z | 2026-12-24T22:59:47Z | Latest release. License from its [`Cargo.toml`](https://github.com/astral-sh/uv/blob/0.14.0/Cargo.toml). The `setup-uv` checksums match `mise.lock`. |
 | [jdx/fnox](https://github.com/jdx/fnox/releases/tag/v1.54.0) | MIT | `1.54.0` | 2026-12-19T00:22:42Z | 2026-12-26T00:22:42Z | No published advisory (`0` GitHub advisories, `0` OSV entries); adds `sandbox_readable`, optional worktree daemon-cache sharing, and `fnox set` metadata flags. |
 | [FiloSottile/age](https://github.com/FiloSottile/age/releases/tag/v1.4.0) | BSD-3-Clause | `1.4.0` | 2026-12-01T14:22:08Z | 2026-12-08T14:22:08Z | Latest release. `age-keygen` defaults to post-quantum keys. |
@@ -89,10 +90,10 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 - Checked 2026-12-31T00:25:16Z: A `uv` maintainer [proposes](https://github.com/astral-sh/uv/issues/21484#issuecomment-5567957114) `uv lock --check --refresh --no-build` against forged lockfiles, and the [`uv` docs](https://github.com/astral-sh/uv/blob/0.14.0/docs/concepts/resolution.md#dependency-cooldowns) say that `--refresh` moves a relative cutoff. Tested with `uv` `0.14.0` on copies of this `uv.lock`. Ten forged copies had a release that was 5.9 days old with its real date, with an older date, or with no date, another hash, another download host, another index, a direct address, or an extra package in one of three places. The plain check accepted all ten, and the refreshed one refused all ten and accepted the original. It also accepted `anyio` `4.17.0`, one day old, when `[tool.uv.sources]` named its direct address, and refused the same version from PyPI. None of the 140 packages has files that were uploaded more than 79 minutes apart.
 - Licenses use the identifiers of the [SPDX License List](https://spdx.org/licenses/). They are recorded for provenance only, and none of them decides a row.
 
-**`mise` itself.** `mise.lock` has no entry for `mise`. GitHub's asset digests of `v2026.12.17` equal the entries in its [`SHASUMS256.txt`](https://github.com/jdx/mise/releases/download/v2026.12.17/SHASUMS256.txt):
+**`mise` itself.** `mise.lock` has no entry for `mise`. GitHub's asset digests of `v2026.12.18` equal the entries in its [`SHASUMS256.txt`](https://github.com/jdx/mise/releases/download/v2026.12.18/SHASUMS256.txt):
 
-- `mise-v2026.12.17-linux-x64.tar.gz`: `sha256:1329f4460fb0b3cb086a9ed41d638bc962061e2830371bbc2d3e2e9828c12da6`
-- `mise-v2026.12.17-macos-arm64.tar.gz`: `sha256:724274b42e33c104086a3c8b887f2272e6ed2e0deff399b8dab142645e808e4b`
+- `mise-v2026.12.18-linux-x64.tar.gz`: `sha256:242c1857896a8784cc23591a21edbd31cfe868e362946e01e5afee5106bb7b23`
+- `mise-v2026.12.18-macos-arm64.tar.gz`: `sha256:f150c7a0dd4ae3fe45515fc341afba7bd783990e71a72323e80db7bd8e481e33`
 
 **Locked artifacts.** `mise.lock` has these digests, and each one equals the asset digest that the GitHub API reports. Provenance is what `mise lock --check` reports for the entry. For `fnox`, the entry also names the signer that `mise` [expects](https://github.com/jdx/mise/blob/v2026.12.17/docs/dev-tools/mise-lock-reference.md), but that is not recorded provenance. `locked_verify_provenance` makes `mise` check it at every install.
 
@@ -123,9 +124,8 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 | Release | License | Published (UTC) | Cooled (UTC) | Decision |
 | :--- | :--- | :--- | :--- | :--- |
 | [fnox 1.55.0](https://github.com/jdx/fnox/releases/tag/v1.55.0) | MIT | 2026-12-25T17:19:41Z | 2027-01-01T17:19:41Z | Wait. No published advisory; blocks macOS login Keychain under `fnox proxy run --sandbox` by default and fixes provider/daemon bugs. |
-| [mise 2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18) | MIT | 2026-12-25T10:46:39Z | 2027-01-01T10:46:39Z | Wait. Checked 2026-12-31 UTC (`published_at + 604800s`). |
-| [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2026-12-31 UTC (`published_at + 604800s`). |
-| [mise 2026.12.23](https://github.com/jdx/mise/releases/tag/v2026.12.23) | MIT | 2026-12-31T12:50:54Z | 2027-01-07T12:50:54Z | Wait. Latest release on 2026-12-31 UTC. `2026.12.20` to `2026.12.22` are not cooled either. |
+| [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2027-01-01 UTC (`published_at + 604800s`). |
+| [mise 2026.12.23](https://github.com/jdx/mise/releases/tag/v2026.12.23) | MIT | 2026-12-31T12:50:54Z | 2027-01-07T12:50:54Z | Wait. Latest release on 2027-01-01 UTC. `2026.12.20` to `2026.12.22` are not cooled either. |
 
 **2026 Toolchain Primary-Source Falsification Table.** These are the `rejected` entries of `[layers.L0]`. No row is a license finding.
 
