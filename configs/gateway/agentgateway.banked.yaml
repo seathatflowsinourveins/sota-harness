@@ -1,11 +1,11 @@
-# Loopback-only agentgateway v1.8.1 config for banked API keys (0% consumer OAuth permitted).
+# Loopback-only agentgateway v1.9.0 config for banked API keys (0% consumer OAuth permitted).
 # Never start it from this path: `agentgateway -f` writes config.session.key into the file.
 # Run `just gateway-validate`, then start it through configs/systemd/sota-agentgateway.service (ADR-0005).
 # Its copy is read-only, so the gateway can't change it. LLM callers must send
 # `Authorization: Bearer <SOTA_GATEWAY_API_KEY>` and no key in any other place.
 config:
   enableIpv6: false
-  # Off, because an open admin port has no login and shows the headers of passing requests, keys included.
+  # Keep the unauthenticated admin API off (ADR-0005).
   adminAddr: "off"
   statsAddr: "127.0.0.1:15020"
   readinessAddr: "127.0.0.1:15021"
@@ -87,9 +87,7 @@ llm:
         - allow: 'request.method == "GET" && request.path == "/v1/models"'
         # An empty key would otherwise accept an empty bearer token over HTTP/2.
         - require: 'apiKey.key.unredacted().trim() != ""'
-        # The gateway takes only the bearer key off a request. A key in one of these headers would go on to the
-        # provider, so such a request is refused, whatever the valid UTF-8 value (on 1.8.1, invalid UTF-8 hides the
-        # header from CEL; see GHSA-p599-486r-7964 in ADR-0005).
+        # Refuse a second key even in a header with invalid UTF-8 (GHSA-p599-486r-7964, ADR-0005).
         - require: '!["x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"].exists(name, name in request.headers)'
         # The reply to a background request comes before the work is done, so it has no usage to count.
         - require: 'default(llmRequest.background, false) == false'

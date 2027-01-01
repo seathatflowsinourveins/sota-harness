@@ -10,7 +10,6 @@ import ast
 import os
 import subprocess
 import sys
-import tempfile
 from contextlib import nullcontext
 from pathlib import Path
 from xml.etree import ElementTree
@@ -27,13 +26,6 @@ def _reviewed_skips() -> set[str]:
     skips = {"tests.test_harness_contracts.test_promptfoo_replay_native"}
     if sys.platform != "darwin":
         skips.add("tests.test_tunnel_and_workflow_contracts.test_tunnel_template_passes_plutil")
-    # Some sandboxes and filesystems drop the setuid bit that two cases need.
-    with tempfile.NamedTemporaryFile() as file:
-        Path(file.name).chmod(0o4400)
-        if not Path(file.name).stat().st_mode & 0o4000:
-            test = "test_gateway_validate_runtime_refuses_before_running"
-            cases = ("bin-setuid", "config-setuid")
-            skips |= {f"tests.test_harness_contracts.{test}[{case}]" for case in cases}
     return skips
 
 

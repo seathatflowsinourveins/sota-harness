@@ -36,7 +36,8 @@ codex_profiles = { fast = "low", standard = "medium", deep = "high", adversarial
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
-pins = { mise = "2026.12.18", uv = "0.14.0", fnox = "1.54.0", age = "1.4.0", prek = "0.6.2", just = "1.60.0", yq = "4.55.1" }
+pins = { mise = "2026.12.18", uv = "0.14.0", fnox = "1.58.0", age = "1.4.0", prek = "0.6.2", just = "1.60.0", yq = "4.55.1" }
+fnox_security_patch_exemption = { version = "1.58.0", published_utc = "2026-12-29T18:56:42Z", cooldown_complete_utc = "2027-01-05T18:56:42Z", ghsas_fixed = ["GHSA-7rqj-67hh-cpf9"] }
 license_notes = { just = { spdx = "CC0-1.0", note = "public_domain_dedication_provenance_only" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
 
@@ -64,15 +65,21 @@ pins = { pydantic_ai_slim = "2.84.0", dbos = "3.9.0" }
 candidates_not_adopted = ["google/adk-python", "temporalio/temporal", "restatedev/restate", "OpenHands/OpenHands", "openai/symphony", "pydantic-ai-pax"]
 rejected = ["langchain", "langgraph", "crewai", "autogen", "semantic-kernel"]
 
+# ADR-0004. published_utc is the wheel upload at uv.lock precision. The source archive came last.
+[layers.L3_L4.uv_security_patch_exemption]
+httpcore2 = { version = "2.18.4", advisory = "CVE-2026-161138", published_utc = "2026-12-28T18:10:04.657Z", sdist_utc = "2026-12-28T18:10:07.439Z", cutoff_utc = "2026-12-28T18:10:08Z", cooldown_complete_utc = "2027-01-04T18:10:08Z" }
+httpx2 = { version = "2.18.4", advisory = "CVE-2026-161138", published_utc = "2026-12-28T18:10:06.004Z", sdist_utc = "2026-12-28T18:10:08.493Z", cutoff_utc = "2026-12-28T18:10:09Z", cooldown_complete_utc = "2027-01-04T18:10:09Z" }
+
 [layers.L5]
 name = "Protocols, MCP & Loopback Gateways"
 adr = "ADR-0005"
 winners = ["modelcontextprotocol/python-sdk", "modelcontextprotocol/typescript-sdk", "agentgateway/agentgateway"]
 pins = { mcp = "2.4.1" }
-agentgateway_version = "1.8.1"
-agentgateway_sha256 = { darwin_arm64 = "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945", linux_amd64 = "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191" }
+agentgateway_version = "1.9.0"
+agentgateway_security_patch_exemption = { version = "1.9.0", published_utc = "2026-12-30T18:16:21Z", cooldown_complete_utc = "2027-01-06T18:16:21Z", ghsas_fixed = ["GHSA-p599-486r-7964", "GHSA-4vgj-v936-6fc8", "GHSA-whx2-22m8-f79h", "GHSA-63x3-fjm6-xf2h", "GHSA-8x46-3gfc-q3r7", "GHSA-fxw6-5qrw-g5f9"] }
+agentgateway_sha256 = { darwin_arm64 = "23b1e6a07c984ab6f1b3dd1ddc51fd14083998b9c08f36c059225e57f457ca2a", linux_amd64 = "7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c" }
 gateway_bind = "127.0.0.1:20128"
-gateway_admin_addr = "off" # An open admin port has no login and shows the keys of passing requests.
+gateway_admin_addr = "off" # Keep the unauthenticated admin API off (ADR-0005).
 gateway_stats_readiness_addrs = ["127.0.0.1:15020", "127.0.0.1:15021"]
 gateway_tracing_addr = "127.0.0.1:4318" # Where the banked config sends its traces: the OTLP/HTTP port of the L9 collector. The base config sends none.
 oauth_on_gateway_permitted = false

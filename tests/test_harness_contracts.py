@@ -967,8 +967,8 @@ VALIDATE_RUNTIME_ENV = {
 # A /bin/sh stub may set these for itself; `env -i` passes none of them.
 SHELL_OWN_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
 EXPECTED_AGENTGATEWAY_SHA256 = {
-    "darwin_arm64": "90351959e1d9ebf8f78eec915ea15100ef1d90eac2cbae5bb764e55aba5ce945",
-    "linux_amd64": "69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191",
+    "darwin_arm64": "23b1e6a07c984ab6f1b3dd1ddc51fd14083998b9c08f36c059225e57f457ca2a",
+    "linux_amd64": "7116cbf0095f142ed3c614aea80fb6738c917097038282fc30b0e30654d7c72c",
 }
 EXPECTED_FLEET_BOT_COUNTS = {
     "target_ecosystem_front_door_bots": 0,
@@ -3567,95 +3567,6 @@ def test_embedding_digests_match_the_adr() -> None:
         assert re.search(rf"manifests/{tag}\) `sha256:{digest}`", adr), tag
 
 
-def _run_gateway_validate_runtime(
-    tmp_path: Path, exit_code: int = 0, case: str = "valid"
-) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    """Run the recipe on staged copies. The fake gateway records its arguments and environment."""
-    calls = tmp_path / "calls"
-    calls.mkdir()
-    runtime = tmp_path / "run time"
-    runtime.mkdir()
-    gateway, config = runtime / "agentgateway", runtime / Path(BANKED_GATEWAY).name
-    # Values are recorded only for the fixed names, so a regression cannot write secrets to disk.
-    fixed = "|".join(VALIDATE_RUNTIME_ENV)
-    gateway.write_text(
-        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{calls}/args'\n"
-        f"env | cut -d= -f1 > '{calls}/names'\n"
-        f"env | grep -E '^({fixed})=' > '{calls}/values'\nexit {exit_code}\n",
-        encoding="utf-8",
-    )
-    digest = hashlib.sha256(gateway.read_bytes()).hexdigest()
-    shutil.copyfile(REPO_ROOT / BANKED_GATEWAY, config)
-    if case == "digest":
-        digest = "0" * 64
-    elif case == "drift":
-        config.write_text(config.read_text(encoding="utf-8") + "# drift\n", encoding="utf-8")
-    gateway.chmod({"bin-mode": 0o755, "bin-setuid": 0o4500}.get(case, 0o500))
-    config.chmod({"config-mode": 0o644, "config-setuid": 0o4400}.get(case, 0o400))
-    if case in {"bin-setuid", "config-setuid"}:
-        path = gateway if case == "bin-setuid" else config
-        if not path.stat().st_mode & 0o4000:
-            pytest.skip("this filesystem drops the setuid bit")
-    if case in {"bin-link", "config-link"}:
-        path = gateway if case == "bin-link" else config
-        path.symlink_to(path.rename(tmp_path / "target"))
-    key = {"darwin": "darwin_arm64", "linux": "linux_amd64"}[sys.platform]
-    query = f"-r .layers.L5.agentgateway_sha256.{key} UPSTREAM_MANIFEST.toml"
-    # The recipe must use the yq passed to it, not the first one in PATH.
-    stubs = {"yq": "exit 1"}
-    pinned_yq = tmp_path / "pinned yq"
-    pinned_yq.write_text(f"#!/bin/sh\n[ \"$*\" = '{query}' ] && echo {digest}\n", encoding="utf-8")
-    pinned_yq.chmod(0o755)
-    hostile = dict.fromkeys(VALIDATE_RUNTIME_ENV.keys() - {"PATH"}, "inherited")
-    env = {**HOSTILE_EVAL_ENV, **hostile, "ADMIN_ADDR": "192.0.2.1:15000"}
-    binary = os.path.relpath(gateway, REPO_ROOT) if case == "relative" else str(gateway)
-    args = (binary, str(config), str(pinned_yq))
-    res = _run_just_with_stubs("gateway-validate-runtime", tmp_path, stubs, env, *args)
-    return res, calls, config
-
-
-def test_gateway_validate_runtime_isolates_the_staged_binary(tmp_path: Path) -> None:
-    res, calls, config = _run_gateway_validate_runtime(tmp_path)
-    assert res.returncode == 0, res.stderr
-    args = (calls / "args").read_text(encoding="utf-8").splitlines()
-    assert args == ["--validate-only", "-f", str(config)]
-    names = set((calls / "names").read_text(encoding="utf-8").splitlines()) - SHELL_OWN_NAMES
-    assert names == set(VALIDATE_RUNTIME_ENV)
-    assert set((calls / "values").read_text(encoding="utf-8").splitlines()) == {
-        f"{name}={value}" for name, value in VALIDATE_RUNTIME_ENV.items()
-    }
-
-
-@pytest.mark.parametrize(
-    ("case", "reason"),
-    [
-        ("bin-mode", "binary mode must be 500, got 755"),
-        ("config-mode", "config mode must be 400, got 644"),
-        # tests/test_report.py names these two cases.
-        pytest.param("bin-setuid", "binary mode must be 500, got 4500", id="bin-setuid"),
-        pytest.param("config-setuid", "config mode must be 400, got 4400", id="config-setuid"),
-        ("bin-link", "binary is a link"),
-        ("config-link", "config is a link"),
-        ("digest", "agentgateway SHA-256 mismatch"),
-        ("drift", "config differs from the tracked banked config"),
-        ("relative", "binary path must be absolute"),
-    ],
-)
-def test_gateway_validate_runtime_refuses_before_running(
-    tmp_path: Path, case: str, reason: str
-) -> None:
-    res, calls, _ = _run_gateway_validate_runtime(tmp_path, case=case)
-    assert res.returncode != 0
-    assert reason in res.stderr
-    assert list(calls.iterdir()) == [], "The gateway binary ran before every check passed"
-
-
-def test_gateway_validate_runtime_keeps_the_exit_code(tmp_path: Path) -> None:
-    res, calls, _ = _run_gateway_validate_runtime(tmp_path, exit_code=7)
-    assert res.returncode == 7, res.stderr
-    assert (calls / "args").exists()
-
-
 def test_gateway_validate_keys_refuses_a_missing_or_blank_key(tmp_path: Path) -> None:
     names = sorted(VALIDATE_RUNTIME_ENV.keys() - {"PATH"})
     stubs = {
@@ -3725,6 +3636,10 @@ def test_systemd_gateway_unit_contract() -> None:
         f"%h/.local/share/mise/installs/{tool}/{layers['L0']['pins'][tool]}/{tool}"
         for tool in ("just", "yq", "fnox")
     )
+    installed = (
+        f"%h/.local/share/mise/installs/github-agentgateway-agentgateway/{version}/agentgateway"
+    )
+    placeholders = " ".join(f"{key}={value}" for key, value in VALIDATE_RUNTIME_ENV.items())
     repo, runtime = "%h/sota-harness", "%t/sota-agentgateway"
     binary, config = f"{runtime}/agentgateway", f"{runtime}/agentgateway.banked.yaml"
     keys = "SOTA_GATEWAY_API_KEY,OPENAI_API_KEY,ANTHROPIC_API_KEY,GEMINI_API_KEY"
@@ -3744,10 +3659,10 @@ def test_systemd_gateway_unit_contract() -> None:
         "UnsetEnvironment=JUST_DRY_RUN ADMIN_ADDR STATS_ADDR READINESS_ADDR "
         "HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy",
         f"ExecStartPre=/usr/bin/rm -f {binary} {config}",
-        f"ExecStartPre=/usr/bin/install -m 0500 %h/.local/bin/agentgateway {binary}",
+        f"ExecStartPre=/usr/bin/install -m 0500 {installed} {binary}",
         f"ExecStartPre=/usr/bin/install -m 0400 {repo}/{BANKED_GATEWAY} {config}",
-        f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
-        f"gateway-validate-runtime {binary} {config} {yq}",
+        f"ExecStartPre=/usr/bin/env -i {placeholders} {binary} --validate-only -f {config}",
+        "# The fnox security exemption ends at 2027-01-05T18:56:42Z (ADR-0001).",
         f"ExecStartPre={clean_env} {just} --justfile {repo}/justfile --working-directory {repo} "
         f"gateway-validate-keys {fnox} {yq}",
         f"ExecStart={clean_env} NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 {fnox} "
@@ -3773,17 +3688,8 @@ def _gateway_unit_command(word: str, tmp_path: Path) -> tuple[list[str], Path]:
     return argv, path
 
 
-@pytest.mark.parametrize(
-    ("recipe", "reason"),
-    [
-        ("gateway-validate-runtime", "binary is a link, missing, or not a regular file: {}"),
-        ("gateway-validate-keys", "{}"),
-    ],
-    ids=["runtime", "keys"],
-)
-def test_systemd_unit_validation_ignores_an_inherited_dry_run(
-    tmp_path: Path, recipe: str, reason: str
-) -> None:
+def test_systemd_unit_validation_ignores_an_inherited_dry_run(tmp_path: Path) -> None:
+    recipe = "gateway-validate-keys"
     just = shutil.which("just")
     assert just is not None, "just CLI must be installed"
     argv, unit_just = _gateway_unit_command(recipe, tmp_path)
@@ -3799,13 +3705,13 @@ def test_systemd_unit_validation_ignores_an_inherited_dry_run(
         )
     )
     (tmp_path / "home" / "sota-harness").symlink_to(REPO_ROOT)
-    # The recipe's first argument, the staged gateway or fnox, does not exist, so the recipe must
+    # The recipe's first argument, fnox, does not exist, so the recipe must
     # fail and name it. A dry run would print the recipe and exit 0.
     res = subprocess.run(
         argv, env={"JUST_DRY_RUN": "true"}, text=True, capture_output=True, check=False
     )
     assert res.returncode != 0, "An inherited JUST_DRY_RUN skipped the runtime validation"
-    assert reason.format(argv[argv.index(recipe) + 1]) in res.stderr
+    assert argv[argv.index(recipe) + 1] in res.stderr
 
 
 def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path) -> None:
@@ -4884,7 +4790,21 @@ def test_fnox_template_is_valid_under_a_neutral_filename(tmp_path: Path) -> None
 def test_agentgateway_sha256_digests_pinned() -> None:
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
     l5 = manifest["layers"]["L5"]
-    assert l5["agentgateway_version"] == "1.8.1"
+    assert l5["agentgateway_version"] == "1.9.0"
+    # Once the cooldown is over, remove the exemption and this check together.
+    assert l5["agentgateway_security_patch_exemption"] == {
+        "version": l5["agentgateway_version"],
+        "published_utc": "2026-12-30T18:16:21Z",
+        "cooldown_complete_utc": "2027-01-06T18:16:21Z",
+        "ghsas_fixed": [
+            "GHSA-p599-486r-7964",
+            "GHSA-4vgj-v936-6fc8",
+            "GHSA-whx2-22m8-f79h",
+            "GHSA-63x3-fjm6-xf2h",
+            "GHSA-8x46-3gfc-q3r7",
+            "GHSA-fxw6-5qrw-g5f9",
+        ],
+    }
     digests = l5["agentgateway_sha256"]
     assert digests == EXPECTED_AGENTGATEWAY_SHA256
     adr5 = (
@@ -5005,6 +4925,15 @@ def test_mise_lock_tracked_and_covers_all_tools() -> None:
     layers = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))[
         "layers"
     ]
+    # Remove this check with the exemption after the cooldown (ADR-0001).
+    exemption = layers["L0"]["fnox_security_patch_exemption"]
+    assert exemption == {
+        "version": "1.58.0",
+        "published_utc": "2026-12-29T18:56:42Z",
+        "cooldown_complete_utc": "2027-01-05T18:56:42Z",
+        "ghsas_fixed": ["GHSA-7rqj-67hh-cpf9"],
+    }
+    assert exemption["version"] == layers["L0"]["pins"]["fnox"]
     # mise itself is not one of its own tools, and the manifest does not pin Python.
     pins = {name: pin for name, pin in layers["L0"]["pins"].items() if name != "mise"}
     for name, pin in layers["L7"]["pins"].items():
@@ -5542,11 +5471,43 @@ def test_uv_lock_is_checked_against_pypi(tmp_path: Path) -> None:
 
     A plain `uv lock --check` accepts a release that is too new, another hash, and another host.
     """
-    uv = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    uv = project["tool"]["uv"]
     manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    assert manifest["lockfile_cooldown_days"] == 7
     assert uv["exclude-newer"] == f"{manifest['lockfile_cooldown_days']} days"
-    # Either key can lift the limit, for one package or for one index.
-    assert not {"exclude-newer-package", "index"} & set(uv)
+    assert "index" not in uv
+    # The manifest records uploads at uv.lock precision. Restore the blanket ban on
+    # exclude-newer-package after 2027-01-04T18:10:09Z (ADR-0004).
+    exemptions = manifest["layers"]["L3_L4"]["uv_security_patch_exemption"]
+    assert exemptions == {
+        "httpcore2": {
+            "version": "2.18.4",
+            "advisory": "CVE-2026-161138",
+            "published_utc": "2026-12-28T18:10:04.657Z",
+            "sdist_utc": "2026-12-28T18:10:07.439Z",
+            "cutoff_utc": "2026-12-28T18:10:08Z",
+            "cooldown_complete_utc": "2027-01-04T18:10:08Z",
+        },
+        "httpx2": {
+            "version": "2.18.4",
+            "advisory": "CVE-2026-161138",
+            "published_utc": "2026-12-28T18:10:06.004Z",
+            "sdist_utc": "2026-12-28T18:10:08.493Z",
+            "cutoff_utc": "2026-12-28T18:10:09Z",
+            "cooldown_complete_utc": "2027-01-04T18:10:09Z",
+        },
+    }
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    cutoffs = {name: entry["cutoff_utc"] for name, entry in exemptions.items()}
+    assert uv["exclude-newer-package"] == lock["options"]["exclude-newer-package"] == cutoffs
+    assert "httpx2>=2.18.4" in project["dependency-groups"]["dev"]
+    for name, entry in exemptions.items():
+        [package] = [pkg for pkg in lock["package"] if pkg["name"] == name]
+        assert package["version"] == entry["version"]
+        [wheel] = package["wheels"]
+        assert wheel["upload-time"] == entry["published_utc"]
+        assert package["sdist"]["upload-time"] == entry["sdist_utc"]
     # No other key: `malware-check-url` could name another service.
     assert list(uv["audit"]) == ["malware-check"]
     assert uv["audit"]["malware-check"] is True
@@ -6084,11 +6045,6 @@ def _just_dump(justfile: Path) -> dict[str, Any]:
     return json.loads(subprocess.check_output(command, env=_clean_just_env()))
 
 
-# The Bash programs that are left in the workflows and the justfile. Each is due to move to an
-# upstream feature or to tests/ (ADR-0007), so this list may only get shorter.
-PROGRAMS_LEFT = [
-    ("justfile", "gateway-validate-runtime"),
-]
 # `ast-grep` has one kind for `for` and `select`, and one for `while` and `until`. `ERROR` is text
 # that it can't read, although Bash can, such as a `for` loop in braces.
 PROGRAM_KINDS = (
@@ -6186,18 +6142,13 @@ def test_there_is_only_one_justfile() -> None:
     assert list(filter(name.fullmatch, _git_tracked_files())) == ["justfile"]
 
 
-def test_no_workflow_or_recipe_is_a_program_but_the_known_ones() -> None:
+def test_no_workflow_or_recipe_is_a_program() -> None:
     found = _recipe_programs(REPO_ROOT / "justfile")
     for rel in _git_tracked_files():
         # The manifest of an action can be in any folder.
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml|(.*/)?action\.ya?ml", rel):
             found += _workflow_programs(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
-    assert sorted(found) == PROGRAMS_LEFT
-    adr = next((REPO_ROOT / "docs" / "adrs").glob("ADR-0007-*.md")).read_text(encoding="utf-8")
-    sentence = re.search(r"\*\*Bash programs that are left:\*\* (.+?)\. ", adr)
-    assert sentence, "ADR-0007 must list the programs that are left"
-    names = {name for _, name in PROGRAMS_LEFT}
-    assert set(re.findall(r"`([^`]+)`", sentence[1])) == names
+    assert found == []
 
 
 def _shell_blocks(text: str) -> set[str]:
