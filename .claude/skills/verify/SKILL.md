@@ -34,7 +34,7 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
 
 ## 3. Run the part that changed
 
-- **Gateway config:** First run `just gateway-validate` to verify the pinned `agentgateway` SHA-256 digest against `UPSTREAM_MANIFEST.toml`. To see it work, run the entire render, assertion, validation, startup, probe, shutdown, and cleanup flow in one self-contained subshell with placeholder keys on alternate loopback ports. Never use real keys, never start the tracked file, and never test against `20128`: the real gateway or a tunnel to it may listen there.
+- **Gateway config:** First run `just gateway-validate`. It compares the SHA-256 of the installed `agentgateway` with `UPSTREAM_MANIFEST.toml`, and then lets it check both configs. To see it work, run the entire render, assertion, validation, startup, probe, shutdown, and cleanup flow in one self-contained subshell with placeholder keys on alternate loopback ports. Never use real keys, never start the tracked file, and never test against `20128`: the real gateway or a tunnel to it may listen there.
 
   ```bash
   (
@@ -58,7 +58,7 @@ A cloud session usually lacks those programs and the live gateway, so `just doct
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    gw_bin="$(command -v agentgateway)"
+    gw_bin="$(mise where github:agentgateway/agentgateway)/agentgateway"
     yq '.gateways.banked-api-loopback.port = 28128 | .config.statsAddr = "127.0.0.1:28020" | .config.readinessAddr = "127.0.0.1:28021"' \
       configs/gateway/agentgateway.banked.yaml >"$d/gateway.yaml"
     test -s "$d/gateway.yaml"
