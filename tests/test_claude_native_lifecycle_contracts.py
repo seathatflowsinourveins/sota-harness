@@ -42,7 +42,7 @@ SECRET_PATHS = [
 EXACT_BASH_RULE_RE = re.compile(r"Bash\(([A-Za-z0-9][A-Za-z0-9 ._/=-]*)\)")
 DANGEROUS_RE = re.compile(
     r"(?<![\w-])(?:rm|rmdir|sudo|doas|dd|chmod|chown|curl|wget|ssh|eval|exec|sh|bash|zsh|env"
-    r"|push|reset|clean|checkout|restore|rebase|commit|merge|stash|fnox|age|doctor"
+    r"|push|reset|clean|checkout|restore|rebase|commit|merge|stash|mise|fnox|age|doctor"
     r"|eval-\w+|sync\S*|install\S*|gateway-\S+|-f|-U|-c|-p"
     r"|--(?:no-verify|admin|force\S*|fix\S*|hard|output\S*|no-index|ext-diff|basetemp\S*"
     r"|update-all|unsafe-fixes))(?![\w-])"
@@ -128,7 +128,7 @@ def test_allowed_commands_are_what_just_check_runs() -> None:
         "Bash(ast-grep:*)",
         "Bash(just check eval-banked)",
         "Bash(just eval-inspect)",
-        "Bash(just sync-codex-profiles)",
+        "Bash(mise dot apply)",
         "Bash(just check && git push)",
         "Bash(just check; ls)",
         "Bash(just check > out.txt)",

@@ -26,3 +26,16 @@ yq = "4.55.1"
 just = "1.60.0"
 lychee = "0.24.2"
 "github:agentgateway/agentgateway" = "1.8.1"
+
+# `mise dot apply` puts these files in place, and `mise dot status --missing` fails if one of them differs (ADR-0003).
+[dotfiles]
+"~/.claude/CLAUDE.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
+"~/.codex/AGENTS.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
+"~/.gemini/GEMINI.md" = { source = "~/.agents/CHARTER.md", mode = "symlink" }
+
+# Like Codex, this takes an empty CODEX_HOME for none. mise would skip a relative path, so `absolute` completes it.
+[dotfiles."Codex profiles"]
+source = "configs/codex/*.config.toml"
+mode = "copy"
+permissions = "0600"
+variants = [{ default = true, target = "{{ env.CODEX_HOME | default(value=env.HOME ~ '/.codex', boolean=true) | absolute }}/*.config.toml" }]

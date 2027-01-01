@@ -77,33 +77,10 @@ eval-promptfoo:
 install-hooks:
     prek install
 
-# Copies nothing if the folder or config.toml is a link, or if something other than a file has the name of a profile.
-# `install` replaces a file instead of writing into it, so a hard link to config.toml does no harm. Run this while the
-# Codex folder is idle. `test -L` follows a link that ends in `/.`, so `cd -L` takes that off.
-sync-codex-profiles:
-    test ! -L "$(dirname -- "${CODEX_HOME:-$HOME/.codex}")/$(basename -- "${CODEX_HOME:-$HOME/.codex}")"
-    test ! -L "${CODEX_HOME:-$HOME/.codex}/config.toml"
-    mkdir -p -- "${CODEX_HOME:-$HOME/.codex}"
-    CDPATH= cd -L -- "${CODEX_HOME:-$HOME/.codex}" && test ! -L "$PWD"
-    find "${CODEX_HOME:-$HOME/.codex}/" -maxdepth 1 ! -type f \( -name fast.config.toml -o -name standard.config.toml \
-      -o -name deep.config.toml -o -name adversarial.config.toml \) -print -exec false {} +
-    install -m 0600 -- configs/codex/{fast,standard,deep,adversarial}.config.toml "${CODEX_HOME:-$HOME/.codex}/"
-
 doctor: gateway-validate prek-validate
     #!/usr/bin/env bash
     set -euo pipefail
-    source_name=${CODEX_HOME:+CODEX_HOME}
-    for file in configs/codex/{fast,standard,deep,adversarial}.config.toml; do
-      dest="${CODEX_HOME:-$HOME/.codex}/${file##*/}"
-      if [[ -L "$dest" ]]; then reason="a link"
-      elif [[ ! -f "$dest" ]]; then reason="missing or not a regular file"
-      elif cmp -s "$file" "$dest"; then continue
-      else reason="different or unreadable"
-      fi
-      echo "${source_name:-default} $dest is $reason" >&2
-      echo "Orca sessions have their own Codex folder. Run from an ordinary shell or set CODEX_HOME." >&2
-      exit 1
-    done
+    mise dot status --missing
     source_name=${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR}
     settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
     if [[ -L "$settings" ]]; then reason="a link"
@@ -118,13 +95,6 @@ doctor: gateway-validate prek-validate
     ' "$settings" 2>/dev/null); then reason="bad or unreadable settings"
     fi
     if [[ -n "$reason" ]]; then echo "${source_name:-default} $settings — $reason" >&2; exit 1; fi
-    charter="$HOME/.agents/CHARTER.md"
-    for link in "$HOME"/{.claude/CLAUDE,.codex/AGENTS,.gemini/GEMINI}.md; do
-      if [[ ! -L "$link" || ! -f "$link" || ! "$link" -ef "$charter" ]]; then
-        echo "$link is not a link to an existing file $charter" >&2
-        exit 1
-      fi
-    done
     pins=$(yq -o=json .frontier_models UPSTREAM_MANIFEST.toml)
     # The address is fixed here so that no edit of the manifest can send this request anywhere else.
     if ! curl -q -fsS --noproxy '*' --max-time 5 http://127.0.0.1:11434/api/tags | jq -se --argjson pins "$pins" '
@@ -136,7 +106,7 @@ doctor: gateway-validate prek-validate
       echo "Ollama on 127.0.0.1:11434 did not answer, lacks the pinned embedding model, or has a model with another digest" >&2
       exit 1
     fi
-    echo "Validated gateway and prek configs. Codex profile, Claude rule, default-folder charter link and Ollama model comparison passed." \
+    echo "Validated gateway and prek configs. Codex profile, charter link, Claude rule and Ollama model comparison passed." \
       "This does not prove security. Skipped hook execution, claude doctor, codex doctor, model and effort overrides, agent teams," \
       "listening ports, strict parsing and file races."
 

@@ -14,7 +14,6 @@ import plistlib
 import re
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -3063,7 +3062,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "c597c6d31532a0eac6b042c7ff2a1250c40860fcbcec74eb8ac4584e063ea87f"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "ed170b35a5fcad6fa08d6be59dbfaaec88ab144fffa5aaac1fd108facf0f7165"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3743,85 +3742,13 @@ def test_run_just_with_stubs_fails_closed_when_stub_not_executable(
     assert runs == []
 
 
-@pytest.mark.parametrize("kind", ["new", "old", "hardlink", "slash", "relative"])
-def test_codex_profiles_are_copied_without_touching_the_config(tmp_path: Path, kind: str) -> None:
-    dest = tmp_path / "codex"
-    config, profile = dest / "config.toml", dest / "fast.config.toml"
-    if kind != "new":
-        dest.mkdir()
-        config.write_text("mine")
-        (dest / "mine.config.toml").symlink_to(config)
-    if kind == "old":
-        profile.write_text("old")
-    elif kind == "hardlink":
-        profile.hardlink_to(config)
-    paths = {"slash": f"{dest}//", "relative": os.path.relpath(dest, REPO_ROOT)}
-    env = {"HOME": str(tmp_path), "CODEX_HOME": paths.get(kind, str(dest))}
-    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    assert res.returncode == 0, res.stderr
-    assert kind == "new" or (dest / "mine.config.toml").read_text() == "mine"
-    names = [f"{name}.config.toml" for name in EXPECTED_CODEX_PROFILES]
-    others = {"config.toml", "mine.config.toml"}
-    assert {path.name for path in dest.iterdir()} - others == set(names)
-    for name in names:
-        assert (dest / name).read_bytes() == (REPO_ROOT / "configs/codex" / name).read_bytes()
-        assert stat.S_IMODE((dest / name).lstat().st_mode) == 0o600
-
-
-@pytest.mark.parametrize("name", EXPECTED_CODEX_PROFILES)
-@pytest.mark.parametrize(
-    "kind", ["home", "slash", "dot", "config", "link", "dangling", "folder", "pipe"]
-)
-def test_no_codex_profile_is_copied_if_one_place_is_unsafe(
-    tmp_path: Path, kind: str, name: str
-) -> None:
-    dest = tmp_path / "codex"
-    dest.mkdir()
-    (tmp_path / "alias").symlink_to(dest)
-    for other in EXPECTED_CODEX_PROFILES:
-        (dest / f"{other}.config.toml").write_text("mine")
-    place = dest / ("config.toml" if kind == "config" else f"{name}.config.toml")
-    if kind not in {"home", "slash", "dot"}:
-        place.unlink(missing_ok=True)
-    if kind in {"config", "link", "dangling"}:
-        place.symlink_to(dest / "missing" if kind == "dangling" else tmp_path / "target")
-        (tmp_path / "target").write_text("mine")
-    elif kind == "folder":
-        place.mkdir()
-    elif kind == "pipe":
-        os.mkfifo(place)
-    alias = tmp_path / "alias"
-    paths = {"home": alias, "slash": f"{alias}//", "dot": f"{alias}/."}
-    env = {"HOME": str(tmp_path), "CODEX_HOME": str(paths.get(kind, dest))}
-
-    def state() -> dict[str, tuple[int, str | None]]:
-        return {
-            path.name: (path.lstat().st_mode, path.read_text() if path.is_file() else None)
-            for path in dest.iterdir()
-        }
-
-    before = state()
-    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    assert res.returncode != 0
-    assert state() == before
-    assert kind in {"home", "slash", "dot", "config"} or str(place) in res.stdout.replace("//", "/")
-
-
-CHARTER_LINKS = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md")
-
-
 def _frontier_models() -> dict[str, Any]:
     text = (REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8")
     return tomllib.loads(text)["frontier_models"]
 
 
 def _doctor_host(home: Path) -> dict[str, str]:
-    """Create valid charter links in `home` and return stubs for the commands `just doctor` runs."""
-    (home / ".agents").mkdir()
-    (home / ".agents/CHARTER.md").write_text("charter")
-    for link in CHARTER_LINKS:
-        (home / link).parent.mkdir(exist_ok=True)
-        (home / link).symlink_to(home / ".agents/CHARTER.md")
+    """Return stubs for the commands `just doctor` runs on a host where everything is right."""
     pins = _frontier_models()
     digest = pins["local_embedding_digests"]["740m-q8_0"]
     tags = {"models": [{"name": pins["local_embedding_only"], "digest": digest}]}
@@ -3832,6 +3759,7 @@ def _doctor_host(home: Path) -> dict[str, str]:
     return {
         "uv": 'echo "uv-called $*"',
         "prek": 'echo "prek-called $*"',
+        "mise": 'echo "mise-called $*"',
         "yq": f'[ "$*" = "{query}" ] && cat "$HOME/pins"',
         "curl": f'[ "$*" = \'{curl}\' ] && cat "$HOME/tags"',
     }
@@ -3839,42 +3767,15 @@ def _doctor_host(home: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     "case",
-    list(EXPECTED_CODEX_PROFILES)
-    + ["good", "codex", "claude", "link", "absent", "missing", "allow", "ask", "deny"]
-    + ["sandbox", "bad", "multi"],
+    ["good", "claude", "files", "missing", "allow", "ask", "deny", "sandbox", "bad", "multi"],
 )
 def test_host_doctor(tmp_path: Path, case: str) -> None:
-    env = {"HOME": str(tmp_path), "CODEX_HOME": ""}
-    dest = tmp_path / (".codex" if case in {"good", "claude"} else "other")
-    claude = tmp_path / (".claude" if case in {"good", "codex"} else "settings")
-    profile = dest / "fast.config.toml"
-    if dest.name == "other":
-        env["CODEX_HOME"] = str(dest)
-        dest.mkdir()
-        profile.write_text("old")
-        (dest / "config.toml").write_text("keep")
-    res = _run_just_with_stubs("sync-codex-profiles", tmp_path, {}, env)
-    assert res.returncode == 0, res.stderr
-    if env["CODEX_HOME"]:
-        assert (dest / "config.toml").read_text() == "keep"
-    for name in EXPECTED_CODEX_PROFILES:
-        path = dest / f"{name}.config.toml"
-        assert path.read_bytes() == (REPO_ROOT / "configs/codex" / path.name).read_bytes()
-        assert path.stat().st_mode & 0o777 == 0o600
-
     marker = "fake-marker"
     cfg = json.loads((REPO_ROOT / "configs/claude/settings.template.json").read_text())
     cfg["env"]["SAMPLE"] = marker
     rules = cfg["permissions"]
     rules["deny"].append("Read(extra)")
-    if case in EXPECTED_CODEX_PROFILES:
-        (dest / f"{case}.config.toml").write_text("drift")
-    elif case == "absent":
-        profile.unlink()
-    elif case == "link":
-        profile.rename(tmp_path / "same")
-        profile.symlink_to(tmp_path / "same")
-    elif case == "missing":
+    if case == "missing":
         rules["deny"].pop(0)
     elif case in {"allow", "ask", "deny"}:
         rules.setdefault(case, []).append("Write(example)")
@@ -3882,10 +3783,13 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
         cfg["sandbox"] = None
     elif case == "bad":
         rules["deny"] = marker
-    env["CLAUDE_CONFIG_DIR"] = str(claude) if claude.name == "settings" else ""
-    stubs = _doctor_host(tmp_path)
-    claude.mkdir(exist_ok=True)
+    claude = tmp_path / (".claude" if case == "good" else "settings")
+    claude.mkdir()
     (claude / "settings.json").write_text(json.dumps(cfg) * (2 if case == "multi" else 1))
+    env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": "" if case == "good" else str(claude)}
+    stubs = _doctor_host(tmp_path)
+    if case == "files":
+        stubs["mise"] += "; exit 1"
     res = _run_just_with_stubs("doctor", tmp_path, stubs, env)
     assert marker not in res.stdout + res.stderr
     gateway = "tests/test_gateway_configs.py"
@@ -3893,14 +3797,13 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
     called = f"uv-called run --no-sync pytest -q {gateway}\nuv-called {report} {gateway}\n"
     assert called in res.stdout
     assert "prek-called validate-config .pre-commit-config.yaml" in res.stdout
-    if case in {"good", "codex", "claude"}:
+    assert "mise-called dot status --missing\n" in res.stdout
+    if case in {"good", "claude"}:
         assert res.returncode == 0, res.stderr
         summary = r"comparison.*security.*Skipped hook.*claude.*codex.*effort.*teams.*ports.*races"
         assert re.search(summary, res.stdout.splitlines()[-1])
-    elif case in {*EXPECTED_CODEX_PROFILES, "link", "absent"}:
-        reason = {"link": "a link", "absent": "missing"}.get(case, "different")
-        assert res.returncode and f"CODEX_HOME {dest}/" in res.stderr
-        assert f"is {reason}" in res.stderr and "Orca" in res.stderr
+    elif case == "files":
+        assert res.returncode and "Validated" not in res.stdout
     else:
         reason = "Write" if case in {"allow", "ask", "deny"} else case
         assert res.returncode and f"CLAUDE_CONFIG_DIR {claude}/settings.json" in res.stderr
@@ -3910,32 +3813,10 @@ def test_host_doctor(tmp_path: Path, case: str) -> None:
 def _run_doctor_with_good_configs(
     home: Path, stubs: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
-    env = {"HOME": str(home), "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": ""}
-    for name in EXPECTED_CODEX_PROFILES:
-        shutil.copy(REPO_ROOT / f"configs/codex/{name}.config.toml", home / ".codex")
+    (home / ".claude").mkdir()
     shutil.copy(REPO_ROOT / "configs/claude/settings.template.json", home / ".claude/settings.json")
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": ""}
     return _run_just_with_stubs("doctor", home, stubs, env)
-
-
-@pytest.mark.parametrize(
-    ("link", "kind"),
-    [(link, "elsewhere") for link in CHARTER_LINKS]
-    + [(CHARTER_LINKS[0], kind) for kind in ("absent", "hardlink", "dangling", "directory")],
-)
-def test_host_doctor_charter_links(tmp_path: Path, link: str, kind: str) -> None:
-    stubs = _doctor_host(tmp_path)
-    charter, path = tmp_path / ".agents/CHARTER.md", tmp_path / link
-    (charter if kind in {"dangling", "directory"} else path).unlink()
-    if kind == "hardlink":
-        path.hardlink_to(charter)
-    elif kind == "directory":
-        charter.mkdir()
-    elif kind == "elsewhere":
-        (tmp_path / "other").write_text("charter")
-        path.symlink_to(tmp_path / "other")
-    res = _run_doctor_with_good_configs(tmp_path, stubs)
-    assert res.returncode != 0
-    assert f"{path} is not a link to an existing file {charter}" in res.stderr
 
 
 @pytest.mark.parametrize(
