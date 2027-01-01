@@ -29,7 +29,8 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
 
     `just policy` and `just test` run this check, and so does a step of its own in each CI job,
     which doesn't go through `just`. So one wrong line can't switch this check off together with a
-    gate. It also compares the recipes that need Docker or a machine that is set up.
+    gate. It also compares the recipes that need Docker or a machine that is set up, and the steps
+    with osv-scanner and gitleaks.
     """
     # With JUST_DRY_RUN, for example, `just` only prints the commands.
     options = [name for name in os.environ if name.startswith("JUST_")]
@@ -41,6 +42,8 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     host = "tests/host_setup.py"
     report = "uv run --no-sync python -E tests/test_report.py .pytest_cache/report.xml"
     evaluate = "opa eval --fail --strict-builtin-errors --stdin-input -d policy"
+    osv = "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock"
+    leaks = "--redact --ignore-gitleaks-allow --config .gitleaks.toml --no-banner --no-color"
     lines = [
         'set shell := ["bash", "-euo", "pipefail", "-c"]',
         # pytest also reads options and plugins from these, and options from `addopts` in its
@@ -48,7 +51,23 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         'export PYTEST_ADDOPTS := "-ra -o addopts= --junitxml=.pytest_cache/report.xml"',
         'export PYTEST_PLUGINS := ""',
         "check: lint policy security docs test",
-        *("lint:", "security:", "docs:"),
+        "lint:",
+        "    uv run --no-sync ruff format --check tests",
+        "    uv run --no-sync ruff check tests",
+        "    uv run --no-sync ty check tests",
+        "    ast-grep scan --config sgconfig.yml",
+        "    ast-grep test --config sgconfig.yml --skip-snapshot-tests",
+        "    actionlint",
+        "lock-sources:",
+        f"    yq -p=toml -o=json uv.lock | {evaluate}/sota_lock.rego "
+        "'data.sota.lock.allow = true' --format=discard",
+        "security: lock-sources",
+        "    uv lock --check --refresh --no-build",
+        "    MISE_LOCKFILE=1 mise lock --check --platform linux-x64,macos-arm64",
+        "    ZIZMOR_OFFLINE=true zizmor --offline --strict-collection --persona=pedantic .",
+        f"    {osv}",
+        f"    gitleaks dir {leaks} .",
+        "docs:",
         "policy:",
         "    opa test --fail-on-empty policy -v",
         f"    {sbom} | {evaluate} 'data.sota.sbom.allow = true'",
@@ -75,8 +94,8 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
     actual = _just_dump(REPO_ROOT / "justfile")
     for part in ("settings", "assignments"):
         assert actual[part] == expected[part], f"{part} of the justfile: {actual[part]}"
-    pinned = ("check", "policy", "test", "observability", "gateway-validate", "prek-validate")
-    for name in (*pinned, "doctor"):
+    pinned = ("check", "lint", "lock-sources", "security", "policy", "test", "observability")
+    for name in (*pinned, "gateway-validate", "prek-validate", "doctor"):
         recipe = {**actual["recipes"][name], "doc": None}
         assert recipe == expected["recipes"][name], f"recipe {name}: {recipe}"
     workflow = _load_yaml_mapping(".github/workflows/ci.yml")
@@ -85,12 +104,20 @@ def test_ci_and_just_check_run_the_policies_and_every_contract_test() -> None:
         job = workflow["jobs"][name]
         keys = {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
         assert job.keys() == keys, f"job {name}: {sorted(job)}"
-        # The runner of the other job has no Docker.
-        docker = ["just observability"] if name == "linux-gates" else []
-        for command in (gates, "just policy", "just test", *docker):
+        linux = ["just lint", "just observability"] if name == "linux-gates" else []
+        for command in (gates, "just policy", "just test", *linux):
             # Anything more in the step, such as `if` or another line, needs a review here first.
             steps = [s for s in job["steps"] if s == {"name": s.get("name"), "run": command}]
             assert len(steps) == 1, f"{name} must have one step that runs only {command}"
+    sbom_file = '"cyclonedx-json=${RUNNER_TEMP}/sota-harness-sbom.cdx.json"'
+    for scans in (
+        (osv, f"SYFT_CHECK_FOR_APP_UPDATE=false syft dir:. --exclude './.venv/**' -o {sbom_file}"),
+        (f'gitleaks git {leaks} -v --log-opts="--all" .', f"gitleaks dir {leaks} -v ."),
+    ):
+        step = {"shell": "bash", "run": "\n".join(("set -euo pipefail", *scans, ""))}
+        steps = workflow["jobs"]["linux-gates"]["steps"]
+        found = [s for s in steps if s == {"name": s.get("name"), **step}]
+        assert len(found) == 1, f"linux-gates must have one step that runs only {scans}"
 
 
 if __name__ == "__main__":
