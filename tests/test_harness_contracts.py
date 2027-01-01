@@ -2320,7 +2320,8 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
         lines = [*text.splitlines(), "(end)"]
-        found = [i for i, line in enumerate(lines) if CANONICAL_TRADING_REPO in line]
+        # Only the conditions of the SSH exception name `noesis#622`.
+        found = [i for i, x in enumerate(lines) if "noesis" in x.replace("noesis#622", "")]
         assert [lines[i] for i in found] == [boundary], f"The noesis boundary in {rel} differs"
         assert lines[found[0] + 1].startswith(next_line), f"Text was added to it in {rel}"
         assert text.count("work on GitHub") == (rel == "AGENTS.md"), f"{rel} repeats rule 6"

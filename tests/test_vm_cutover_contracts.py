@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "32fc6061ef5cdfaf0c91be4f59598fb8b38b58ca4aec47ba352887b81fb179b8"
+REVIEWED_SHA256 = "8c6d016c76e5753332bfb89343bc0e6616f5698b82fbd16faf8ca3911359e928"
 
 
 def _decision(adr: str) -> str:
@@ -846,7 +846,8 @@ KEPT_SENTENCES = (
     (ADR, "That needs the owner's direct confirmation out-of-band, through an independent"),
     (ADR, "It covers only that work, and only until the owner withdraws it"),
     (ADR, "So before you start any of it, fetch `main` of this repository and read this ADR and"),
-    (ADR, "The list below must still name any other work, and no newer comment on `noesis#622`"),
+    (ADR, "For any other work, the list below must still name it, the owner's freeze-lift comment"),
+    (ADR, "must still be visible and unedited, and no newer comment there may withdraw it."),
     (ADR, "If you can't check this, don't start."),
     (ADR, "Any other `L11` work needs its own out-of-band confirmation by the owner."),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
