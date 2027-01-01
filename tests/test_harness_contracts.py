@@ -165,9 +165,8 @@ EXPECTED_CLAUDE_SETTINGS_KEYS = {
     "env",
     "permissions",
 }
-# Only .claude/settings.json has these, and ci.yml compares them with the same copy. Each allow rule
-# is one exact command (ADR-0003). `Edit(...)` in an `if` does not match the Write tool, so each
-# tool has its own handler.
+# Only .claude/settings.json has these. Each allow rule is one exact command (ADR-0003). `Edit(...)`
+# in an `if` does not match the Write tool, so each tool has its own handler.
 EXPECTED_CLAUDE_PROJECT_EXTRAS = {
     "allow": [
         "Bash(just check)",
@@ -1096,19 +1095,6 @@ LEGACY_PROSE_RE = re.compile(
     r"noesis-ci-medic|noesis-hygiene-sweep|native-agent-stack|"
     r"agy[-_ ]?sota[-_ ]?convergence|mac[-_ ]?sota[-_ ]?ecosystem)(?=$|[^a-z0-9])"
 )
-# Both CI jobs and `just policy` run this exact jq program on the output of Syft, which exits 0
-# without any artifact on an empty or malformed uv.lock.
-SYFT_LOCK_DEPS_JQ = (
-    'if (type == "object") and (.artifacts | type == "array" and length > 0) '
-    'then [.artifacts[] | if (type == "object") '
-    r'and (.type | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) '
-    r'and (.name | type == "string" and length > 0 and . == gsub("^\\s+|\\s+$"; "")) '
-    'then select(.type == "python") | .name '
-    'else error("invalid artifact record in uv.lock SBOM") end] '
-    "| if length > 0 then unique "
-    'else error("syft extracted zero python artifacts from uv.lock") end '
-    'else error("syft produced empty or invalid uv.lock SBOM") end'
-)
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MISE_LOCK_PLATFORMS = ("linux-x64", "macos-arm64")
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
@@ -1314,7 +1300,7 @@ _StrictSafeLoader.add_constructor(
 
 
 class _GatewaySafeLoader(_StrictSafeLoader):
-    """_StrictSafeLoader that also rejects integers not written as plain unsigned base-10."""
+    """_StrictSafeLoader that accepts only plain base-10 integers and `true` or `false`."""
 
 
 def _construct_canonical_int(loader: _GatewaySafeLoader, node: yaml.nodes.Node) -> int:
@@ -1327,8 +1313,19 @@ def _construct_canonical_int(loader: _GatewaySafeLoader, node: yaml.nodes.Node) 
     raise ValueError(f"Non-canonical YAML integer {node.value!r}")
 
 
-# Registered here only, so _StrictSafeLoader keeps the default integers for every other YAML file.
+def _construct_canonical_bool(loader: _GatewaySafeLoader, node: yaml.nodes.Node) -> bool:
+    if (
+        isinstance(node, yaml.nodes.ScalarNode)
+        and node.style is None
+        and node.value in ("true", "false")
+    ):
+        return node.value == "true"
+    raise ValueError(f"Non-canonical YAML boolean {node.value!r}")
+
+
+# Registered here only, so _StrictSafeLoader keeps the defaults for every other YAML file.
 _GatewaySafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_canonical_int)
+_GatewaySafeLoader.add_constructor("tag:yaml.org,2002:bool", _construct_canonical_bool)
 
 
 class _AdrFrontmatterSafeLoader(_StrictSafeLoader):
@@ -1960,6 +1957,9 @@ def _check_adr_catalog(catalog: str) -> None:
 def test_bounded_ten_madr_adrs() -> None:
     adrs = sorted((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))
     assert len(adrs) == 10, f"Expected exactly 10 ADRs, got {len(adrs)}"
+    # Git also lists files in subfolders, such as docs/adrs/ADR-0003-notes/bind.md.
+    tracked = [p for p in _git_tracked_files() if re.fullmatch(r"docs/adrs/ADR-.*\.md", p)]
+    assert sorted(tracked) == [f"docs/adrs/{adr.name}" for adr in adrs]
     for idx, adr in enumerate(adrs, start=1):
         assert adr.name.startswith(f"ADR-{idx:04d}-"), f"Misnumbered ADR: {adr.name}"
         text = adr.read_text(encoding="utf-8")
@@ -2387,37 +2387,13 @@ def _check_eval_shape(rel: str, config: dict[str, Any]) -> None:
         assert len(ids) == len(set(ids)) == 24, f"{rel} must have 24 cases with their own names"
 
 
-def test_ci_and_pytest_refuse_the_same_eval_shapes() -> None:
-    replay_filter, shape_filter = "EVAL_REPLAY_JQ='", "EVAL_SHAPE_JQ='"
-    echo = '(.providers == [{id: \\"echo\\"}])'
-    checks = {
-        OFFLINE_EVAL: (["assert", "vars"], f"$EVAL_SHAPE_JQ and {echo}"),
-        NEGATIVE_EVAL: (
-            ["assert", "metadata", "vars"],
-            f"$EVAL_SHAPE_JQ and {echo} and $EVAL_REPLAY_JQ",
-        ),
-        BANKED_EVAL: (["assert", "vars"], "$EVAL_SHAPE_JQ"),
-    }
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    lines = [line.strip() for line in workflow.splitlines()]
-    for rel, (keys, program) in checks.items():
-        # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
-        case = json.dumps(keys, separators=(",", ":"))
-        check = f"yq -o=json {rel} | jq -e --argjson case '{case}' \"{program}\" >/dev/null"
-        assert lines.count(check) == 1, f"ci.yml must check {rel} once"
-
-    def verdicts(rel: str, config: dict[str, Any]) -> tuple[bool, bool]:
-        """Return whether ci.yml and whether pytest accept the config."""
-        ci = _run_ci_jq(shape_filter, config, case=checks[rel][0])[0]
-        if rel != BANKED_EVAL:
-            ci = ci and config["providers"] == [{"id": "echo"}]
-        if rel == NEGATIVE_EVAL:
-            ci = ci and _run_ci_jq(replay_filter, config)[0]
+def test_eval_shape_check_refuses_every_unreviewed_change() -> None:
+    def accepted(rel: str, config: dict[str, Any]) -> bool:
         try:
             _check_eval_shape(rel, config)
         except AssertionError:
-            return ci, False
-        return ci, True
+            return False
+        return True
 
     def first(config: dict[str, Any]) -> dict[str, Any]:
         return config["tests"][0]
@@ -2470,11 +2446,11 @@ def test_ci_and_pytest_refuse_the_same_eval_shapes() -> None:
     ):
         # A YAML alias is one shared list in Python, and JSON gives each case its own copy.
         text = json.dumps(_load_yaml_mapping(rel))
-        assert verdicts(rel, json.loads(text)) == (True, True), rel
+        assert accepted(rel, json.loads(text)), rel
         for name, change in changes.items():
             config = json.loads(text)
             change(config)
-            assert verdicts(rel, config) == (False, False), f"{rel} with {name}"
+            assert not accepted(rel, config), f"{rel} with {name}"
 
 
 def test_freeze_date_and_signal_in_canonical_docs() -> None:
@@ -2989,7 +2965,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "e8b785b64b65d84fbed24840bfe4efc6c48596af9fe46a369ce6f8082abc9251"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "3a9f4bf63cebf0b854b6d1de8f73f92b3aecf8d98da3f49ec014c2f23837f84c"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3236,6 +3212,16 @@ def test_banked_gateway_that_lets_a_key_out_is_refused(old: str, new: str) -> No
         _check_banked_gateway(text.replace(old, new))
 
 
+@pytest.mark.parametrize("word", ["no", "off", "No", "OFF"])
+def test_gateway_yaml_accepts_only_true_and_false_as_booleans(word: str) -> None:
+    """PyYAML reads `no` as false. agentgateway reads the text "no" and refuses to start."""
+    text = (REPO_ROOT / BASE_GATEWAY).read_text(encoding="utf-8")
+    assert text.count("enableIpv6: false\n") == 1
+    edited = text.replace("enableIpv6: false\n", f"enableIpv6: {word}\n")
+    with pytest.raises(ValueError, match="Non-canonical YAML boolean"):
+        _loads_gateway_yaml_strict(edited, BASE_GATEWAY)
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -3392,17 +3378,7 @@ def test_banked_gateway_and_eval_contract() -> None:
     assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
     for rel in AGENT_SPECS:
         assert _agent_spec_pair(rel) in approved, f"{rel} names a <provider>/<model> with no route"
-    for provider in _load_yaml_mapping(BANKED_EVAL)["providers"]:
-        if set(provider) != {"id", "config"} or not _exact_type_equal(
-            provider["config"],
-            {
-                "apiBaseUrl": "http://127.0.0.1:20128/v1",
-                "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
-                "maxRetries": 0,
-                "max_tokens": 8192,
-            },
-        ):
-            pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
+    _check_banked_eval((REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8"))
 
 
 def test_observability_stack_has_the_reviewed_values() -> None:
@@ -5419,7 +5395,7 @@ def test_workflow_tool_pins_and_checksums_match_manifest_and_mise_lock() -> None
         return action_step(job, action)["with"]
 
     linux_args = "python just ast-grep actionlint osv-scanner syft gitleaks yq fnox prek lychee"
-    macos_args = "python opa just yq fnox prek syft gitleaks lychee"
+    macos_args = "python ast-grep opa just yq fnox prek gitleaks lychee"
     for label, job, runner, platform, version_checks, expected_install_args in (
         ("ci linux", ci["linux-gates"], "ubuntu-latest", "linux-x64", 1, linux_args),
         ("ci macos", ci["macos-arm64-native"], "macos-15", "macos-arm64", 1, macos_args),
@@ -6232,37 +6208,6 @@ def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
     ) in (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
 
 
-def test_ci_model_checks_match_the_frontier_models() -> None:
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    fm = manifest["frontier_models"]
-    routed = sorted([provider, model] for provider, model in _banked_gateway_pairs())
-    before = "MANIFEST_MODELS=\"$(jq -ec '"
-    assert _run_ci_jq(before, manifest)[:2] == (True, list(EXPECTED_MODEL_ROLES.values()))
-    swapped = {**fm, "google_fast": fm["google_executor"], "google_executor": fm["google_fast"]}
-    ok, _, error = _run_ci_jq(before, {**manifest, "frontier_models": swapped})
-    assert not ok and "manifest model roles differ" in error
-
-    assert _run_ci_jq("APPROVED_PAIRS=\"$(jq -ec '", manifest)[:2] == (True, routed)
-
-    before = (
-        "SPEC_MODELS=\"$(yq ea -o=json '[.]' configs/agents/*.yaml "
-        '| jq -ec --argjson routed "$ROUTED_PAIRS" \''
-    )
-    specs = [_load_yaml_mapping(rel) for rel in AGENT_SPECS]
-    models = [_agent_spec_pair(rel)[1] for rel in AGENT_SPECS]
-    assert _run_ci_jq(before, specs, routed=routed)[:2] == (True, models)
-    for spec in specs:
-        name = spec["model"]["name"]
-        spec["model"]["name"] = "openai-chat:gemini/gemini-helium"
-        ok, _, error = _run_ci_jq(before, specs, routed=routed)
-        assert not ok and "agent spec model without a route" in error
-        spec["model"]["name"] = name
-    # The policy sees the models of the agent specs only if CI adds them to the active models.
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count('--argjson h "$SPEC_MODELS"') == 1
-    assert workflow.count("'($a + $b + $c + $d + $e + $f + $g + $h) | unique'") == 1
-
-
 def test_ci_refuses_wrong_dashboard_panel_values() -> None:
     def accepted(panels: list[Any]) -> bool:
         answers = [{"results": {"A": {"frames": [{"data": {"values": v}}]}}} for v in panels]
@@ -6302,98 +6247,66 @@ def test_ci_refuses_wrong_dashboard_panel_values() -> None:
         assert not accepted([*good[:panel], values, *good[panel + 1 :]]), f"{panel}: {values}"
 
 
-def test_ci_refuses_a_retry_cap_that_is_not_a_yaml_integer(tmp_path: Path) -> None:
-    query = (
-        '[.providers[].config.maxRetries, .providers[].config.max_tokens] | all_c(tag == "!!int")'
-    )
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    # Compared as a whole line, so a check that is commented out or ends in `|| true` fails too.
-    check = f"yq -e '{query}' {BANKED_EVAL} >/dev/null"
-    assert [line.strip() for line in workflow.splitlines()].count(check) == 1
-    yq = shutil.which("yq")
-    assert yq is not None, "yq CLI must be installed"
+def _check_banked_eval(text: str) -> None:
+    """Fail unless every provider in `text` has exactly the reviewed settings."""
+    try:
+        loaded = _loads_gateway_yaml_strict(text, BANKED_EVAL)
+    except ValueError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    assert isinstance(loaded, dict)
+    for provider in loaded["providers"]:
+        if set(provider) != {"id", "config"} or not _exact_type_equal(
+            provider["config"],
+            {
+                "apiBaseUrl": "http://127.0.0.1:20128/v1",
+                "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
+                "maxRetries": 0,
+                "max_tokens": 8192,
+            },
+        ):
+            pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
+
+
+@pytest.mark.parametrize(
+    ("cap", "value"),
+    [
+        *(
+            ("maxRetries: 0\n", value)
+            for value in ("-0", "0b0", "0e0", "0E0", "0.0", '"0"', "false", "null")
+        ),
+        # PyYAML reads the first two as 8192. Promptfoo reads 20000 and the text "2:16:32".
+        *(
+            ("max_tokens: 8192\n", value)
+            for value in ("020000", "2:16:32", "8192e0", "8.192e3", "8192.0", '"8192"', "false")
+        ),
+    ],
+)
+def test_banked_eval_caps_must_be_plain_yaml_integers(cap: str, value: str) -> None:
     text = (REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8")
-    copy = tmp_path / "eval.yaml"
-    for field, expected, values in (
-        ("maxRetries", 0, ("0", "0e0", "0E0", "0.0", '"0"', "false", "null")),
-        ("max_tokens", 8192, ("8192", "8192e0", "8.192e3", "8192.0", '"8192"', "false", "null")),
-    ):
-        needle = f"{field}: {expected}\n"
-        before, cap, after = text.partition(needle)
-        assert cap, f"{BANKED_EVAL} must pin {field} with a plain {expected}"
-        for value in values:
-            copy.write_text(f"{before}{field}: {value}\n{after}", encoding="utf-8")
-            res = subprocess.run([yq, "-e", query, str(copy)], capture_output=True, check=False)
-            assert (res.returncode == 0) is (value == str(expected)), f"CI and {field}: {value}"
-            config = yaml.safe_load(copy.read_text(encoding="utf-8"))["providers"][0]["config"]
-            assert _exact_type_equal(config[field], expected) is (value == str(expected)), (
-                field,
-                value,
-            )
+    assert text.count(cap) == 1
+    with pytest.raises(pytest.fail.Exception):
+        _check_banked_eval(text.replace(cap, f"{cap.partition(':')[0]}: {value}\n"))
 
 
-def test_ci_fleet_check_pins_the_pools_and_the_freeze() -> None:
-    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
-    fleet = tomllib.loads(
-        (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
-    )
-
-    def ci_accepts() -> bool:
-        before = 'jq -en --argjson f "$FLEET_JSON" --argjson m "$MANIFEST_JSON" \''
-        ok, _, error = _run_ci_jq(before, None, f=fleet, m=manifest)
-        assert ok or "fleet manifest violates the stateless topology contract" in error, error
-        return ok
-
-    assert ci_accepts()
-    l11, wsl = manifest["layers"]["L10_L11"], fleet["pools"]["wsl"]
-    # Each value is changed in both manifests, so only the constants in ci.yml can refuse it.
-    for key, value in (
-        ("freeze_until_utc", CANONICAL_FREEZE_UNTIL_UTC),
-        ("freeze_lift_not_before", CANONICAL_FREEZE_LIFT_NOT_BEFORE),
-        ("freeze_lift_signal", CANONICAL_FREEZE_LIFT_SIGNAL),
-        ("freeze_lift_owner_confirmation", CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION),
-    ):
-        assert l11[key] == wsl[key] == value
-        l11[key] = wsl[key] = f"{value}0"
-        assert not ci_accepts(), key
-        l11[key] = wsl[key] = value
-    l11["freeze_lift_first_line"] = f"{CANONICAL_FREEZE_LIFT_FIRST_LINE}0"
-    assert not ci_accepts()
-    l11["freeze_lift_first_line"] = CANONICAL_FREEZE_LIFT_FIRST_LINE
-    for pool in fleet["pools"].values():
-        pool["primary_models"].append("gemini-helium")
-        assert not ci_accepts(), pool["host"]
-        pool["primary_models"].pop()
-    l2 = manifest["layers"]["L2"]
-    fleet["target_ecosystem_front_door_bots"] = l2["target_ecosystem_front_door_bots"] = 1
-    assert not ci_accepts(), "target_ecosystem_front_door_bots=1"
-    fleet["target_ecosystem_front_door_bots"] = l2["target_ecosystem_front_door_bots"] = 0
-    fleet["lead"] = {
-        "name": "MASTER",
-        "role": "thin_stateless_front_door_dispatcher",
-        "host": "wsl",
-        "runtime": "claude-code",
-        "model": "claude-opus-5-6",
-        "effort": "xhigh",
-    }
-    assert not ci_accepts(), "fleet.lead"
-    del fleet["lead"]
-    wsl["lead"] = "MASTER"
-    assert not ci_accepts(), "pools.wsl.lead"
-    del wsl["lead"]
-    assert ci_accepts()
-
-
-def _pyproject_dependency_names() -> list[str]:
-    """Return the names in the four dependency fields of pyproject.toml that CI sends to OPA."""
-    pyproj = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+def _declared_names(pyproject: str) -> list[str]:
+    """Return the names in the four dependency fields in the text of a pyproject.toml."""
+    pyproj = tomllib.loads(pyproject)
     raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
-    raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
+    requires = pyproj.get("build-system", {}).get("requires", [])
+    assert isinstance(requires, list), "[build-system] requires must be a list"
+    raw_deps.extend(requires)
     for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
         raw_deps.extend(grp)
     for grp in pyproj.get("dependency-groups", {}).values():
         raw_deps.extend(i for i in grp if isinstance(i, str))
     return sorted({Requirement(item).name for item in raw_deps})
+
+
+def test_build_requirements_must_be_a_list() -> None:
+    """`uv lock` accepts a plain string here. Python would read it one letter at a time."""
+    with pytest.raises(AssertionError, match="requires must be a list"):
+        _declared_names('[build-system]\nrequires = "litellm"\n')
+    assert _declared_names('[build-system]\nrequires = ["litellm>=1"]\n') == ["litellm"]
 
 
 def test_opa_live_policy_allows_repo() -> None:
@@ -6469,7 +6382,7 @@ def test_opa_live_policy_allows_repo() -> None:
 
     payload = {
         "non_test_script_files": _non_test_script_files(),
-        "dependencies": _pyproject_dependency_names(),
+        "dependencies": _declared_names((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")),
         "bind_hosts": sorted(hosts),
         "bound_ports": sorted(ports),
         "adr_count": len(list((REPO_ROOT / "docs" / "adrs").glob("ADR-*.md"))),
@@ -6494,172 +6407,168 @@ def test_opa_live_policy_allows_repo() -> None:
     assert res.stdout.strip() == "true", f"OPA denied live repo: {res.stdout!r}"
 
 
-def _run_syft_lock_jq(sbom: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [_tool("jq"), "-ec", SYFT_LOCK_DEPS_JQ],
-        input=sbom,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+def _locked_names(lock: str) -> list[str]:
+    """Return the name of every package in the text of a uv.lock, transitive ones included."""
+    return sorted({package["name"] for package in tomllib.loads(lock)["package"]})
 
 
-def _syft_locked_names(lock: str) -> list[str]:
-    """Return the locked package names exactly as CI and `just policy` get them from Syft."""
-    sbom = subprocess.run(
-        [_tool("syft"), f"file:{lock}", "-o", "json", "-q"],
-        cwd=REPO_ROOT,
-        env={**os.environ, "SYFT_CHECK_FOR_APP_UPDATE": "false"},
-        text=True,
-        capture_output=True,
-        check=True,
-    ).stdout
-    res = _run_syft_lock_jq(sbom)
-    assert res.returncode == 0, res.stderr
-    return json.loads(res.stdout)
-
-
-def test_syft_uv_lock_passes_opa_policy() -> None:
-    locked = _syft_locked_names("uv.lock")
-    packages = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
-    assert packages and set(locked) == {pkg["name"] for pkg in packages}
-    verdict = _opa_verdict(dependencies=sorted({*_pyproject_dependency_names(), *locked}))
+def test_locked_packages_pass_the_opa_policy() -> None:
+    locked = _locked_names((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    declared = _declared_names((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert locked
+    verdict = _opa_verdict(dependencies=sorted({*declared, *locked}))
     assert verdict["deny"] == []
     assert verdict["allow"] is True
 
 
 @pytest.mark.parametrize("banned", ["litellm", "yfinance"])
-def test_syft_uv_lock_negative_control_rejects_banned_package(tmp_path: Path, banned: str) -> None:
-    lock_copy = tmp_path / "uv.lock"
-    shutil.copyfile(REPO_ROOT / "uv.lock", lock_copy)
-    with lock_copy.open("a", encoding="utf-8") as lock:
-        lock.write(f'\n[[package]]\nname = "{banned}"\nversion = "1.0.0"\n')
-    names = _syft_locked_names(str(lock_copy))
-    assert banned in names
-    verdict = _opa_verdict(dependencies=names)
+def test_opa_denies_a_banned_package_in_uv_lock(banned: str) -> None:
+    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
+    lock += f'\n[[package]]\nname = "{banned}"\nversion = "1.0.0"\n'
+    verdict = _opa_verdict(dependencies=_locked_names(lock))
     assert verdict["allow"] is False
     assert verdict["deny"] == [f"banned package in dependencies: {banned}"]
 
 
-def test_syft_uv_lock_jq_extractor_fails_closed() -> None:
-    bad_sboms: list[object] = [
-        {},
-        {"artifacts": []},
-        {"artifacts": [{"type": "rpm", "name": "foo"}]},
-        {"artifacts": [{"type": "python", "name": ""}]},
-        {"artifacts": [{"type": "python", "name": "   "}]},
-        {"artifacts": [{"type": "python", "name": 123}]},
-        {"artifacts": [{"type": "python"}]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"name": "litellm"}]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "", "name": "pytest"}]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": 123, "name": "pytest"}]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "rpm", "name": "  "}]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, "pytest"]},
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": " ", "name": "litellm"}]},
-        {
-            "artifacts": [
-                {"type": "python", "name": "pytest"},
-                {"type": "python ", "name": "litellm"},
-            ]
-        },
-        {
-            "artifacts": [
-                {"type": "python", "name": "pytest"},
-                {"type": " python", "name": "litellm"},
-            ]
-        },
-        {"artifacts": [{"type": "python", "name": "pytest"}, {"type": "\t", "name": "litellm"}]},
-        {
-            "artifacts": [
-                {"type": "python", "name": "pytest"},
-                {"type": "python", "name": " litellm"},
-            ]
-        },
-    ]
-    for text in ("", *map(json.dumps, bad_sboms)):
-        res = _run_syft_lock_jq(text)
-        assert res.returncode != 0, f"Accepted {text!r}: {res.stdout!r}"
-        assert res.stdout == "", text
-    found = [("python", "pytest"), ("rpm", "foo"), ("python", "attrs"), ("python", "pytest")]
-    good = {"artifacts": [{"type": kind, "name": name} for kind, name in found]}
-    res = _run_syft_lock_jq(json.dumps(good))
-    assert res.returncode == 0, res.stderr
-    assert json.loads(res.stdout) == ["attrs", "pytest"]
+def test_ci_and_just_check_run_the_policy_tests_and_every_contract_test() -> None:
+    """Only the contract tests evaluate the policy on the live repository, so all of them must run.
 
-
-def test_ci_and_just_policy_invoke_syft_uv_lock_gate(tmp_path: Path) -> None:
-    def untracked() -> set[str]:
-        command = ["git", "ls-files", "--others", "--exclude-standard", "-z"]
-        return set(
-            subprocess.check_output(command, cwd=REPO_ROOT, env=_clean_git_env(), text=True).split(
-                "\0"
-            )
-        )
-
+    Each CI job runs this test, so it also notices when the other job stops running the tests.
+    """
+    policy = "opa test --fail-on-empty policy -v"
+    contracts = "uv run --no-sync pytest -n auto --dist worksteal -q"
     jobs = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]
-    scripts = {}
-    for job in ("linux-gates", "macos-arm64-native"):
-        runs = [s["run"] for s in jobs[job]["steps"] if "opa eval " in s.get("run", "")]
-        assert len(runs) == 1, f"Expected exactly one OPA evaluation step in {job}"
-        scripts[job] = runs[0]
+    for name in ("linux-gates", "macos-arm64-native"):
+        job = jobs[name]
+        assert job.keys() <= {"name", "runs-on", "timeout-minutes", "permissions", "steps"}, name
+        for command, program in ((policy, "opa "), (contracts, "pytest")):
+            steps = [
+                step
+                for step in job["steps"]
+                if any(program in line for line in step.get("run", "").splitlines())
+                and "/opa/releases/" not in step["run"]
+            ]
+            assert len(steps) == 1, f"{name} must have one step with {command!r}"
+            # Any other key, such as `if` or `continue-on-error`, needs a review here first.
+            assert steps[0].keys() == {"name", "run"}, f"{name}: {sorted(steps[0])}"
+            lines = steps[0]["run"].splitlines()
+            assert [line for line in lines if program in line] == [command], name
     dump = subprocess.check_output(
         [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
     )
-    body = json.loads(dump)["recipes"]["policy"]["body"]
-    assert body[0] == ["#!/usr/bin/env bash"]
-    scripts["just policy"] = "".join(f"{''.join(line)}\n" for line in body[1:])
-    # The recipe runs below, so equal lines also cover the macOS step.
-    assert scripts["just policy"] == scripts["macos-arm64-native"]
+    recipes = json.loads(dump)["recipes"]
+    assert recipes["policy"]["body"] == [[policy]]
+    assert recipes["test"]["body"] == [[contracts]]
+    assert {"policy", "test"} <= {dep["recipe"] for dep in recipes["check"]["dependencies"]}
 
-    syft = "SYFT_CHECK_FOR_APP_UPDATE=false syft file:uv.lock -o json -q"
-    lock_deps = f"LOCK_DEPS=\"$({syft} | jq -ec '{SYFT_LOCK_DEPS_JQ}')\""
-    for label, script in scripts.items():
-        assert script.startswith("set -euo pipefail\n"), label
-        assert lock_deps in script.splitlines(), label
-        source = "DEPS" if label == "linux-gates" else "PYPROJECT_DEPS"
-        union = (
-            f'DEPS="$(jq -nc --argjson pyproject "${source}" --argjson lock "$LOCK_DEPS" '
-            "'($pyproject + $lock) | unique')\""
+
+# The recipes that are still Bash programs. Each is due to move to an upstream feature or to tests/
+# (ADR-0007), so this set may only get smaller.
+PROGRAM_RECIPES = {
+    "doctor",
+    "gateway-validate",
+    "gateway-validate-keys",
+    "gateway-validate-runtime",
+    "sync-codex-profiles",
+}
+PROGRAM_RULES = "rules/no_programs_in_config.yml"
+
+
+def _scan_workflow(folder: Path, text: str) -> set[str]:
+    """Scan a workflow as `just lint` does, and return the rules that it breaks."""
+    workflow = folder / ".github/workflows/ci.yml"
+    if not workflow.exists():
+        workflow.parent.mkdir(parents=True)
+        shutil.copy(REPO_ROOT / "sgconfig.yml", folder)
+        shutil.copytree(REPO_ROOT / "rules", folder / "rules")
+    workflow.write_text(text, encoding="utf-8")
+    command = [_tool("ast-grep"), "scan", "--config", "sgconfig.yml", "--json=compact"]
+    res = subprocess.run(command, cwd=folder, text=True, capture_output=True, check=False)
+    found = {match["ruleId"] for match in json.loads(res.stdout)}
+    assert res.returncode == bool(found), res.stderr
+    return found
+
+
+@pytest.mark.parametrize(
+    ("step", "rule"),
+    [
+        ("- run: |\n    set -e\n    for x in 1 2; do echo; done", "ban-program-in-workflow"),
+        ("- run: for x in 1 2; do echo; done", "ban-program-in-workflow"),
+        ("- run: >-\n    while true; do\n    echo; done", "ban-program-in-workflow"),
+        ("- { run: until true; do echo; done }", "ban-program-in-workflow"),
+        ('- "run": if true; then echo; fi', "ban-program-in-workflow"),
+        ("- run: for ((i = 0; i < 3; i++)); do echo; done", "ban-program-in-workflow"),
+        ("- run: |\n    case x in x) echo ;; esac", "ban-program-in-workflow"),
+        ("- run: |\n    fail() { exit 1; }", "ban-program-in-workflow"),
+        ('- run: |\n    X="$(for x in 1 2; do echo; done)"', "ban-program-in-workflow"),
+        ("- run: |\n    python3 - <<'PY'\n    print(1)\n    PY", "ban-program-in-workflow"),
+        ('- run: "if true; then echo; fi"', "ban-unreadable-workflow-step"),
+        ("- run: 'if true; then echo; fi'", "ban-unreadable-workflow-step"),
+        ("- run: print(1)\n  shell: python", "ban-unreadable-workflow-step"),
+        ("- run: echo \"for you, if true\" | jq -e 'if . then 1 else 2 end'\n  shell: bash", None),
+    ],
+)
+def test_ast_grep_refuses_a_program_in_a_workflow_step(
+    tmp_path: Path, step: str, rule: str | None
+) -> None:
+    # `languageInjections` is experimental, so this also shows that the pinned version still has it.
+    steps = "".join(f"      {line}\n" for line in step.splitlines())
+    text = f"on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"
+    assert _scan_workflow(tmp_path, text) == ({rule} if rule else set())
+
+
+def test_ast_grep_reads_every_step_of_ci_but_the_known_program(tmp_path: Path) -> None:
+    ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert _scan_workflow(tmp_path, ci) == set()
+    known = "- name: Start the observability stack & send a trace through it\n"
+    renamed = ci.replace(known, "- name: Another step\n")
+    assert ci.count(known) == 1
+    assert _scan_workflow(tmp_path, renamed) == {"ban-program-in-workflow"}
+    lint = "          actionlint\n"
+    looped = ci.replace(lint, "          for x in 1 2; do actionlint; done\n")
+    assert ci.count(lint) == 1
+    assert _scan_workflow(tmp_path, looped) == {"ban-program-in-workflow"}
+
+
+def test_no_recipe_is_a_program_but_the_known_ones() -> None:
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
+    )
+    recipes = json.loads(dump)["recipes"]
+    # `just` sets this field for a recipe that starts with `#!` and for one with `[script]`.
+    assert {name for name, recipe in recipes.items() if recipe["shebang"]} == PROGRAM_RECIPES
+    commands = "\n".join(
+        "".join(map(str, line))
+        for recipe in recipes.values()
+        if not recipe["shebang"]
+        for line in recipe["body"]
+    )
+    rule = next(yaml.safe_load_all((REPO_ROOT / PROGRAM_RULES).read_text(encoding="utf-8")))
+    assert rule["id"] == "ban-program-in-workflow"
+    del rule["files"]
+    for text, status in ((commands, 0), (f"{commands}\nfor x in 1 2; do echo; done", 1)):
+        res = subprocess.run(
+            [_tool("ast-grep"), "scan", "--inline-rules", json.dumps(rule), "--stdin"],
+            input=text,
+            text=True,
+            capture_output=True,
+            check=False,
         )
-        assert union in script.splitlines(), label
-        assert '--argjson dependencies "$DEPS"' in script, label
-        assert "opa eval " in script.partition(union)[2], label
-    fields = {
-        program
-        for script in scripts.values()
-        for program in re.findall(r"yq -o=json pyproject\.toml \| jq -e?c '([^']+)'", script)
-    }
-    assert len(fields) == 1, "The jobs and the recipe read different fields of pyproject.toml"
+        assert res.returncode == status, res.stdout + res.stderr
 
-    before = untracked()
-    res = subprocess.run(
-        [_real_just(), "policy"],
-        cwd=REPO_ROOT,
-        env=_clean_just_env(),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert untracked() - before == set(), "`just policy` left files behind"
 
-    # The same recipe has to fail in a folder whose uv.lock has a banned package.
-    shutil.copytree(REPO_ROOT / "policy", tmp_path / "policy")
-    shutil.copy(REPO_ROOT / "pyproject.toml", tmp_path)
-    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
-    lock += '\n[[package]]\nname = "litellm"\nversion = "1.0.0"\n'
-    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
-    folders = [str(Path(_tool(name)).parent) for name in ("opa", "yq", "jq", "syft")]
-    just = [_real_just(), "--justfile", str(REPO_ROOT / "justfile")]
-    res = subprocess.run(
-        [*just, "--working-directory", str(tmp_path), "policy"],
-        env={**_clean_just_env(), "PATH": os.pathsep.join([*folders, os.environ["PATH"]])},
-        text=True,
-        capture_output=True,
-        check=False,
+def test_every_lint_scans_the_whole_repository() -> None:
+    # With a path, ast-grep would scan only that part. sgconfig.yml adds the hidden folder .github.
+    scan = "ast-grep scan --config sgconfig.yml"
+    dump = subprocess.check_output(
+        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
     )
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "banned package in dependencies: litellm" in res.stderr
+    assert json.loads(dump)["recipes"]["lint"]["body"].count([scan]) == 1
+    steps = _load_yaml_mapping(".github/workflows/ci.yml")["jobs"]["linux-gates"]["steps"]
+    runs = [step for step in steps if scan in step.get("run", "").splitlines()]
+    assert [step.keys() for step in runs] == [{"name", "run"}]
+    hooks = _load_yaml_mapping(".pre-commit-config.yaml")["repos"][0]["hooks"]
+    assert [hook["entry"] for hook in hooks if hook["id"] == "ast-grep"] == [scan]
 
 
 def test_adr0008_live_eval_is_only_the_recipe() -> None:
