@@ -425,6 +425,34 @@ jobs:
     assert _version_drifts(text, ZIZMOR, "1.33.1") == ["1.33.0"]
 
 
+def test_ci_workflow_pr_trigger_types_and_pr_only_cancel_in_progress() -> None:
+    ci = _load_yaml_mapping(".github/workflows/ci.yml")
+    triggers = ci.get(True) or ci["on"]
+    assert triggers["push"] == {"branches": ["main"]}
+    assert triggers["pull_request"] == {
+        "branches": ["main"],
+        "types": ["opened", "synchronize", "reopened", "ready_for_review"],
+    }
+    assert "workflow_dispatch" in triggers
+    assert ci["permissions"] == {}
+    assert ci["concurrency"] == {
+        "group": "sota-harness-ci-${{ github.ref }}-${{ github.event_name }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    linux_checkout = next(
+        step
+        for step in ci["jobs"]["linux-gates"]["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    )
+    assert linux_checkout["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    macos_checkout = next(
+        step
+        for step in ci["jobs"]["macos-arm64-native"]["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    )
+    assert macos_checkout["with"] == {"persist-credentials": False}
+
+
 @pytest.mark.parametrize("name", WORKFLOWS)
 def test_no_workflow_runs_on_pull_request_target(name: str) -> None:
     assert not _runs_on_pull_request_target(WORKFLOWS[name])
