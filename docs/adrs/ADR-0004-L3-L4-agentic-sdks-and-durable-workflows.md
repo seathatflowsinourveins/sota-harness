@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "2.7.0"
+version: "3.0.0"
 date: 2027-01-02
 evidence_checked_utc: "2027-01-01T22:10:00Z"
 layer: L3-L4
