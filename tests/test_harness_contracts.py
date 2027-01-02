@@ -2356,8 +2356,8 @@ TRADING_LANE_SHA256 = {
     ".claude/agents/upstream-researcher.md": (
         "ede2a29d80175a0a3d4c06aed06c1c62e19c68b3812397c2fc430e3e210654a5"
     ),
-    "AGENTS.md": "c5dff097195cfd1103e12dc681aee66e37acb27feda0a12716698eec1990aa98",
-    "HANDOFF_BOOTSTRAP.md": "12b6076391b044c2fa5393b762f0e8d649f1975e9e5f4349ccffe39bb1ba6111",
+    "AGENTS.md": "83d2035692e5dbb5afbafe4351187724011cd33a771f9c1565eb63ed1d96436e",
+    "HANDOFF_BOOTSTRAP.md": "649e02d775595226f776191d8e93e6968c741f3db371ca5b873d21a6096b9022",
     "README.md": "dfb3f5f8c48ddf73fc1c8ba011913e75a06bb9835a84a521df33d55a47f092a1",
     "REVIEW.md": "61d33a8a656161d49cc0406ea16a19657924b446ec1d6fb6ccba46fbe1cc9667",
     "UPSTREAM_MANIFEST.toml": "0942fc7f1cc6805d56fc5ebaafe2f3436f5b5c3592f1cb41690f66219a3c22fd",
@@ -2365,7 +2365,7 @@ TRADING_LANE_SHA256 = {
         "e8de0a3b8d59509f03d6e50a38f91286f9c19924e9759cebcbaadc9020b3d56b"
     ),
     "configs/fleet/SOUL_BASE.md": (
-        "2cd75aec2971ee08029a7f3e88e91036947a513df74e9466f7d6af33272a2039"
+        "dc1df83ea5ada5f53d933762e16ec0ff65da41d1f34f6c996cd39c75484e9595"
     ),
     "docs/adrs/ADR-0001-L0-toolchain-secrets-and-zero-self-invention.md": (
         "3cc88e6a6159d74803d1fd70c378ac9c334b892bb9a6f6d4876f63e6894ebcc4"
@@ -2388,7 +2388,7 @@ TRADING_LANE_SHA256 = {
     "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md": (
         "66e8051ec9a68ab5dd16a7dfaf337f039eff80c2e115801987bd5d4e4b78ac61"
     ),
-    "docs/adrs/CATALOG.md": "d95f3a3afc12e6c3e4af58b4ee0443a85bc58f3dcdfc5d4124d629d58cea43fc",
+    "docs/adrs/CATALOG.md": "8ae3e8f3acfc79db45a27c8008d9a53f78dfd25fb48bac27b0a7be4732f4327c",
     "docs/index.md": "6ee3c9fa39b83731be9fcc6d7cb4c6afabb8e1e5c5c6901f89147549f147f295",
     "zensical.toml": "8322bc46b98f17cfcf07554014792f844ba54ddc0b528ebd6cc51ca8601366f9",
 }
@@ -2922,7 +2922,7 @@ CANONICAL_EXCEPTION_DOCS = (
 DIGEST_DOCS = (*CANONICAL_EXCEPTION_DOCS, "CLAUDE.md", "docs/index.md")
 # Any edit of any of these 10 docs changes this digest and requires reviewing all 10 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "796f9a0133ff908cc805b6936d83b1b0fb29a5d038ba7fe425c4c3ecd394168a"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "5595d694524518fc7c1afbe4b0045e585b6abeb76304c05b8a8ed51957181b17"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -6754,7 +6754,9 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     ):
         assert phrase in invention, f"Missing {phrase!r} in Zero Self-Invention"
     gates = bullets["Primary-Source Evidence & Autonomous Execution"]
-    freeze = "destructive host ops, or an active freeze)"
+    freeze = (
+        "destructive host ops, an active freeze, or `L11` work that rule 6 of `AGENTS.md` leaves"
+    )
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
