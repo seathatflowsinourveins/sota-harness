@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "1.1.0"
+version: "1.1.1"
 date: 2026-12-30
 evidence_checked_utc: "2026-12-30T10:04:07Z"
 layer: L1
@@ -45,7 +45,7 @@ For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_ro
 ## Consequences
 
 - `policy/sota_harness.rego` rejects every model slug that is not listed above from active configuration.
-- `REVIEW.md` requires a blind review by a model family that did not write the pull request, before every merge. GitHub does not enforce it (ADR-0008).
+- `REVIEW.md` requires a blind review by a model family that did not write the pull request, before every merge. See [ADR-0008](ADR-0008-L8-adversarial-review-and-eval-loops.md) for merge-gate enforcement.
 
 ## Primary-Source Evidence
 
