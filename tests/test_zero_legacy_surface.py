@@ -136,7 +136,7 @@ ADR_0008 = "docs/adrs/ADR-0008-L8-adversarial-review-and-eval-loops.md"
 MANIFEST = "UPSTREAM_MANIFEST.toml"
 ADR_0002_HAIKU_LINE = (
     "| [claude-haiku-5-5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | "
-    "2026-10-07 | Rejected: `AGY 1.6.1` does not offer it, and `claude-sonnet-5-6` already "
+    "2026-10-07 | Rejected: `AGY 1.6.7` does not offer it, and `claude-sonnet-5-6` already "
     "is the companion model in Claude Code. |"
 )
 HISTORICAL_VERSIONS = (

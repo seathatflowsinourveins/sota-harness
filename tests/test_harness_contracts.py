@@ -2806,7 +2806,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "0ea1c16a265d44ab5baa5e19605b6d483966ff1f20eea5cf2b16cebc4bcf6f39"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "5b23f1d7788b49ea231c9c695a7e0ed38b6296c866a78bc6d4345c546f905486"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -6412,7 +6412,7 @@ def test_adr0008_live_eval_is_only_the_recipe() -> None:
 
 def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fetch = "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main"
-    review = "codex review --no-read-memories --base refs/remotes/origin/main"
+    review = "codex exec -p deep review --no-read-memories --base refs/remotes/origin/main"
     dry_run = subprocess.run(
         [_real_just(), "--dry-run", "review-codex"],
         cwd=REPO_ROOT,
