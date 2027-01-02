@@ -7,15 +7,23 @@ utils:
     kind: dotted_name
     any:
       # Any part of the name, as in `mlflow.langchain`. Spaces or a line break before a dot don't matter.
-      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
+      - has: { kind: identifier, regex: '^(?:litellm|langchain|langchain_core|langchainhub|langgraph|crewai|autogen|autogen_agentchat|autogen_core|autogen_ext|autogenstudio|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)$' }
       # Python also reads look-alikes such as a full-width letter as ASCII, so only ASCII names are allowed.
       - regex: '[^\x00-\x7F]'
+  # A banned name with a suffix at the start of a module name, as in `langchain_openai.chat_models`.
+  split-package:
+    kind: dotted_name
+    regex: '^(?:litellm|langchain|langgraph|crewai|autogen|pyautogen|semantic_kernel|yfinance|backtrader|vectorbt|talib|ta_lib|streamlit|dash|ccxt)_'
 rule:
+  # An alias after `as` is no dotted_name, so it may have any name.
   any:
     - kind: import_statement
+      has: { any: [{ matches: banned-module }, { matches: split-package }], stopBy: end }
     - kind: import_from_statement
-  # An alias after `as` is no dotted_name, so it may have any name.
-  has: { matches: banned-module, stopBy: end }
+      any:
+        - has: { matches: banned-module, stopBy: end }
+        # Only the module after `from`: in `from dashboards import langgraph_panel`, the other name is no package.
+        - has: { matches: split-package, field: module_name }
 ---
 id: ban-wildcard-bind
 language: yaml
@@ -23,9 +31,12 @@ severity: error
 message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
 rule:
   any:
-    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
-    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
-    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    - kind: plain_scalar
+    - kind: double_quote_scalar
+    - kind: single_quote_scalar
+    - kind: block_scalar # A multi-line value after `|` or `>`, with any `#` comment in it.
+  # A digit before it makes it another address, such as 10.0.0.0, unless that digit ends `\1` (sed) or `%20` (a URL).
+  regex: '(?:^|[^0-9]|\\[0-9]|%[0-9A-Fa-f]{2})0+\.0\.0\.0'
 ignores:
   - .github/**
   - rules/**
