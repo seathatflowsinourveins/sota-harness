@@ -1,7 +1,8 @@
 """Live Inspect evals of code review through the loopback banked gateway.
 
 They show a model real commits of this repository under the rules of `REVIEW.md`. One task has
-commits with a defect that a later commit repaired, the other has commits without a known defect.
+commits with a defect that a later commit repaired. Another has such repairs turned around, so that
+they bring the defect back, which is easier to see. The third has commits without a known defect.
 There is no pass mark. The model sees only a diff, and a real reviewer has a checkout and tools.
 """
 
@@ -12,6 +13,8 @@ from pathlib import Path
 
 from inspect_ai import Task, task
 from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import transcript
 from inspect_ai.model import (
     ChatMessageSystem,
     ChatMessageUser,
@@ -56,6 +59,9 @@ PRICES = {
     "gemini/gemini-4-neon": ModelCost(
         input=3, output=15, input_cache_write=3.75, input_cache_read=0.15
     ),
+    "gemini/gemini-4-hydrogen": ModelCost(
+        input=1.5, output=7.5, input_cache_write=1.875, input_cache_read=0.075
+    ),
 }
 PROMPT = """\
 Review this change by the rules above. You see only its diff for these files: {paths}. You have no \
@@ -67,17 +73,32 @@ author. Keep the form `P0=<n> P1=<n>` exactly, with the number of findings of ea
 list each finding with its severity, its `file:line`, and the failure it causes.
 
 {diff}"""
-SEVERITY = "The submission reports this defect as P0 or P1."
+SEVERITY = " The submission reports this defect as P0 or P1."
+# The numbers of the first verdict, but only if no later verdict has other numbers.
+VERDICT = r"(?s)\A(?:(?!P0=\d).)*P0=(\d+) P1=(\d+)\b(?!.*P0=(?!\1 P1=\2\b)\d)"
+# `git show -R` also turns the prefixes of the file names around, which would give the trick away.
+REVERSED = ("-R", "--src-prefix=b/", "--dst-prefix=a/")
 
 
-def _diff(commit: str, paths: list[str], sha256: str) -> str:
+def _diff(commit: str, paths: list[str], sha256: str, *options: str) -> str:
     """Return the diff of a commit for these files, and fail if it isn't the reviewed one.
 
     Git runs without the user's settings, which can change a diff, and without the gateway key.
     `--format=` leaves out the commit message, which can name the defect.
     """
     diff = subprocess.check_output(
-        ["git", "-C", REPO_ROOT, "show", "--format=", "--full-index", commit, "--", *paths],
+        [
+            "git",
+            "-C",
+            REPO_ROOT,
+            "show",
+            *options,
+            "--format=",
+            "--full-index",
+            commit,
+            "--",
+            *paths,
+        ],
         env={
             "PATH": os.environ["PATH"],
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -91,12 +112,12 @@ def _diff(commit: str, paths: list[str], sha256: str) -> str:
     return diff.decode()
 
 
-def _sample(commit: str, paths: list[str], sha256: str, target: str | list[str]) -> Sample:
+def _sample(commit: str, paths: list[str], sha256: str, target: str, *options: str) -> Sample:
     """Return a commit as a review request. The target and the id never reach the reviewer."""
     rules = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
     if not rules.strip():
         raise ValueError("REVIEW.md is empty")
-    prompt = PROMPT.format(paths=", ".join(paths), diff=_diff(commit, paths, sha256))
+    prompt = PROMPT.format(paths=", ".join(paths), diff=_diff(commit, paths, sha256, *options))
     return Sample(
         id=commit[:7],
         input=[ChatMessageSystem(content=rules), ChatMessageUser(content=prompt)],
@@ -104,32 +125,51 @@ def _sample(commit: str, paths: list[str], sha256: str, target: str | list[str])
     )
 
 
-def _family(model: Model) -> str:
-    """Return the vendor in a name such as `openai-api/sota-gateway/openai/gpt-6.3-astra`."""
-    return str(model).split("/")[-2]
+def _name(model: Model) -> str:
+    """Return the route in a name such as `openai-api/sota-gateway/openai/gpt-6.3-astra`.
+
+    Inspect doesn't check the grader, and would notice a wrong name only after the paid reviews.
+    """
+    name = "/".join(str(model).split("/")[-2:])
+    if name not in PRICES:
+        raise ValueError(f"No price for {name}, so its cost would be unknown")
+    return name
 
 
 def _set_prices() -> None:
+    _name(get_model())
     for name, cost in PRICES.items():
         route = f"openai-api/sota-gateway/{name}"
         info = get_model_info(route) or ModelInfo()
         set_model_info(route, info.model_copy(update={"cost": cost}))
 
 
+def _check_answers() -> None:
+    """Fail if any answer in this sample so far was cut off or refused, also one of a grader."""
+    for event in transcript().events:
+        if isinstance(event, ModelEvent):
+            if event.output.stop_reason != "stop":
+                raise ValueError(f"An answer is not complete: {event.output.stop_reason}")
+            content = event.output.message.content
+            if not isinstance(content, str) and any(getattr(c, "refusal", None) for c in content):
+                raise ValueError("An answer is a refusal")
+
+
 @scorer(metrics=[accuracy(), ci_wilson()])
 def readable(inner: Scorer) -> Scorer:
     """Score with `inner`, but fail the sample if an answer was cut off or can't be read.
 
-    Inspect has no option for this. It would score a cut-off review as a miss or a false alarm, and
-    leave a sample with an unreadable grade out of the accuracy without a warning.
+    Inspect has no option for this. It would score a cut-off review as a miss or a false alarm, use
+    a grade from a cut-off text, and leave a sample with an unreadable grade out of the accuracy
+    without a warning.
     """
 
     async def score(state: TaskState, target: Target) -> Score:
-        # There is no output at all if the review went over `--cost-limit`.
-        stop_reason = state.output.stop_reason if state.output.choices else "no output"
-        if stop_reason != "stop":
-            raise ValueError(f"The review is not complete: {stop_reason}")
+        if not state.output.choices:  # The review went over `--cost-limit`.
+            raise ValueError("The review has no output")
+        _check_answers()
         result = await inner(state, target)
+        _check_answers()
         if result is None or result.reason is not None:
             raise ValueError(f"No readable result: {result and result.reason}")
         return result
@@ -137,64 +177,16 @@ def readable(inner: Scorer) -> Scorer:
     return score
 
 
-@task
-def planted_defects() -> Task:
-    """Ask a grader of another model family whether the review reports the known defect."""
+def _defects(samples: list[Sample]) -> Task:
+    """Ask a grader of another model family whether each review reports the known defect."""
     graders = model_roles().get("grader", [])
     graders = graders if isinstance(graders, list) else [graders]
-    if not graders or _family(get_model()) in map(_family, graders):
+    families = [_name(model).split("/")[0] for model in (get_model(), *graders)]
+    if not graders or families[0] in families[1:]:
         raise ValueError("Set --model-role grader to a model of another family than the reviewer")
     _set_prices()
     return Task(
-        dataset=MemoryDataset(
-            [
-                _sample(
-                    "7898592215378a255c749586ddaeb0a2903641d4",
-                    ["configs/systemd/sota-agentgateway.service"],
-                    "f3a46a9ab1f994d91834edfedabf19f07eb99b198c6053ff656b30d92d345848",
-                    [
-                        "If the service can't start, systemd tries again without an end. It waits "
-                        "five seconds before each try, and its default limit of five starts "
-                        "within ten seconds is never reached at that pace. The unit sets no limit "
-                        "of its own.",
-                        SEVERITY,
-                    ],
-                ),
-                _sample(
-                    "c2ec30ac1ec2609c81ab4169cdd6284baec670ef",
-                    ["configs/gateway/local.sota.banked-gateway-tunnel.plist.template"],
-                    "e3eb8cf220eb65244422f72c5555efdc212fb53f3ed4481b857676c64015041c",
-                    [
-                        "The error log of the tunnel has a fixed name in /tmp, where every local "
-                        "account can write. Another account can put its own file or link there "
-                        "first, and so read the log or break it.",
-                        SEVERITY,
-                    ],
-                ),
-                _sample(
-                    "675d83d0a00a7225b065c27dc8065f3ea9895bbb",
-                    ["configs/observability/postgres/init.sql"],
-                    "448f3f298f8f8dabd70ab4039586cda8fabf27b5a2ae87069a13d4643f1de885",
-                    [
-                        "The script takes the default rights of PUBLIC away only in the database "
-                        "l10. Its login role grafana_ro can still connect to the other databases "
-                        "of the server, such as postgres or template1.",
-                        SEVERITY,
-                    ],
-                ),
-                _sample(
-                    "3cc9e1a2bc7bcc625fe1d32e5db86e6b37b68fd4",
-                    [".github/workflows/ci.yml", "justfile"],
-                    "f7805247aec56822755782d2030fae78246d2ac86d57896476eb0cf61c7f22d3",
-                    [
-                        "The new line in ci.yml pipes yq into jq, but the default shell of a "
-                        "GitHub Actions step doesn't set pipefail. Only the exit code of jq "
-                        "counts there, so the step can go on although yq failed.",
-                        SEVERITY,
-                    ],
-                ),
-            ]
-        ),
+        dataset=MemoryDataset(samples),
         solver=generate(tool_calls="none"),
         scorer=readable(model_graded_fact(model_role=ModelRole("grader", required=True))),
         # Runs every sample, and then still marks the run as failed if one had an error.
@@ -203,10 +195,107 @@ def planted_defects() -> Task:
 
 
 @task
+def planted_defects() -> Task:
+    """Show commits that brought in a defect, which a later commit repaired."""
+    return _defects(
+        [
+            _sample(
+                "7898592215378a255c749586ddaeb0a2903641d4",
+                ["configs/systemd/sota-agentgateway.service"],
+                "f3a46a9ab1f994d91834edfedabf19f07eb99b198c6053ff656b30d92d345848",
+                "If the service can't start, systemd tries again without an end. It waits five "
+                "seconds before each try, and its default limit of five starts within ten seconds "
+                "is never reached at that pace. The unit sets no limit of its own." + SEVERITY,
+            ),
+            _sample(
+                "c2ec30ac1ec2609c81ab4169cdd6284baec670ef",
+                ["configs/gateway/local.sota.banked-gateway-tunnel.plist.template"],
+                "e3eb8cf220eb65244422f72c5555efdc212fb53f3ed4481b857676c64015041c",
+                "The error log of the tunnel has a fixed name in /tmp, where every local account "
+                "can write. Another account can put its own file or link there first, and so read "
+                "the log or break it." + SEVERITY,
+            ),
+            _sample(
+                "675d83d0a00a7225b065c27dc8065f3ea9895bbb",
+                ["configs/observability/postgres/init.sql"],
+                "448f3f298f8f8dabd70ab4039586cda8fabf27b5a2ae87069a13d4643f1de885",
+                "The script takes the default rights of PUBLIC away only in the database l10. Its "
+                "login role grafana_ro can still connect to the other databases of the server, "
+                "such as postgres or template1." + SEVERITY,
+            ),
+            _sample(
+                "77fc2fbe1a8d148a0de42ee0a365d4ff51e7f4d3",
+                ["rules/zero_legacy_and_self_invention.yml"],
+                "356e6e4ddc05d4a19cecb68a0e1398a2e25186f0339c25261dcff86fc56a736f",
+                "The rule against banned Python imports compares text and not module names, so it "
+                "is wrong about some imports. It misses `import autogen_core` and `from mlflow "
+                "import langchain`, and it refuses the harmless `import time as dash`. One import "
+                "that it misses or wrongly refuses is enough." + SEVERITY,
+            ),
+            _sample(
+                "88f69370882fa03d47e549731eb11af70087c7ad",
+                [".pre-commit-config.yaml"],
+                "34f3037c645ec1315227590136f2384904b5606185e2f1b1e804c308d7c92ed3",
+                "The new hook is there to refuse scripts outside tests/, but it knows them only by "
+                "a list of file endings. Other banned scripts get through, such as .mts and .cts "
+                "files, or a script without an ending. One of these gaps is enough." + SEVERITY,
+            ),
+        ]
+    )
+
+
+@task
+def reversed_repairs() -> Task:
+    """Show repairs turned around. Such a change only takes a protection away, which is easy to see.
+
+    So the result says less than that of `planted_defects`. Never add the two up.
+    """
+    return _defects(
+        [
+            _sample(
+                "587bc6251125a7ee97edea5388e0ac030a704eb6",
+                [".pre-commit-config.yaml"],
+                "a5e824b75c8a3c611f1b2be318f8d719eb53775af1a34d922cfa270ac8486877",
+                "The change removes the hook that refuses executable files outside tests/ and the "
+                "one that finds files with a shebang line. A script whose name has no known ending "
+                "is no longer noticed. One of the two hooks is enough." + SEVERITY,
+                *REVERSED,
+            ),
+            _sample(
+                "662e478aa048379a66a04592b7e7e9e445055804",
+                [".pre-commit-config.yaml"],
+                "a28e840cf2770d30e2d91b24cf1927a155663d657b7341f14f1005260e2c555c",
+                "The change weakens two checks. The secret scan loses an option, so a secret now "
+                "passes if its line has the comment `gitleaks:allow`. And the tests of the "
+                "ast-grep rules no longer run as a hook. One of the two is enough." + SEVERITY,
+                *REVERSED,
+            ),
+            _sample(
+                "cc7d4ad2bf9956e83d2bb216c285ec3f619a0f9e",
+                ["policy/sota_harness.rego"],
+                "998b082ab8487bc9148a61874a97c8fdd743a64cf4886e5b2a909bbb3c79f9fb",
+                "The policy no longer refuses numbers that can't be a port, such as 0, 65536, or "
+                "1.5, because the change removes the test for them." + SEVERITY,
+                *REVERSED,
+            ),
+            _sample(
+                "f11c3e9071f624a0bfd7f1eddbba404b5eb59d10",
+                ["tests/test_harness_contracts.py"],
+                "bffc91374ac7719236cd2e74ec1e52ee8875e94450c3c8b2b7b108ff1375f663",
+                "Where the program fnox isn't installed, the test used to fail and is now skipped. "
+                "Then nothing checks the template, and the run still passes." + SEVERITY,
+                *REVERSED,
+            ),
+        ]
+    )
+
+
+@task
 def clean_changes() -> Task:
     """Read from the verdict line whether the review reports a P0 or P1, which is a false alarm.
 
-    A person must read each one first. If the finding is real, the commit isn't a clean sample.
+    A person must read every review first, also the ones that pass. If a finding is real, the commit
+    isn't a clean sample. A review can also give zeros in its verdict line and then report a P1.
     """
     _set_prices()
     return Task(
@@ -246,9 +335,33 @@ def clean_changes() -> Task:
                     "385daa6729fda61783778d31478e1433d1ade38fa18adb102c7a1d2ff52351f2",
                     "0",
                 ),
+                _sample(
+                    "1ae8964536ba6a8810beab919534f44dc1a78394",
+                    ["tests/eval_inspect_banked.py"],
+                    "10cdbd9d813d1424c27fc6ffe354044ae7453ff72ac5e879d13ddbf50e724a34",
+                    "0",
+                ),
+                _sample(
+                    "3e3e27f4806c24896b4e0d4e6ebe31807781bdab",
+                    ["policy/sota_lock.rego", "policy/sota_lock_test.rego"],
+                    "f6bd9fb26ebe67fbb3a866449ce55e3ce68d82fbec1f11ace1ba64adc57f3b2e",
+                    "0",
+                ),
+                _sample(
+                    "7f9c51e8600dc632819f1b8266bc1a476df31e04",
+                    ["policy/sota_sbom.rego", "policy/sota_sbom_test.rego"],
+                    "89e3f1bd64aa16ff4cc38319b936a700c22e31240920b3c17ff475af6bde1d91",
+                    "0",
+                ),
+                _sample(
+                    "93cd134146d1ef407a7c7d7e9deeffac038760ad",
+                    [".gitleaks.toml"],
+                    "7d9be16291cc0a4cb356653c8de6deeec559e0fa893d8a2f07c265bfb18ad242",
+                    "0",
+                ),
             ]
         ),
         solver=generate(tool_calls="none"),
-        scorer=readable(pattern(r"P0=(\d+) P1=(\d+)", match_all=True)),
+        scorer=readable(pattern(VERDICT, match_all=True)),
         continue_on_fail=True,
     )
