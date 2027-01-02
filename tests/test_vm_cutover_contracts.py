@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "0a5c3676fcd4f5ea41f5798654b8b2103de437d086e9339ef093054e84153793"
+REVIEWED_SHA256 = "6ca232d1a8c18bd75b9c6c9d123197a5891ac26f00730e3971ca5a3ed19e661f"
 
 
 def _decision(adr: str) -> str:
@@ -845,10 +845,11 @@ KEPT_SENTENCES = (
     (ADR, "So a comment, review, or message under that shared account does not prove human"),
     (ADR, "That needs the owner's direct confirmation out-of-band, through an independent"),
     (ADR, "It covers only that work, and only until the owner withdraws it"),
-    (ADR, "So before you start any of it, fetch `main` of this repository and read this ADR and"),
+    (ADR, "So before you start any of it, read `AGENTS.md` on the current `main` with `gh api "),
+    (ADR, "Read this ADR with the same command and its own path, `docs/adrs/ADR-0010-"),
     (ADR, "For any other work, the list below must still name it, the owner's freeze-lift comment"),
     (ADR, "must still be visible and unedited, and no newer comment there may withdraw it."),
-    (ADR, "If you can't check this, don't start."),
+    (ADR, "If a command fails or you can't check this, don't start."),
     (ADR, "Any other `L11` work needs its own out-of-band confirmation by the owner."),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
     (MANIFEST_TEXT, "CVE-2026-156994 and CVE-2026-53490 stay open"),
