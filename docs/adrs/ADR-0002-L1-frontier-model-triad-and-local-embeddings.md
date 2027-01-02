@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.1.1"
-date: 2026-12-30
-evidence_checked_utc: "2026-12-30T10:04:07Z"
+version: "1.2.0"
+date: 2027-01-02
+evidence_checked_utc: "2027-01-02T08:37:02Z"
 layer: L1
 ---
 
@@ -25,7 +25,7 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 
 - **Anthropic:** `claude-opus-5-6` (`anthropic_primary`, autonomous engineering and architecture) and `claude-sonnet-5-6` (`anthropic_companion`) via [Claude Code `2.1.358`](https://github.com/anthropics/claude-code/releases/tag/v2.1.358).
 - **OpenAI:** `gpt-6.3-astra` (`openai_primary`, `model_reasoning_effort="high"` by default, `service_tier="default"`, `features.fast_mode=false`) via [Codex `0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0).
-- **Google:** `gemini-4-neon` (`google_primary`), `gemini-4-carbon` (`google_long_horizon`), and `gemini-4-hydrogen` (`google_fast`) via [AGY `1.6.1`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.1), plus `gemini-helium` (`google_executor`) for focused executor tasks only.
+- **Google:** `gemini-4-neon` (`google_primary`), `gemini-4-carbon` (`google_long_horizon`), and `gemini-4-hydrogen` (`google_fast`) via [AGY `1.6.7`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.7), plus `gemini-helium` (`google_executor`) for focused executor tasks only.
     - **Focused executor:** It carries out well-scoped steps that are already planned, such as searches, file edits, builds, and test runs. Architecture, complex engineering, and blind reviews stay with the primary models `claude-opus-5-6`, `gpt-6.3-astra`, and `gemini-4-neon`. A Helium verdict does not count as the review that `REVIEW.md` requires.
     - **Access:** In this harness, only through `AGY`, where `agy models` lists it once per effort level, such as `gemini-helium-high`. Google also serves it on the Gemini API, but the banked gateway (ADR-0005) has no route for it.
     - **Relation to Hydrogen:** Google says Helium "[succeeds](https://aistudio.google.com/docs/whats-new-gemini-helium)" Hydrogen and [recommends the upgrade](https://aistudio.google.com/docs/choosing-a-model). Hydrogen is still a stable model with no announced shutdown date, so it keeps its role until the owner retires it.
@@ -49,7 +49,7 @@ For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_ro
 
 ## Primary-Source Evidence
 
-Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum below, which was checked 2026-12-30T04:55:51Z. Every row outside that addendum was read again on 2026-12-25 UTC, at the time given above or later that day. On 2026-12-30T10:04:07Z, the reasons in the local embedding table were revised without a new check of its sources, because license no longer decides a row (ADR-0001). Licenses are SPDX identifiers, recorded for provenance only. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/). `—` means `UPSTREAM_MANIFEST.toml` sets no version.
+Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum below, which was checked 2026-12-30T04:55:51Z. Every row outside that addendum was read again on 2026-12-25 UTC, at the time given above or later that day. On 2026-12-30T10:04:07Z, the reasons in the local embedding table were revised without a new check of its sources, because license no longer decides a row (ADR-0001). On 2027-01-02, only what `AGY 1.6.7` offers was checked again, with `agy models`. Licenses are SPDX identifiers, recorded for provenance only. `LicenseRef-` marks terms that are not on the [SPDX License List](https://spdx.org/licenses/). `—` means `UPSTREAM_MANIFEST.toml` sets no version.
 
 **Models in use.** The hosted models are proprietary services: see the terms of [Anthropic](https://www.anthropic.com/legal/commercial-terms), [OpenAI](https://openai.com/policies/services-agreement/), and [Google](https://aistudio.google.com/docs/terms). Google's dates and lifecycle states are from its [changelog](https://aistudio.google.com/docs/changelog) and its [lifecycle table](https://aistudio.google.com/docs/deprecations).
 
@@ -61,7 +61,7 @@ Checked 2026-12-25T01:37:47Z, except for the independent benchmark addendum belo
 | [`gemini-4-neon`](https://aistudio.google.com/docs/models/gemini-4-neon) | `google_primary` | LicenseRef-Proprietary | 2026-11-18 | Generally available, no announced shutdown date. "[Built for complex, interactive software engineering](https://aistudio.google.com/docs/choosing-a-model)". |
 | [`gemini-4-carbon`](https://aistudio.google.com/docs/models/gemini-4-carbon) | `google_long_horizon` | LicenseRef-Proprietary | 2026-11-10 | Generally available, no announced shutdown date. "[Built for long-horizon asynchronous work and deep verification](https://aistudio.google.com/docs/choosing-a-model)". Its highest [thinking level](https://aistudio.google.com/docs/thinking) is `high`. |
 | [`gemini-4-hydrogen`](https://aistudio.google.com/docs/models/gemini-4-hydrogen) | `google_fast` | LicenseRef-Proprietary | 2026-11-12 | Generally available, no announced shutdown date. |
-| [`gemini-helium`](https://aistudio.google.com/docs/models/gemini-helium) | `google_executor` | LicenseRef-Proprietary | 2026-12-18 | Generally available, no announced shutdown date. Google's [Antigravity page](https://antigravity.google/docs/models/) says it is "built for focused execution, high-frequency coding workflows, and parallel subagent tasks". It is the default executor of Orchestrator where the plan, region, and client version offer it, with `gemini-4-hydrogen` as the fallback. `agy models` of the installed `AGY 1.6.1` lists it with `low`, `medium`, `high`, and `xhigh` effort. |
+| [`gemini-helium`](https://aistudio.google.com/docs/models/gemini-helium) | `google_executor` | LicenseRef-Proprietary | 2026-12-18 | Generally available, no announced shutdown date. Google's [Antigravity page](https://antigravity.google/docs/models/) says it is "built for focused execution, high-frequency coding workflows, and parallel subagent tasks". It is the default executor of Orchestrator where the plan, region, and client version offer it, with `gemini-4-hydrogen` as the fallback. `agy models` of the installed `AGY 1.6.7` lists it with `low`, `medium`, `high`, and `xhigh` effort. |
 | [`embeddinggemma-2:740m`](https://ollama.com/library/embeddinggemma-2:740m) | `local_embedding_only` | Apache-2.0 | 2026-10-06 | Official Ollama library tag. License from the [publisher's model card](https://huggingface.co/google/embeddinggemma-2), which also requires following the [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy). Pinned registry manifests: [`740m-q8_0`](https://registry.ollama.ai/v2/library/embeddinggemma-2/manifests/740m-q8_0) `sha256:f4981a15b99858ad1f2e0729416e526be7b4f428291b40082b9e4f7b27b5f62f` (GGUF, on the Linux host, needs Ollama `0.40.4`) and [`740m-mxfp8`](https://registry.ollama.ai/v2/library/embeddinggemma-2/manifests/740m-mxfp8) `sha256:a4efd357164f4bb30a45b0f0e7bc45e8dfa5be181de738c3227426624b3f8189` (safetensors, on the Mac, needs Ollama `0.36.0`). |
 
 **Local runtime.** The licenses and dates of the three CLIs are in ADR-0003.
@@ -107,15 +107,15 @@ Each score belongs to a model, an effort level, and an agent harness together, a
 
 The index combines 9 evaluations: `AA-Briefcase v1.1`, `AutomationBench-AA v1.5`, `Terminal-Bench 4.1`, `FrontierCode-AA 2.0`, `AA-Omniscience v1.1`, `GDP.pdf v1.1`, `HLE-Diamond`, `FrontierPhysics`, and `Terminal-Bench-Science 0.1`. `Terminal-Bench 4.1` is one of them, so the two sources are not fully independent of each other. `outputSpeed` is the end-to-end output throughput, including reasoning tokens, on the benchmark harness of Artificial Analysis. It fluctuates across effort levels and provider endpoints. Both Anthropic entries carry the label `Default Fallback`.
 
-**2026 Focused Executor Primary-Source Falsification Table.** Released is the date in the vendor's changelog or model page. All are proprietary API models. What `AGY` offers is from its [model page](https://antigravity.google/docs/models/) and from `agy models` of the installed `AGY 1.6.1`.
+**2026 Focused Executor Primary-Source Falsification Table.** Released is the date in the vendor's changelog or model page. All are proprietary API models. What `AGY` offers is from its [model page](https://antigravity.google/docs/models/) and from `agy models` of the installed `AGY 1.6.7`.
 
 | Candidate | Released | Decision |
 | :--- | :--- | :--- |
-| [gemini-helium](https://aistudio.google.com/docs/models/gemini-helium) | 2026-12-18 | **Adopted.** Built for this role by its vendor's [own description](https://antigravity.google/docs/models/), and offered by `AGY 1.6.1`. |
+| [gemini-helium](https://aistudio.google.com/docs/models/gemini-helium) | 2026-12-18 | **Adopted.** Built for this role by its vendor's [own description](https://antigravity.google/docs/models/), and offered by `AGY 1.6.7`. |
 | [gemini-4-hydrogen](https://aistudio.google.com/docs/models/gemini-4-hydrogen) | 2026-11-12 | Rejected for this role: Google says Helium [succeeds it](https://aistudio.google.com/docs/whats-new-gemini-helium). It stays approved as `google_fast`. |
 | [gemini-4-neon](https://aistudio.google.com/docs/models/gemini-4-neon) | 2026-11-18 | Rejected for this role: it plans and reviews as `google_primary`. |
-| [claude-sonnet-5-6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview) | 2026-12-21 | Rejected for this role: `AGY 1.6.1` offers only an older Sonnet. It stays approved as the companion in Claude Code. |
-| [claude-haiku-5-5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | 2026-10-07 | Rejected: `AGY 1.6.1` does not offer it, and `claude-sonnet-5-6` already is the companion model in Claude Code. |
+| [claude-sonnet-5-6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview) | 2026-12-21 | Rejected for this role: `AGY 1.6.7` offers only an older Sonnet. It stays approved as the companion in Claude Code. |
+| [claude-haiku-5-5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | 2026-10-07 | Rejected: `AGY 1.6.7` does not offer it, and `claude-sonnet-5-6` already is the companion model in Claude Code. |
 
 **2026 Local Embedding Primary-Source Falsification Table.** Created is `createdAt` from the Hugging Face API. Licenses come from each model card. Official tags are those in Ollama's own [embedding list](https://ollama.com/search?c=embedding&o=newest).
 

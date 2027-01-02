@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "2.0.0"
+version: "3.0.0"
 date: 2027-01-02
 evidence_checked_utc: "2027-01-02T07:05:34Z"
 layer: L10-L11
@@ -153,7 +153,7 @@ Live trading execution services run on WSL2 and were put under a switch freeze. 
 - **Zero Standing Bots (Retire Existing WSL Bots Without Replacement):** The target topology sets `target_ecosystem_front_door_bots = 0` in [ADR-0003](ADR-0003-L2-interactive-harnesses-and-orca-fleet.md). On 2026-12-24 `orca bot list --environment local --json` on the Mac listed `9` reachable bots (all on the WSL server `noesis`, and none on the Mac itself, where only the folders of `4` earlier bots are left). Because `orca bot list` reports reachable bots rather than a complete inventory of running WSL processes, that snapshot alone does not establish current runtime activity. Zero standing bots (and no `MASTER`) are started on `SOTA-Harness-VM` or the Mac. For the existing WSL bots, step 2 needs a new confirmation from the owner (see "What still applies" above):
     1. The owner decides who finishes the open items of the WSL bots. The items stay on the WSL host. They are not exported, imported, or deleted.
     2. Stop legacy `MASTER` and any retired WSL standing bots, confirm they cannot restart by themselves (nor via scheduled automations), and make sure no other bot acts in their place.
-    3. Start zero replacement standing bots on `SOTA-Harness-VM` (`target_ecosystem_front_door_bots = 0`); `L0`–`L10` triggers run solely via deterministic zero-LLM runners (GitHub Actions, DBOS, `systemd`, `launchd`) and on-demand stateless ephemeral worktree workers.
+    3. Start zero replacement standing bots on `SOTA-Harness-VM` (`target_ecosystem_front_door_bots = 0`); `L0`–`L10` triggers run solely via deterministic zero-LLM runners (GitHub Actions, DBOS, `systemd`, `launchd`), Orca's own scheduled automations without a bot, for runs where a missed start does no harm ([ADR-0003](ADR-0003-L2-interactive-harnesses-and-orca-fleet.md)), and on-demand stateless ephemeral worktree workers. These automations are for `L0`–`L10` only.
 - **MySQL Retirement Gate:** The `workspace-local` stack and its Docker volumes stay as they are until both of these are true:
     - **Owner release:** The owner has released the stack's data explicitly, after the freeze-lift comment. The decision of 2026-12-24 to move none of it does not release it. It means that there is no backup, and `docker compose down -v` deletes the volumes for good.
     - **Working replacement:** Everything the stack is still used for runs on the replacement, from upstream releases and without custom code. Perspective is not deployed, for the reasons above, so nothing meets this today.

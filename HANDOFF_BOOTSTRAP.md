@@ -12,5 +12,5 @@ Ground yourself strictly from this repository:
 4. Keep L11 live-trading custody isolated in seathatflowsinourveins/noesis. What agents may do in noesis is stated only in rule 6 of AGENTS.md on the current main.
 5. Verify every change with `just check` before reporting results.
 6. Match effort to the task: low for routine checks, medium for straightforward edits, high (default) for complex engineering and standard blind reviews, xhigh for deep architecture, security, concurrency, and high-stakes blind reviews (`claude --effort <level>`, `codex -p fast|standard|deep|adversarial`).
-7. Follow the review lifecycle in docs/adrs/ADR-0008-L8-adversarial-review-and-eval-loops.md: `just check` and `/code-review` before the PR; opposite-family review plus green hosted CI on the exact final head SHA before merge; `/eval-builder` to test a REVIEW.md rule against past PRs that introduced bugs before merging the rule.
+7. Follow the review lifecycle in docs/adrs/ADR-0008-L8-adversarial-review-and-eval-loops.md: `just check` and `/code-review --include-nits` before the PR; opposite-family review plus green hosted CI on the exact final head SHA before merge; `/eval-builder` to test a REVIEW.md rule against past PRs that introduced bugs before merging the rule.
 ```

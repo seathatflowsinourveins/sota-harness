@@ -130,14 +130,15 @@ eval-banked:
 eval-inspect:
     d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
-# OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
-# fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
-# `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
-# name because Git reads a short `origin/main` as a local tag or branch of that name first. Without the memory flag,
-# a reviewer whose memories are turned on in its Codex configuration does not start cold.
+# OpenAI review for changes authored by another model family. `--effort high` also holds where the profiles of this
+# repository are not installed. The fetch comes first because Codex does not fetch, and both the local `main` and the
+# last fetched main of `origin` can be behind. It names both sides because `git fetch origin main` updates the base
+# only if the clone's configured mapping covers it. The base has its full name because Git reads a short `origin/main`
+# as a local tag or branch of that name first. Without the memory flag, a reviewer whose memories are turned on in its
+# Codex configuration does not start cold.
 review-codex:
     git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-    codex review --no-read-memories --base refs/remotes/origin/main
+    codex review --effort high --no-read-memories --base refs/remotes/origin/main
 
 # Anthropic cloud review for changes authored by another model family. May use paid credits.
 review-ultra:
