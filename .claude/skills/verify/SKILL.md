@@ -18,7 +18,7 @@ uv sync --locked --all-groups
 
 ## 2. Run the gates
 
-The first three don't depend on each other. Run `just eval-banked` and `just eval-inspect` only after `just check` has passed, because both use the gateway's real client key. For example, `just check` refuses a `promptfooconfig.banked.yaml` that would send the key to another address. Each gate must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
+The first three don't depend on each other. Run `just eval-banked`, `just eval-inspect`, and `just eval-review` only after `just check` has passed, because all three use the gateway's real client key. For example, `just check` refuses a `promptfooconfig.banked.yaml` that would send the key to another address. Each gate must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
@@ -27,10 +27,11 @@ The first three don't depend on each other. Run `just eval-banked` and `just eva
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 | `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A failed assertion or request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
 | `just eval-inspect` | Changes to `tests/eval_inspect_banked.py` | A real model answers every sample exactly through the running banked gateway. Only a reported `accuracy` of `1.0` is a pass (ADR-0008): the recipe exits `0` even after wrong answers or failed requests | The same gateway and `fnox` profile, and the synced `uv` environment |
+| `just eval-review` | Changes to the samples or the prompt in `tests/eval_inspect_review.py`. After a change of a scorer, `just eval-review-score` on an old log is enough | How a real model reviews past commits. It has no pass mark: read the reviews, and check that the run doesn't have the status `error` (ADR-0008) | The same as `just eval-inspect`, the full Git history, and the owner's approval, because one run makes up to 15 paid calls in each pass |
 
-The last two don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
+The last three don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
 
-A cloud session usually lacks those programs and the live gateway, so `just doctor` and the three evals can't pass there. Report them as not run, never as passed.
+A cloud session usually lacks those programs and the live gateway, so `just doctor` and the four evals can't pass there. Report them as not run, never as passed.
 
 ## 3. Run the part that changed
 
