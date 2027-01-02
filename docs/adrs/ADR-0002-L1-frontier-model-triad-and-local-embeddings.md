@@ -45,7 +45,7 @@ For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_ro
 ## Consequences
 
 - `policy/sota_harness.rego` rejects every model slug that is not listed above from active configuration.
-- `REVIEW.md` requires a blind review by a model family that did not write the pull request, before every merge. Once `cold-review` is added to `protect-main` (`30185270`), GitHub requires that commit status on the latest PR head, while `REVIEW.md` defines a valid review (ADR-0008).
+- `REVIEW.md` requires a blind review by a model family that did not write the pull request, before every merge. See [ADR-0008](ADR-0008-L8-adversarial-review-and-eval-loops.md) for merge-gate enforcement.
 
 ## Primary-Source Evidence
 
