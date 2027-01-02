@@ -18,7 +18,7 @@ uv sync --locked --all-groups
 
 ## 2. Run the gates
 
-The first three don't depend on each other. Run `just eval-banked` and `just eval-inspect` only after `just check` has passed, because both use the gateway's real client key. For example, `just check` refuses a `promptfooconfig.banked.yaml` that would send the key to another address. Each gate must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
+The first three don't depend on each other. Run `just eval-banked`, `just eval-inspect`, and `just eval-review` only after `just check` has passed, because all three use the gateway's real client key. For example, `just check` refuses a `promptfooconfig.banked.yaml` that would send the key to another address. Each gate must exit `0`, and `just eval-inspect` must also report an `accuracy` of `1.0`.
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
@@ -27,10 +27,13 @@ The first three don't depend on each other. Run `just eval-banked` and `just eva
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 | `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A failed assertion or request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
 | `just eval-inspect` | Changes to `tests/eval_inspect_banked.py` | A real model answers every sample exactly through the running banked gateway. Only a reported `accuracy` of `1.0` is a pass (ADR-0008): the recipe exits `0` even after wrong answers or failed requests | The same gateway and `fnox` profile, and the synced `uv` environment |
+| `just eval-review` | Changes to `tests/eval_inspect_review.py` | Nothing by itself: a real model reviews 13 past commits, and you read the reviews (ADR-0008). The recipe exits `0` even after failed requests | The same as `just eval-inspect`, the full Git history, and the owner's approval: one run sends at most 13 paid requests, 5 for `planted_defects` and 8 for `clean_changes` |
 
-The last two don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
+The last three don't test an edited gateway config, because the running gateway uses its own staged copy. Check such a change as in step 3.
 
-A cloud session usually lacks those programs and the live gateway, so `just doctor` and the three evals can't pass there. Report them as not run, never as passed.
+A cloud session usually lacks those programs and the live gateway, so `just doctor` and the four evals can't pass there. Report them as not run, never as passed.
+
+To read the reviews, run `uv run --no-sync inspect view --log-dir ~/.local/state/sota-harness/inspect-logs`. Each sample shows its known defect as `TARGET`. A cut-off review looks like a whole one there, and its run has the status `success`. So also run `uv run --no-sync inspect log dump <log file> | grep '"stop_reason"'` for both logs: every line must say `"stop"`, and `"max_tokens"` is a cut-off review. A failed request gives its run the status `error`.
 
 ## 3. Run the part that changed
 

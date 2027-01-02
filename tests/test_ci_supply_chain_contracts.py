@@ -450,7 +450,7 @@ def test_ci_workflow_pr_trigger_types_and_pr_only_cancel_in_progress() -> None:
         for step in ci["jobs"]["macos-arm64-native"]["steps"]
         if step.get("uses", "").startswith("actions/checkout@")
     )
-    assert macos_checkout["with"] == {"persist-credentials": False}
+    assert macos_checkout["with"] == {"fetch-depth": 0, "persist-credentials": False}
 
 
 @pytest.mark.parametrize("name", WORKFLOWS)
