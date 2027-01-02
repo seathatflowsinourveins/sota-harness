@@ -5,7 +5,7 @@ The tests here check what any such rule and hook has to satisfy, so a bad edit m
 
 An allow rule skips the permission prompt and the auto mode classifier, so every rule has to be one
 exact command. A wildcard also matches extra arguments: `Bash(just check:*)` would approve
-`just check eval-banked`, which calls the live gateway.
+`just check eval-inspect`, which calls the live gateway.
 """
 
 import json
@@ -126,7 +126,7 @@ def test_allowed_commands_are_what_just_check_runs() -> None:
         "Bash(ty:*)",
         "Bash(opa test:*)",
         "Bash(ast-grep:*)",
-        "Bash(just check eval-banked)",
+        "Bash(just check eval-inspect)",
         "Bash(just eval-inspect)",
         "Bash(just sync-codex-profiles)",
         "Bash(just check && git push)",

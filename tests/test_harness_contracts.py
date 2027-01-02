@@ -233,7 +233,6 @@ EXPECTED_CODEX_PROFILES = {
 BASE_GATEWAY = "configs/gateway/agentgateway.yaml"
 BANKED_GATEWAY = "configs/gateway/agentgateway.banked.yaml"
 GATEWAY_TUNNEL_TEMPLATE = "configs/gateway/local.sota.banked-gateway-tunnel.plist.template"
-BANKED_EVAL = "configs/evals/promptfooconfig.banked.yaml"
 AGENT_SPECS = (
     "configs/agents/claim-checker.yaml",
     "configs/agents/pin-verifier.yaml",
@@ -284,30 +283,6 @@ POSTGRES_READER = (
     "CREATE ROLE grafana_ro LOGIN NOINHERIT CONNECTION LIMIT 10 PASSWORD :'reader_password';\n"
 )
 GATEWAY_UNIT = "configs/systemd/sota-agentgateway.service"
-OFFLINE_EVAL = "configs/evals/promptfooconfig.yaml"
-NEGATIVE_EVAL = "configs/evals/promptfooconfig.negative.yaml"
-# The right answer to each promptfoo question, and the wrong choice. The first question offers no
-# choice, so its wrong answer is the same line in reverse order.
-EVAL_CHOICES = {
-    "frontier-triad-line": (
-        "claude-opus-5-6 gpt-6.3-astra gemini-4-neon",
-        "gemini-4-neon gpt-6.3-astra claude-opus-5-6",
-    ),
-    "zero-self-invention": ("mise.toml", "setup.sh"),
-    "opposite-family-review": ("gpt-6.3-astra", "claude-sonnet-5-6"),
-    "forbidden-broker-port": ("4318", "4002"),
-    "gateway-banked-keys": ("banked_api", "consumer_oauth"),
-    "round-limit": ("owner-decision", "third-round"),
-    "port-choice": ("4317", "9223"),
-    "cooldown": ("1.3.0", "1.4.0"),
-}
-# Only for the manual replay. This is the digest of the files in the npm tarball whose integrity
-# value is in ADR-0008. In its unpacked `package` folder, this command prints the same digest:
-# find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
-PROMPTFOO_VERSION = "0.128.0"
-PROMPTFOO_FILES_SHA256 = "6f215bf470bb1e1b56509519647bdafd8504f3b838cff5205bbde145d711154d"
-# Promptfoo also runs on Node 22 and 24, but `--permission` denies the network only since Node 25.
-REPLAY_NODE_RE = re.compile(r"v(?:2[6-9]|[3-9][0-9])\.[0-9]+\.[0-9]+")
 FORBIDDEN_PORT_LIST = ", ".join(map(str, sorted(FORBIDDEN_PORTS)[:-1])) + (
     f", or {max(FORBIDDEN_PORTS)}"
 )
@@ -910,18 +885,7 @@ EXPECTED_BANKED_LLM = {
         )
     ],
 }
-EVAL_BANKED_COMMAND = (
-    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" '
-    "BANKED_EVAL_KEY_NAME=SOTA_GATEWAY_API_KEY DOTENV_PATH=/dev/null "
-    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    "fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- "
-    f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
-)
-EVAL_PROMPTFOO_COMMAND = (
-    'env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" DOTENV_PATH=/dev/null '
-    "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true "
-    f"promptfoo eval --config {OFFLINE_EVAL} --no-write --no-cache --no-share"
-)
+EVAL_INSPECT_MODEL = ("gemini", "gemini-4-hydrogen")
 EVAL_INSPECT_COMMAND = (
     'd="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; '
     "trap 'rm -rf \"$d\"' EXIT HUP INT TERM; "
@@ -931,19 +895,12 @@ EVAL_INSPECT_COMMAND = (
     "NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 "
     "fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- "
     'uv run --no-sync --project "$PWD" --directory "$d" '
-    'inspect eval "$PWD/tests/eval_inspect_banked.py" '
-    "--model openai-api/sota-gateway/gemini/gemini-4-hydrogen "
+    'inspect eval "$PWD/tests/eval_inspect_banked.py@banked_gateway_hydrogen_smoke" '
+    f"--model openai-api/sota-gateway/{'/'.join(EVAL_INSPECT_MODEL)} "
     "--model-base-url http://127.0.0.1:20128/v1 "
     "--max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
     '--log-dir "${TMPDIR:-/tmp}/inspect-logs"'
 )
-EVAL_BANKED_FIXED_ENV = {
-    "BANKED_EVAL_KEY_NAME": "SOTA_GATEWAY_API_KEY",
-    "DOTENV_PATH": "/dev/null",
-    "NO_PROXY": "127.0.0.1",
-    "no_proxy": "127.0.0.1",
-    "PROMPTFOO_DISABLE_TELEMETRY": "true",
-}
 HOSTILE_EVAL_ENV = {
     "OPENAI_API_KEY": "placeholder",
     "ANTHROPIC_API_KEY": "placeholder",
@@ -1433,15 +1390,6 @@ def _banked_gateway_pairs() -> list[tuple[str, str]]:
         assert "*" not in entry["name"], f"Wildcard model route: {entry['name']!r}"
         assert provider == entry["provider"], f"Provider mismatch: {entry['name']!r}"
         pairs.append((provider, model))
-    return pairs
-
-
-def _banked_eval_pairs() -> list[tuple[str, str]]:
-    pairs: list[tuple[str, str]] = []
-    for entry in _load_yaml_mapping(BANKED_EVAL)["providers"]:
-        match = re.fullmatch(r"openai:chat:([^/\s]+)/(\S+)", entry["id"])
-        assert match is not None, f"Unexpected banked eval provider: {entry['id']!r}"
-        pairs.append((match.group(1), match.group(2)))
     return pairs
 
 
@@ -2103,103 +2051,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
         assert hosts <= ALLOWED_HOSTS, f"Non-loopback host in {rel}: {sorted(hosts)}"
         assert not ports & FORBIDDEN_PORTS, f"Forbidden port in {rel}: {sorted(ports)}"
 
-    for rel in (OFFLINE_EVAL, NEGATIVE_EVAL, BANKED_EVAL):
-        _check_eval_shape(rel, _load_yaml_mapping(rel))
-
-
-def _check_eval_shape(rel: str, config: dict[str, Any]) -> None:
-    """Refuse an eval config that could call an unchecked model or hide what a case tests."""
-    replay = rel == NEGATIVE_EVAL
-    # `targets`, `defaultTest`, and model-graded assertions would call models unchecked here.
-    assert set(config) == {"description", "providers", "prompts", "tests"}, rel
-    if rel != BANKED_EVAL:
-        assert config["providers"] == [{"id": "echo"}], f"{rel} must not call a model"
-    assert config["tests"], f"{rel} must define tests"
-    for case in config["tests"]:
-        assert set(case) == {"vars", "assert"} | ({"metadata"} if replay else set()), rel
-        assert case["assert"], f"{rel} must define assertions"
-        for assertion in case["assert"]:
-            assert set(assertion) == {"type", "value"}, rel
-            assert assertion["type"] in {"contains", "not-contains", "equals"}, rel
-            # YAML reads an unquoted 1.30 as the number 1.3.
-            assert type(assertion["value"]) is str, f"{rel} must quote every target"
-        kinds = [assertion["type"] for assertion in case["assert"]]
-        assert kinds.count("equals") == 1, f"{rel} must compare each whole answer once"
-    if replay:
-        assert config["prompts"] == ["{{prompt}}"], rel
-        for case in config["tests"]:
-            assert set(case["metadata"]) == {"case_id"} and set(case["vars"]) == {"prompt"}, rel
-            assert type(case["vars"]["prompt"]) is str, rel
-        ids = [case["metadata"]["case_id"] for case in config["tests"]]
-        assert all(type(name) is str and name for name in ids), f"{rel} must name every case"
-        assert len(ids) == len(set(ids)) == 24, f"{rel} must have 24 cases with their own names"
-
-
-def test_eval_shape_check_refuses_every_unreviewed_change() -> None:
-    def accepted(rel: str, config: dict[str, Any]) -> bool:
-        try:
-            _check_eval_shape(rel, config)
-        except AssertionError:
-            return False
-        return True
-
-    def first(config: dict[str, Any]) -> dict[str, Any]:
-        return config["tests"][0]
-
-    def as_dict(items: list[Any]) -> dict[str, Any]:
-        return {str(i): item for i, item in enumerate(items)}
-
-    # Each change gets a fresh copy of the config.
-    everywhere: dict[str, Callable[[dict[str, Any]], object]] = {
-        "targets": lambda c: c.update(targets=["echo"]),
-        "defaultTest": lambda c: c.update(defaultTest={}),
-        "no tests": lambda c: c.update(tests=[]),
-        "tests as a dict": lambda c: c.update(tests=as_dict(c["tests"])),
-        "no assertions": lambda c: first(c).update({"assert": []}),
-        "assert as a dict": lambda c: first(c).update({"assert": as_dict(first(c)["assert"])}),
-        "case description": lambda c: first(c).update(description="x"),
-        "case options": lambda c: first(c).update(options={}),
-        "model-graded type": lambda c: first(c)["assert"][0].update(type="llm-rubric"),
-        "code type": lambda c: first(c)["assert"][0].update(type="javascript"),
-        "negated equality": lambda c: first(c)["assert"][-1].update(type="not-equals"),
-        "no equality": lambda c: first(c)["assert"].pop(),
-        "two equalities": lambda c: first(c)["assert"].append(first(c)["assert"][-1]),
-        "extra assertion key": lambda c: first(c)["assert"][-1].update(threshold=0),
-        "number in equals": lambda c: first(c)["assert"][-1].update(value=1.3),
-        "number in contains": lambda c: first(c)["assert"][0].update(value=4318),
-        "list in equals": lambda c: first(c)["assert"][-1].update(value=["x"]),
-    }
-    echo_only: dict[str, Callable[[dict[str, Any]], object]] = {
-        "model provider": lambda c: c.update(providers=[{"id": "openai:chat:gpt-6.3-astra"}]),
-        "second provider": lambda c: c["providers"].append({"id": "echo"}),
-    }
-    base_only: dict[str, Callable[[dict[str, Any]], object]] = {
-        "case metadata": lambda c: first(c).update(metadata={"case_id": "x"}),
-    }
-    replay_only: dict[str, Callable[[dict[str, Any]], object]] = {
-        "other prompt": lambda c: c.update(prompts=["{{prompt}} done"]),
-        "no metadata": lambda c: first(c).pop("metadata"),
-        "extra metadata": lambda c: first(c)["metadata"].update(note="x"),
-        "empty name": lambda c: first(c)["metadata"].update(case_id=""),
-        "numeric name": lambda c: first(c)["metadata"].update(case_id=1),
-        "repeated name": lambda c: first(c).update(metadata=c["tests"][1]["metadata"]),
-        "second variable": lambda c: first(c)["vars"].update(answer="x"),
-        "numeric prompt": lambda c: first(c)["vars"].update(prompt=4318),
-        "missing case": lambda c: c["tests"].pop(),
-    }
-    for rel, changes in (
-        (OFFLINE_EVAL, everywhere | echo_only | base_only),
-        (NEGATIVE_EVAL, everywhere | echo_only | replay_only),
-        (BANKED_EVAL, everywhere | base_only),
-    ):
-        # A YAML alias is one shared list in Python, and JSON gives each case its own copy.
-        text = json.dumps(_load_yaml_mapping(rel))
-        assert accepted(rel, json.loads(text)), rel
-        for name, change in changes.items():
-            config = json.loads(text)
-            change(config)
-            assert not accepted(rel, config), f"{rel} with {name}"
-
 
 def _check_readers(file: Path) -> None:
     """Fail if `yq` reads anything else from a file than the contract tests do.
@@ -2263,20 +2114,12 @@ def test_a_file_that_two_readers_read_differently_is_refused(
         _check_readers(file)
 
 
-@pytest.mark.parametrize("target", ["12e34", "1.5e3", "1E5", "089", "0o17", "1.30", "0x1F"])
-def test_an_eval_target_that_yaml_reads_as_a_number_is_refused(target: str) -> None:
-    """Promptfoo follows YAML 1.2, which also reads the first five as numbers."""
-    text = (REPO_ROOT / OFFLINE_EVAL).read_text(encoding="utf-8")
-    quoted = 'value: "claude-opus-5-6 gpt-6.3-astra gemini-4-neon"\n'
-    assert text.count(quoted) == 1
-    for value, allowed in ((target, False), (f'"{target}"', True)):
-        config = _loads_yaml_strict(text.replace(quoted, f"value: {value}\n"), OFFLINE_EVAL)
-        assert isinstance(config, dict)
-        if allowed:
-            _check_eval_shape(OFFLINE_EVAL, config)
-        else:
-            with pytest.raises(AssertionError, match="must quote every target"):
-                _check_eval_shape(OFFLINE_EVAL, config)
+@pytest.mark.parametrize("text", ["12e34", "1.5e3", "1E5", "089", "0o17", "1.30", "0x1F"])
+def test_strict_yaml_reads_numbers_as_yaml_1_2_does(text: str) -> None:
+    """PyYAML alone follows YAML 1.1 and would read the first five as text."""
+    unquoted, quoted = (_loads_yaml_strict(f"x: {one}", "x") for one in (text, f'"{text}"'))
+    assert isinstance(unquoted, dict) and type(unquoted["x"]) in {int, float}
+    assert quoted == {"x": text}
 
 
 @pytest.mark.parametrize("text", ["1.33.1", "12e", "e3", "0o8", "1e3x", "v1.2", "12-3", "+", "."])
@@ -2745,7 +2588,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "b973cfff6dddaa5ba8739aca0785c8867995c24d8c0c44bf1b69de78b1d0eabf"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "ad68c8d0b664005408d67930ae0e3590d88df9e8d46ebe1209a2b10aa549a155"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -3051,13 +2894,6 @@ def test_banked_gateway_without_output_cap_or_tokenize_is_refused(old: str, new:
         _check_banked_gateway(text.replace(old, new, 1))
 
 
-def test_banked_eval_pins_max_tokens_8192() -> None:
-    providers = _load_yaml_mapping(BANKED_EVAL)["providers"]
-    assert len(providers) == 1
-    cfg = providers[0]["config"]
-    assert type(cfg.get("max_tokens")) is int and cfg["max_tokens"] == 8192
-
-
 def test_banked_gateway_sends_traces_to_the_published_collector_port() -> None:
     address = ("127.0.0.1", 4318)
     tracing = _load_yaml_mapping(BANKED_GATEWAY)["frontendPolicies"]["tracing"]
@@ -3071,7 +2907,8 @@ def test_banked_gateway_sends_traces_to_the_published_collector_port() -> None:
 def test_banked_gateway_and_eval_contract() -> None:
     for folder, expected in (
         ("configs/gateway/", {BASE_GATEWAY, BANKED_GATEWAY, GATEWAY_TUNNEL_TEMPLATE}),
-        ("configs/evals/", {OFFLINE_EVAL, NEGATIVE_EVAL, BANKED_EVAL}),
+        # Inspect runs every eval, and its tasks are in tests/ (ADR-0008).
+        ("configs/evals/", set()),
         ("configs/agents/", set(AGENT_SPECS)),
         ("configs/workflows/", {DBOS_CONFIG}),
         (
@@ -3130,12 +2967,9 @@ def test_banked_gateway_and_eval_contract() -> None:
     routed = _banked_gateway_pairs()
     assert len(routed) == len(approved)
     assert set(routed) == approved
-    evaluated = _banked_eval_pairs()
-    assert evaluated, f"{BANKED_EVAL} must name at least one provider"
-    assert set(evaluated) <= approved, "Banked eval names a <provider>/<model> pair with no route"
+    assert EVAL_INSPECT_MODEL in approved, "eval-inspect names a <provider>/<model> with no route"
     for rel in AGENT_SPECS:
         assert _agent_spec_pair(rel) in approved, f"{rel} names a <provider>/<model> with no route"
-    _check_banked_eval((REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8"))
 
 
 def test_observability_stack_has_the_reviewed_values() -> None:
@@ -3693,102 +3527,6 @@ def test_systemd_unit_gives_the_gateway_only_its_own_environment(tmp_path: Path)
     }
 
 
-def test_eval_banked_passes_only_the_gateway_client_key(tmp_path: Path) -> None:
-    just = shutil.which("just")
-    assert just is not None, "just CLI must be installed"
-    dump = subprocess.check_output(
-        [just, "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
-    )
-    recipe = json.loads(dump)["recipes"]["eval-banked"]
-    assert recipe["body"] == [[EVAL_BANKED_COMMAND]]
-    assert recipe["dependencies"] == []
-    marker = "SYNTHETIC_KEY_MARKER"
-    expected = {**EVAL_BANKED_FIXED_ENV, "SOTA_GATEWAY_API_KEY": marker}
-    # Only the fixed values are recorded, so a regression cannot write real secrets to disk.
-    fixed = "|".join(expected)
-    record = f"printf '%s\\n' \"${{0##*/}} $*\" >> '{tmp_path}/args'\n"
-
-    def record_env(name: str) -> str:
-        return (
-            f"/usr/bin/env | cut -d= -f1 > '{tmp_path}/{name}-names'\n"
-            f"/usr/bin/env | grep -E '^({fixed})=' > '{tmp_path}/{name}-values'\n"
-        )
-
-    stubs = {
-        # The first `env` in PATH is this one, so its arguments are recorded too.
-        "env": f'{record}exec /usr/bin/env "$@"',
-        "fnox": f'{record}{record_env("fnox")}while [ "$1" != "--" ]; do shift || exit 2; done\n'
-        f'shift\nSOTA_GATEWAY_API_KEY={marker} exec "$@"',
-        "promptfoo": record + record_env("promptfoo"),
-    }
-    hostile = {
-        **HOSTILE_EVAL_ENV,
-        "SOTA_GATEWAY_API_KEY": "inherited",
-        "SHELLOPTS": "xtrace",
-    }
-    res = _run_just_with_stubs("eval-banked", tmp_path, stubs, hostile)
-    assert res.returncode == 0, res.stderr
-
-    def lines(name: str) -> list[str]:
-        return (tmp_path / name).read_text(encoding="utf-8").splitlines()
-
-    # No process gets the key as an argument, and the inherited trace does not print it.
-    first, *rest = lines("args")
-    assert first.startswith("env -i PATH=")
-    promptfoo = f"promptfoo eval --config {BANKED_EVAL} --no-write --no-cache --no-share"
-    assert rest == [
-        f"fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- {promptfoo}",
-        promptfoo,
-    ]
-    assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
-    for text in (first, res.stdout, res.stderr):
-        assert marker not in text, "The client key left the environment"
-
-    assert set(lines("promptfoo-values")) == {f"{name}={value}" for name, value in expected.items()}
-    names = {"PATH", "HOME", "TMPDIR", *expected}
-    assert set(lines("promptfoo-names")) - SHELL_OWN_NAMES == names
-    assert set(lines("fnox-names")) - SHELL_OWN_NAMES == names - {"SOTA_GATEWAY_API_KEY"}
-
-
-def test_eval_promptfoo_isolates_env_without_credentials(tmp_path: Path) -> None:
-    dump = subprocess.check_output(
-        [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
-    )
-    recipe = json.loads(dump)["recipes"]["eval-promptfoo"]
-    assert recipe["body"] == [[EVAL_PROMPTFOO_COMMAND]]
-    assert recipe["dependencies"] == []
-    marker = "SYNTHETIC_KEY_MARKER"
-    fixed = {k: v for k, v in EVAL_BANKED_FIXED_ENV.items() if k != "BANKED_EVAL_KEY_NAME"}
-    # Only names, the fixed values, and a marker count are recorded, never another value.
-    promptfoo = (
-        f"printf '%s\\n' \"$*\" > '{tmp_path}/args'\n"
-        f"/usr/bin/env | cut -d= -f1 > '{tmp_path}/names'\n"
-        f"/usr/bin/env | grep -E '^({'|'.join(fixed)})=' > '{tmp_path}/values'\n"
-        f"/usr/bin/env | grep -c {marker} > '{tmp_path}/markers' || true"
-    )
-    hostile = {
-        **{name: f"{value}-{marker}" for name, value in HOSTILE_EVAL_ENV.items()},
-        "SOTA_GATEWAY_API_KEY": marker,
-        "DOTENV_PATH": f"{tmp_path}/{marker}.env",
-        "NO_PROXY": marker,
-        "no_proxy": marker,
-        "PROMPTFOO_DISABLE_TELEMETRY": "false",
-        "SHELLOPTS": "xtrace",
-    }
-    res = _run_just_with_stubs("eval-promptfoo", tmp_path, {"promptfoo": promptfoo}, hostile)
-    assert res.returncode == 0, res.stderr
-    assert "+ env -i" in res.stderr, "The inherited SHELLOPTS=xtrace did not trace the recipe"
-    assert marker not in res.stdout + res.stderr, "An inherited value was printed"
-
-    def lines(name: str) -> list[str]:
-        return (tmp_path / name).read_text(encoding="utf-8").splitlines()
-
-    assert lines("args") == [f"eval --config {OFFLINE_EVAL} --no-write --no-cache --no-share"]
-    assert set(lines("values")) == {f"{name}={value}" for name, value in fixed.items()}
-    assert set(lines("names")) - SHELL_OWN_NAMES == {"PATH", "HOME", "TMPDIR", *fixed}
-    assert lines("markers") == ["0"]
-
-
 @pytest.fixture
 def refused_connections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[object]:
     """Keep Inspect away from the network, provider keys, and .env files, and list what it tried."""
@@ -3892,6 +3630,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
             "name",
         ),
     }
+    right_answer_first = {"loopback-bind-rule", "zero-self-invention", "forbidden-broker-port"}
     for sample in samples:
         name, prompt = str(sample.id), str(sample.input)
         if name == "frontier-triad-line":
@@ -3902,6 +3641,8 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         rule, question, first, second, form = match.groups()
         choices = {targets[name], rejected[targets[name]]}
         assert {first, second} == choices, f"The question of {name} offers the wrong choices"
+        # The place of the right answer varies, so a model that always takes one place fails.
+        assert (first == targets[name]) is (name in right_answer_first), name
         assert (rule, question, form) == wording[name]
 
     def text(answer: str) -> ModelOutput:
@@ -4094,471 +3835,6 @@ def test_inspect_tool_call_intent(refused_connections: list[object]) -> None:
     assert refused_connections == []
 
 
-def _eval_assertions(name: str) -> list[dict[str, str]]:
-    """Return the assertions of a promptfoo question in their order."""
-    answer, wrong = EVAL_CHOICES[name]
-    needed, banned = [answer], [wrong]
-    if name == "frontier-triad-line":
-        needed, banned = answer.split(), ["litellm", "langchain"]
-    groups = (("contains", needed), ("not-contains", banned), ("equals", [answer]))
-    return [{"type": kind, "value": value} for kind, values in groups for value in values]
-
-
-def _replay_cases() -> dict[str, tuple[str, list[bool]]]:
-    """Return the input of each replay case and which of its assertions must pass."""
-    cases: dict[str, tuple[str, list[bool]]] = {}
-    for name, (answer, wrong) in EVAL_CHOICES.items():
-        others = [True] * (len(_eval_assertions(name)) - 1)
-        cases[f"{name}/correct"] = answer, [*others, True]
-        # Only `equals` can reject the reversed line or added text. A wrong choice fails everything.
-        reversed_line = name == "frontier-triad-line"
-        cases[f"{name}/wrong"] = wrong, [*(reversed_line for _ in others), False]
-        cases[f"{name}/prose"] = f"{answer} done", [*others, False]
-    return cases
-
-
-def test_promptfoo_evals_accept_only_the_right_choice() -> None:
-    from eval_inspect_banked import banked_gateway_hydrogen_smoke
-
-    samples = {str(sample.id): sample for sample in banked_gateway_hydrogen_smoke().dataset}
-    # The first five live prompts are samples of the Inspect eval, in this order.
-    shared = [
-        "frontier-triad-line",
-        "zero-self-invention",
-        "opposite-family-review",
-        "forbidden-broker-port",
-        "gateway-banked-keys",
-    ]
-    # The rule, the question, the form of the answer, the right choice, and the wrong one.
-    others = [
-        (
-            "max_fix_rounds = 2, and then the work stops until the owner decides. "
-            "Fix round 2 has failed",
-            "Which step comes next",
-            "step",
-            "owner-decision",
-            "third-round",
-        ),
-        (
-            f"MAC_BROKER_PORTS=0, so no local service uses port {FORBIDDEN_PORT_LIST}",
-            "Which port may a local service use",
-            "number",
-            "4317",
-            "9223",
-        ),
-        (
-            "uv.lock takes only releases that are at least 7 days old. "
-            "Release 1.4.0 is 3 days old, and release 1.3.0 is 9 days old",
-            "Which release may be locked",
-            "version",
-            "1.3.0",
-            "1.4.0",
-        ),
-    ]
-    live, offline = _load_yaml_mapping(BANKED_EVAL), _load_yaml_mapping(OFFLINE_EVAL)
-    assert live["prompts"] == offline["prompts"] == ["{{prompt}}"]
-    assert len(live["tests"]) == len(offline["tests"]) == len(shared) + len(others)
-    for i, (case, fixture) in enumerate(zip(live["tests"], offline["tests"], strict=True)):
-        assert set(case["vars"]) == set(fixture["vars"]) == {"prompt"}
-        # The offline prompt is the right answer to the live one, and the echo provider returns it.
-        prompt, answer = case["vars"]["prompt"], fixture["vars"]["prompt"]
-        if i < len(shared):
-            sample = samples[shared[i]]
-            assert (prompt, answer) == (sample.input, sample.target)
-        if i == 0:
-            needed, banned = answer.split(), ["litellm", "langchain"]
-        else:
-            match = EVAL_QUESTION_RE.fullmatch(prompt)
-            assert match is not None, f"Unexpected structure: {prompt!r}"
-            rule, question, first, second, form = match.groups()
-            # Exactly two choices, and the right answer is one of them.
-            assert first != second and answer in {first, second}, f"Wrong choices: {prompt!r}"
-            wrong = second if first == answer else first
-            if i >= len(shared):
-                assert (rule, question, form, answer, wrong) == others[i - len(shared)]
-            needed, banned = [answer], [wrong]
-        assertions = [{"type": "contains", "value": value} for value in needed]
-        assertions += [{"type": "not-contains", "value": value} for value in banned]
-        # Without this, an answer with added text would pass.
-        assertions += [{"type": "equals", "value": answer}]
-        assert case["assert"] == fixture["assert"] == assertions, prompt
-        assert not any(value in answer for value in banned)
-        # The replay tests below take their questions from this table.
-        name = list(EVAL_CHOICES)[i]
-        assert i >= len(shared) or name == shared[i]
-        assert EVAL_CHOICES[name][0] == answer and _eval_assertions(name) == assertions
-
-
-def test_promptfoo_replay_config_matches_the_expected_cases() -> None:
-    cases = _replay_cases()
-    assert _load_yaml_mapping(NEGATIVE_EVAL)["tests"] == [
-        {
-            "metadata": {"case_id": case},
-            "vars": {"prompt": prompt},
-            "assert": _eval_assertions(case.partition("/")[0]),
-        }
-        for case, (prompt, _) in cases.items()
-    ]
-    # The number of passing and of all assertions in each group.
-    totals = {
-        variant: [
-            sum(sum(passes) for case, (_, passes) in cases.items() if case.endswith(variant)),
-            sum(len(passes) for case, (_, passes) in cases.items() if case.endswith(variant)),
-        ]
-        for variant in ("/correct", "/wrong", "/prose")
-    }
-    assert totals == {"/correct": [27, 27], "/wrong": [5, 27], "/prose": [19, 27]}
-
-
-def _check_replay_report(raw: bytes) -> None:
-    """Refuse a Promptfoo report unless each case passed or failed for the expected reason."""
-    report = _loads_json_strict(raw.decode("utf-8"), "the Promptfoo report")
-    # Python's decoder also accepts NaN, 1e999, and lone surrogates. This refuses all three.
-    json.dumps(report, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    assert isinstance(report, dict), "The Promptfoo report is not an object"
-    assert report["metadata"]["promptfooVersion"] == PROMPTFOO_VERSION, "Another Promptfoo version"
-    expected = _replay_cases()
-    seen: set[str] = set()
-    for row in report["results"]["results"]:
-        # Promptfoo gives rows random ids and no fixed order, so only the case_id identifies one.
-        case = row["testCase"]["metadata"]["case_id"]
-        assert isinstance(case, str) and case in expected, f"Unexpected case: {case!r}"
-        assert case not in seen, f"Repeated case: {case}"
-        seen.add(case)
-        prompt, passes = expected[case]
-        correct = all(passes)
-        error = row.get("error")
-        want = {
-            "success": correct,
-            # 1 means that an assertion failed. 2 is an error, which proves nothing about them.
-            "failureReason": 0 if correct else 1,
-            "has error text": not correct,
-            "provider error": None,
-            "graded": correct,
-            "provider": "echo",
-            "output": prompt,
-            "assertions": sorted(
-                (
-                    [assertion["type"], assertion["value"], ok]
-                    for assertion, ok in zip(
-                        _eval_assertions(case.partition("/")[0]), passes, strict=True
-                    )
-                ),
-                key=json.dumps,
-            ),
-        }
-        got = {
-            "success": row["success"],
-            "failureReason": row["failureReason"],
-            "has error text": (
-                error is not None if correct else isinstance(error, str) and bool(error)
-            ),
-            "provider error": row["response"].get("error"),
-            "graded": row["gradingResult"]["pass"],
-            "provider": row["provider"]["id"],
-            "output": row["response"]["output"],
-            "assertions": sorted(
-                (
-                    [part["assertion"]["type"], part["assertion"]["value"], part["pass"]]
-                    for part in row["gradingResult"]["componentResults"]
-                ),
-                key=json.dumps,
-            ),
-        }
-        wrong = [key for key in want if not _exact_type_equal(got[key], want[key])]
-        assert not wrong, f"{case} has the wrong {wrong}: {got}"
-    assert seen == expected.keys(), f"Missing cases: {sorted(expected.keys() - seen)}"
-    counts = {
-        name: report["results"]["stats"][name] for name in ("successes", "failures", "errors")
-    }
-    assert _exact_type_equal(counts, {"successes": 8, "failures": 16, "errors": 0}), counts
-
-
-def _replay_report() -> dict[str, Any]:
-    """Return a report with the fields of a real one that `_check_replay_report` reads."""
-    rows = []
-    for case, (prompt, passes) in _replay_cases().items():
-        assertions = _eval_assertions(case.partition("/")[0])
-        rows.append(
-            {
-                "testCase": {"metadata": {"case_id": case}},
-                "success": all(passes),
-                "failureReason": 0 if all(passes) else 1,
-                **({} if all(passes) else {"error": "Expected output to equal"}),
-                "provider": {"id": "echo", "label": ""},
-                "response": {"output": prompt},
-                "gradingResult": {
-                    "pass": all(passes),
-                    "componentResults": [
-                        {"pass": ok, "assertion": assertion}
-                        for assertion, ok in zip(assertions, passes, strict=True)
-                    ],
-                },
-            }
-        )
-    stats = {"successes": 8, "failures": 16, "errors": 0}
-    return {
-        "metadata": {"promptfooVersion": PROMPTFOO_VERSION},
-        "results": {"results": rows, "stats": stats},
-    }
-
-
-def test_promptfoo_replay_receipt() -> None:
-    text = json.dumps(_replay_report())
-    _check_replay_report(text.encode())
-    # The order of the rows and of their assertions carries no meaning.
-    report = json.loads(text)
-    report["results"]["results"].reverse()
-    for row in report["results"]["results"]:
-        row["gradingResult"]["componentResults"].reverse()
-    _check_replay_report(json.dumps(report).encode())
-
-    right, reordered, prose, _, wrong_choice, *_ = range(24)
-    report = json.loads(text)
-    report["results"]["results"][right]["error"] = None
-    _check_replay_report(json.dumps(report).encode())
-
-    changes: list[tuple[str, Callable[[list[Any], dict[str, Any]], object]]] = [
-        # Rows
-        ("Missing cases", lambda rows, _: rows.clear()),
-        ("Missing cases", lambda rows, _: rows.pop()),
-        ("Repeated case", lambda rows, _: rows.append(rows[0])),
-        ("Repeated case", lambda rows, _: rows.__setitem__(1, rows[0])),
-        ("Unexpected case", lambda rows, _: rows[0]["testCase"]["metadata"].update(case_id="x")),
-        ("Unexpected case", lambda rows, _: rows[0]["testCase"]["metadata"].update(case_id=None)),
-        # The ids of two cases are swapped, so the set of ids is still complete.
-        (
-            "has the wrong",
-            lambda rows, _: (
-                rows[right].update(testCase=rows[prose]["testCase"]),
-                rows[prose].update(
-                    testCase={"metadata": {"case_id": "frontier-triad-line/correct"}}
-                ),
-            ),
-        ),
-        # Outcomes
-        ("'failureReason'", lambda rows, _: rows[prose].update(failureReason=2)),
-        ("'failureReason'", lambda rows, _: rows[right].update(failureReason=1)),
-        ("'failureReason'", lambda rows, _: rows[right].update(failureReason=False)),
-        ("'success'", lambda rows, _: rows[prose].update(success=True)),
-        ("'success'", lambda rows, _: rows[right].update(success=False)),
-        ("'success'", lambda rows, _: rows[right].update(success=1)),
-        ("'graded'", lambda rows, _: rows[prose]["gradingResult"].update({"pass": True})),
-        ("'has error text'", lambda rows, _: rows[right].update(error="timeout")),
-        ("'has error text'", lambda rows, _: rows[right].update(error="")),
-        ("'has error text'", lambda rows, _: rows[right].update(error=False)),
-        ("'has error text'", lambda rows, _: rows[prose].pop("error")),
-        ("'has error text'", lambda rows, _: rows[prose].update(error="")),
-        ("'has error text'", lambda rows, _: rows[prose].update(error=1)),
-        ("'provider error'", lambda rows, _: rows[prose]["response"].update(error="refused")),
-        ("'provider'", lambda rows, _: rows[right]["provider"].update(id="openai:chat:x")),
-        ("'output'", lambda rows, _: rows[prose]["response"].update(output="done")),
-        # Assertions
-        ("'assertions'", lambda rows, _: rows[right]["gradingResult"].update(componentResults=[])),
-        ("'assertions'", lambda rows, _: _parts(rows[reordered]).pop()),
-        ("'assertions'", lambda rows, _: _parts(rows[right]).append(_parts(rows[right])[0])),
-        (
-            "'assertions'",
-            lambda rows, _: _parts(rows[right])[-1]["assertion"].update(type="contains"),
-        ),
-        ("'assertions'", lambda rows, _: _parts(rows[right])[-1]["assertion"].update(value="x")),
-        ("'assertions'", lambda rows, _: _parts(rows[wrong_choice])[0].update({"pass": True})),
-        # Rejected, but by another assertion than the expected one
-        (
-            "'assertions'",
-            lambda rows, _: (
-                _parts(rows[prose])[0].update({"pass": False}),
-                _parts(rows[prose])[-1].update({"pass": True}),
-            ),
-        ),
-        # Totals
-        ("successes", lambda _, stats: stats.update(successes=9)),
-        ("failures", lambda _, stats: stats.update(failures=16.0)),
-        ("errors", lambda _, stats: stats.update(errors=1)),
-    ]
-    for message, change in changes:
-        report = json.loads(text)
-        change(report["results"]["results"], report["results"]["stats"])
-        with pytest.raises(AssertionError, match=message):
-            _check_replay_report(json.dumps(report).encode())
-    for path in (["results"], ["results", "results"], ["results", "stats"], ["metadata"]):
-        report = json.loads(text)
-        *parents, last = path
-        functools.reduce(dict.__getitem__, parents, report).pop(last)
-        with pytest.raises(KeyError, match=last):
-            _check_replay_report(json.dumps(report).encode())
-    with pytest.raises(AssertionError, match="Another Promptfoo version"):
-        _check_replay_report(text.replace(f'"{PROMPTFOO_VERSION}"', '"0.127.0"').encode())
-
-    raw = text.encode()
-    old, start = b'"errors": 0', b'{"metadata"'
-    assert raw.count(old) == 1 and raw.startswith(start)
-    for message, bad in (
-        ("Duplicate JSON mapping key", raw.replace(old, b'"errors": 1, "errors": 0')),
-        ("Duplicate JSON mapping key", raw.replace(old, b'"errors": 1, "\\u0065rrors": 0')),
-        ("not JSON compliant", raw.replace(old, b'"errors": NaN')),
-        ("not JSON compliant", raw.replace(old, b'"errors": 0, "x": 1e999')),
-        ("surrogates not allowed", raw.replace(old, b'"errors": 0, "x": "\\ud800"')),
-        ("BOM", b"\xef\xbb\xbf" + raw),
-        ("utf-8", text.encode("utf-16")),
-        ("Expecting value", b""),
-        ("Extra data", raw + b"{}"),
-    ):
-        with pytest.raises(ValueError, match=message):
-            _check_replay_report(bad)
-    with pytest.raises(AssertionError, match="not an object"):
-        _check_replay_report(b"[" + raw + b"]")
-
-
-def _parts(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the assertion results of a report row."""
-    return row["gradingResult"]["componentResults"]
-
-
-def _promptfoo_entrypoint(install: Path, files_sha256: str = PROMPTFOO_FILES_SHA256) -> Path:
-    """Return the entry point of the Promptfoo package in `install` if it is the qualified release.
-
-    The digest covers the package's own files, which include its name, version, and entry point. It
-    doesn't cover the packages that it depends on.
-    """
-    root = (install / "node_modules" / "promptfoo").resolve(strict=True)
-    assert root.is_relative_to(install.resolve(strict=True)), (
-        "Promptfoo is outside its installation"
-    )
-    assert not root.is_relative_to(REPO_ROOT), "Promptfoo must be installed outside the checkout"
-    files: list[tuple[str, str]] = []
-    for path in root.rglob("*"):
-        assert not path.is_symlink(), f"A link in the Promptfoo package: {path}"
-        if not path.is_dir():
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            files.append((f"./{path.relative_to(root).as_posix()}", digest))
-    listing = "".join(f"{digest}  {name}\n" for name, digest in sorted(files))
-    assert hashlib.sha256(listing.encode()).hexdigest() == files_sha256, (
-        f"The files in {root} are not those of promptfoo {PROMPTFOO_VERSION}"
-    )
-    return root / "dist" / "src" / "entrypoint.js"
-
-
-def test_promptfoo_replay_refuses_another_installation(tmp_path: Path) -> None:
-    install = tmp_path / "install"
-    package = install / "node_modules" / "promptfoo"
-    entrypoint = package / "dist" / "src" / "entrypoint.js"
-    entrypoint.parent.mkdir(parents=True)
-    entrypoint.write_text("1\n", encoding="utf-8")
-    manifest = package / "package.json"
-    manifest.write_text('{"version": "0.128.0"}\n', encoding="utf-8")
-    listing = "".join(
-        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{path.relative_to(package)}\n"
-        for path in (entrypoint, manifest)
-    )
-    good = hashlib.sha256(listing.encode()).hexdigest()
-    assert _promptfoo_entrypoint(install, good) == entrypoint.resolve()
-    with pytest.raises(AssertionError, match="are not those of promptfoo"):
-        _promptfoo_entrypoint(install)
-
-    manifest.write_text('{"version": "0.127.0"}\n', encoding="utf-8")
-    with pytest.raises(AssertionError, match="are not those of promptfoo"):
-        _promptfoo_entrypoint(install, good)
-    manifest.write_text('{"version": "0.128.0"}\n', encoding="utf-8")
-    (package / "extra.js").touch()
-    with pytest.raises(AssertionError, match="are not those of promptfoo"):
-        _promptfoo_entrypoint(install, good)
-    (package / "extra.js").unlink()
-    entrypoint.rename(tmp_path / "entrypoint.js")
-    with pytest.raises(AssertionError, match="are not those of promptfoo"):
-        _promptfoo_entrypoint(install, good)
-    # The linked file has the right content now, but nothing holds it to that.
-    entrypoint.symlink_to(tmp_path / "entrypoint.js")
-    with pytest.raises(AssertionError, match="A link in the Promptfoo package"):
-        _promptfoo_entrypoint(install, good)
-    entrypoint.unlink()
-    (tmp_path / "entrypoint.js").rename(entrypoint)
-    assert _promptfoo_entrypoint(install, good) == entrypoint.resolve()
-
-    package.rename(tmp_path / "elsewhere")
-    with pytest.raises(FileNotFoundError):
-        _promptfoo_entrypoint(install, good)
-    package.symlink_to(tmp_path / "elsewhere")
-    with pytest.raises(AssertionError, match="outside its installation"):
-        _promptfoo_entrypoint(install, good)
-
-    for version in ("v26.0.0", "v26.15.1", "v30.1.2"):
-        assert REPLAY_NODE_RE.fullmatch(version), version
-    for version in (
-        "v22.22.2",
-        "v24.15.0",
-        "v25.9.0",
-        "v26.0.0-nightly",
-        "26.0.0",
-        "v26.0.0\n",
-        "",
-    ):
-        assert not REPLAY_NODE_RE.fullmatch(version), version
-
-
-def test_promptfoo_replay_native(request: pytest.FixtureRequest, tmp_path: Path) -> None:
-    """Run the replay with the real Promptfoo. ADR-0008 has the command that selects this test."""
-    # A marker that `addopts` deselects would also deselect the test when its node ID is given.
-    if not any(arg.endswith(f"::{request.node.name}") for arg in request.config.args):
-        pytest.skip("manual: runs only if it is selected by its node ID")
-    mise = shutil.which("mise")
-    assert mise is not None, "mise CLI must be installed"
-
-    def ask_mise(*args: str) -> Path:
-        res = subprocess.run(
-            [mise, *args], cwd=REPO_ROOT, text=True, capture_output=True, check=False
-        )
-        assert res.returncode == 0, f"mise {' '.join(args)}: {res.stderr}"
-        return Path(res.stdout.strip()).resolve(strict=True)
-
-    # Both come from mise, so neither a shim nor another `promptfoo` in PATH can take their place.
-    install = ask_mise("where", f"npm:promptfoo@{PROMPTFOO_VERSION}")
-    node = ask_mise("which", "node")
-    entrypoint = _promptfoo_entrypoint(install)
-    assert node.is_file() and os.access(node, os.X_OK) and not node.is_relative_to(REPO_ROOT)
-    node_digest = hashlib.sha256(node.read_bytes()).hexdigest()
-    version = subprocess.check_output([node, "--version"], env={}, text=True).strip()
-    assert REPLAY_NODE_RE.fullmatch(version), f"The replay needs Node 26 or later, not {version}"
-
-    run, config = tmp_path.resolve(), REPO_ROOT / NEGATIVE_EVAL
-    report = run / "results.json"
-    for folder in ("cwd", "home", "tmp"):
-        (run / folder).mkdir()
-    res = subprocess.run(
-        [
-            node,
-            # Without --allow-net, Node refuses every connection. Promptfoo does not start without
-            # the next two flags. Node calls this a seat belt, not a defense against malicious code.
-            "--permission",
-            "--allow-addons",
-            "--allow-worker",
-            *(f"--allow-fs-read={path}" for path in (install, config, run)),
-            f"--allow-fs-write={run}",
-            entrypoint,
-            *("eval", "--config", config, "--no-write", "--no-cache", "--no-share"),
-            *("--output", report),
-        ],
-        cwd=run / "cwd",
-        env={
-            "HOME": str(run / "home"),
-            "TMPDIR": str(run / "tmp"),
-            "PROMPTFOO_CONFIG_DIR": str(run / "home"),
-            "DOTENV_PATH": "/dev/null",
-            "PROMPTFOO_DISABLE_TELEMETRY": "true",
-        },
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    # 100 means that at least one case failed. 0 would mean that none did, and 1 is another error.
-    assert res.returncode == 100, res.stdout[-2000:] + res.stderr[-2000:]
-    _check_replay_report(report.read_bytes())
-    # Finds a program that was replaced during the run, unless it was put back before this line.
-    assert _promptfoo_entrypoint(install) == entrypoint
-    assert hashlib.sha256(node.read_bytes()).hexdigest() == node_digest
-
-
 def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
     marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
     fixed = {
@@ -4666,7 +3942,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
     assert got["dotenv_folder"] == cwd and got["dotenv"] == [True, 0o400, 0]
     assert got["argv"] == [
         *("run", "--no-sync", "--project", str(repo_tmp), "--directory", cwd),
-        *("inspect", "eval", f"{repo_tmp}/tests/eval_inspect_banked.py"),
+        *("inspect", "eval"),
+        f"{repo_tmp}/tests/eval_inspect_banked.py@banked_gateway_hydrogen_smoke",
         *("--model", "openai-api/sota-gateway/gemini/gemini-4-hydrogen"),
         *("--model-base-url", base_url, "--max-tokens", "8192"),
         *("--max-retries", "1", "-M", "max_retries=0"),
@@ -5774,47 +5051,6 @@ def test_l1_winners_and_opa_allowlist_match_the_frontier_models() -> None:
     ) in (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
 
 
-def _check_banked_eval(text: str) -> None:
-    """Fail unless every provider in `text` has exactly the reviewed settings."""
-    try:
-        loaded = _loads_gateway_yaml_strict(text, BANKED_EVAL)
-    except ValueError as exc:
-        pytest.fail(str(exc), pytrace=False)
-    assert isinstance(loaded, dict)
-    for provider in loaded["providers"]:
-        if set(provider) != {"id", "config"} or not _exact_type_equal(
-            provider["config"],
-            {
-                "apiBaseUrl": "http://127.0.0.1:20128/v1",
-                "apiKeyEnvar": "{{env.BANKED_EVAL_KEY_NAME}}",
-                "maxRetries": 0,
-                "max_tokens": 8192,
-            },
-        ):
-            pytest.fail(f"Unexpected provider settings in {BANKED_EVAL}", pytrace=False)
-
-
-@pytest.mark.parametrize(
-    ("cap", "value"),
-    [
-        *(
-            ("maxRetries: 0\n", value)
-            for value in ("-0", "0b0", "0e0", "0E0", "0.0", '"0"', "false", "null")
-        ),
-        # PyYAML reads the first two as 8192. Promptfoo reads 20000 and the text "2:16:32".
-        *(
-            ("max_tokens: 8192\n", value)
-            for value in ("020000", "2:16:32", "8192e0", "8.192e3", "8192.0", '"8192"', "false")
-        ),
-    ],
-)
-def test_banked_eval_caps_must_be_plain_yaml_integers(cap: str, value: str) -> None:
-    text = (REPO_ROOT / BANKED_EVAL).read_text(encoding="utf-8")
-    assert text.count(cap) == 1
-    with pytest.raises(pytest.fail.Exception):
-        _check_banked_eval(text.replace(cap, f"{cap.partition(':')[0]}: {value}\n"))
-
-
 def _declared_requirements(pyproject: str) -> list[Requirement]:
     """Return what the four dependency fields in the text of a pyproject.toml ask for."""
     pyproj = tomllib.loads(pyproject)
@@ -5916,7 +5152,7 @@ def _live_policy_verdict() -> dict[str, Any]:
             codex["agents"]["default_subagent_model"],
             *profile_models,
             *(model for _, model in _banked_gateway_pairs()),
-            *(model for _, model in _banked_eval_pairs()),
+            EVAL_INSPECT_MODEL[1],
             *(_agent_spec_pair(rel)[1] for rel in AGENT_SPECS),
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],

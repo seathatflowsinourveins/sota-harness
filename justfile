@@ -69,9 +69,6 @@ sync:
 sbom:
     SYFT_CHECK_FOR_APP_UPDATE=false syft dir:. --exclude './.venv/**' -o cyclonedx-json=sota-harness-sbom.cdx.json
 
-eval-promptfoo:
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true promptfoo eval --config configs/evals/promptfooconfig.yaml --no-write --no-cache --no-share
-
 install-hooks:
     prek install
 
@@ -115,20 +112,14 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
       (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"), \
       (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")' >/dev/null
 
-# Calls a real model through the running banked gateway. `env -i` passes only the variables listed here, so no
-# provider key or proxy setting gets through. fnox then adds only the gateway's client key and starts promptfoo.
-# This recipe puts no shell and no `env` after fnox. The promptfoo launcher may start through a shell itself, but
-# the key is only in the environment, so it is never a process argument.
-# BANKED_EVAL_KEY_NAME is the name of the key's variable. DOTENV_PATH stops promptfoo from loading a local .env.
-eval-banked:
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" BANKED_EVAL_KEY_NAME=SOTA_GATEWAY_API_KEY DOTENV_PATH=/dev/null NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PROMPTFOO_DISABLE_TELEMETRY=true fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- promptfoo eval --config configs/evals/promptfooconfig.banked.yaml --no-write --no-cache --no-share
-
 # Asks a real model the eight questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
-# `env -i` and fnox isolate the key as in eval-banked, and no shell or `env` follows fnox. Inspect reads the nearest
-# .env at or above its working directory, so it runs in a temporary folder that has an empty one. Inspect exits with 0
-# even after wrong answers or failed requests, so read the result: only a reported accuracy of 1.0 is a pass.
+# `env -i` passes only the variables listed here, so no provider key or proxy setting gets through. fnox then adds only
+# the gateway's client key. No shell or `env` follows fnox, so the key is never a process argument. Inspect reads the
+# nearest .env at or above its working directory, so it runs in a temporary folder that has an empty one. The command
+# names the task, because Inspect would read a path without one as a glob. Inspect exits with 0 even after wrong answers
+# or failed requests, so read the result: only a reported accuracy of 1.0 is a pass.
 eval-inspect:
-    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
+    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py@banked_gateway_hydrogen_smoke" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
 # OpenAI review for changes authored by another model family. `--effort high` also holds where the profiles of this
 # repository are not installed. The fetch comes first because Codex does not fetch, and both the local `main` and the
