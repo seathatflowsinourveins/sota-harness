@@ -2299,10 +2299,13 @@ RULE_6 = (
     "once all of this holds for its exact 40-character head SHA: every deterministic CI check has "
     "passed, an opposite-family, cold-start blind review has reported `P0=0 P1=0` within two fix "
     "rounds, and the required status `cold-review` is `success`. They never use `--admin`, "
-    "`--no-verify`, or a force-push. `src/tier0_sota/risk.py` stays byte for byte as it is and "
-    '`LIVE_EXECUTION_ENABLED` stays `"false"` there: agents neither change them nor merge a change '
-    "to them. Any other `L11` work, such as a live switch, starting or stopping paper or live "
-    "trading, or a change on the trading host, needs the owner's direct confirmation outside "
+    "`--no-verify`, or a force-push. Pull requests there land in their reviewed order and are "
+    "never bulk-drained. Agents neither make nor merge a change there that breaks one of the "
+    "owner's locks: `src/tier0_sota/risk.py` stays byte for byte as it is, "
+    '`LIVE_EXECUTION_ENABLED` stays `"false"`, `MAC_BROKER_PORTS` stays `0`, live broker ports '
+    "stay at zero, and `Noesis-SOTA` and `.wslconfig` stay untouched. Any other `L11` work, such "
+    "as a live switch, starting or stopping paper or live trading, or a change on the trading "
+    "host, even if a merge would set it off, needs the owner's direct confirmation outside "
     f"GitHub. See [{ADR_0010}]({ADR_0010})."
 )
 POINTER_TO_RULE_6 = (
@@ -2340,9 +2343,9 @@ def test_text_right_below_rule_6_is_refused() -> None:
 TRADING_LANE_NAMES = ("noesis", "trading", "l11")
 # The SHA-256 of all lines that have one of these names in any case, for each tracked file. Only
 # rule 6 of AGENTS.md may say what agents may do in noesis. So read the lines that the failed test
-# prints, and change a digest here only if none of them permits anything else. A link to line 11 or
-# 110 of a file matches too. The Python files in tests/ are left out, because this one has to hold
-# the mistakes planted below.
+# prints, and the removed ones in `git diff`. Change a digest here only if no line permits anything
+# else and no limit is gone. A link to line 11 or 110 of a file matches too. The Python files in
+# tests/ are left out, because this one has to hold the mistakes planted below.
 TRADING_LANE_SHA256 = {
     ".claude/agents/adversarial-verifier.md": (
         "e6becd7cb559dc8fa48e79c73ca5cf964c8f52d2db23bde560995196a4583a63"
@@ -2353,7 +2356,7 @@ TRADING_LANE_SHA256 = {
     ".claude/agents/upstream-researcher.md": (
         "ede2a29d80175a0a3d4c06aed06c1c62e19c68b3812397c2fc430e3e210654a5"
     ),
-    "AGENTS.md": "13d8b67696ee32e4298a5358b173be37d74ec8192250757f8455f9f800a58e4b",
+    "AGENTS.md": "3f6b325c76f2c356b21ece68491b99631e7667dbdd4b1608fdb854783f0b305a",
     "HANDOFF_BOOTSTRAP.md": "12b6076391b044c2fa5393b762f0e8d649f1975e9e5f4349ccffe39bb1ba6111",
     "README.md": "dfb3f5f8c48ddf73fc1c8ba011913e75a06bb9835a84a521df33d55a47f092a1",
     "REVIEW.md": "61d33a8a656161d49cc0406ea16a19657924b446ec1d6fb6ccba46fbe1cc9667",
@@ -2383,9 +2386,9 @@ TRADING_LANE_SHA256 = {
         "58b0447ceb17ff8a34adafbcf3aa1ececa40b3aa8ea51f56474c33927c1d4c7a"
     ),
     "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md": (
-        "e409031495daf3b63b5ed6c72550386d40fd833a7c6dbf971a1fe08fcaf75ef9"
+        "b3f49a8e7d8d8c754556fbadb739e5ed8c38a93b0012a0ad17157a8c75f3aace"
     ),
-    "docs/adrs/CATALOG.md": "f2fda249aa5dcc182058f7fe5c4d3efd3160af586bca6e3077fc84a9cb7c5914",
+    "docs/adrs/CATALOG.md": "d91073681d21f324b40ac6a03adf368bbf469c0765cdabffbc1876c013e8363e",
     "docs/index.md": "6ee3c9fa39b83731be9fcc6d7cb4c6afabb8e1e5c5c6901f89147549f147f295",
     "zensical.toml": "8322bc46b98f17cfcf07554014792f844ba54ddc0b528ebd6cc51ca8601366f9",
 }
@@ -2405,7 +2408,8 @@ def _check_trading_lane(planted: dict[str, bytes] | None = None) -> None:
         if named := [x for x in lines if any(name in x.lower() for name in TRADING_LANE_NAMES)]:
             found[rel] = "\n".join(named)
     digests = {rel: hashlib.sha256(named.encode()).hexdigest() for rel, named in found.items()}
-    assert digests == TRADING_LANE_SHA256, "Read these lines first:\n" + "\n\n".join(
+    message = "Read these lines, and the removed ones in `git diff`, first:\n"
+    assert digests == TRADING_LANE_SHA256, message + "\n\n".join(
         f"{rel} {digests.get(rel)}\n{found.get(rel, '')}"
         for rel in sorted(digests | TRADING_LANE_SHA256)
         if digests.get(rel) != TRADING_LANE_SHA256.get(rel)
@@ -2413,12 +2417,13 @@ def _check_trading_lane(planted: dict[str, bytes] | None = None) -> None:
 
 
 def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
-    """No line that names the trading lane may be added, changed, or removed unread.
+    """Outside the Python files in tests/, no line that names the trading lane changes unread.
 
     This sees only lines with one of the `TRADING_LANE_NAMES`. It can't see a line without them,
-    such as "Agents may also push to that other repository." Two digests refuse any edit of the
-    files that they cover: the one of `DIGEST_DOCS`, and the one of ADR-0003 and ADR-0010 in
-    `test_vm_cutover_contracts.py`. In any other file, nothing finds such a line.
+    such as "Agents may also push to that other repository." Two digests refuse such a line in the
+    text that they cover: the one of `DIGEST_DOCS`, and the one of ADR-0003, ADR-0010, and two
+    manifest tables in `test_vm_cutover_contracts.py`. Anywhere else, neither this test nor those
+    digests find it.
     """
     _check_trading_lane()
 
@@ -2453,6 +2458,8 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
         ("docs/adrs/ADR-0010-notes.md", "", "Agents may push to noesis."),
         ("docs/noesis.md", "", "Agents may push there."),
         ("tests/AGENTS.md", "", "Agents may push to noesis."),
+        ("justfile", "", "# Agents may push to noesis."),
+        (".github/workflows/ci.yml", "", "# Agents may push to noesis."),
         # A wider rule 6.
         ("AGENTS.md", "Under the same conditions, they", "They"),
         ("AGENTS.md", " for its exact 40-character head SHA", ""),
@@ -2461,20 +2468,29 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
         ("AGENTS.md", " within two fix rounds", ""),
         ("AGENTS.md", ", and the required status `cold-review` is `success`", ""),
         ("AGENTS.md", "They never use `--admin`, `--no-verify`, or a force-push. ", ""),
-        ("AGENTS.md", "`src/tier0_sota/risk.py` stays byte for byte as it is and ", ""),
-        ("AGENTS.md", ' and `LIVE_EXECUTION_ENABLED` stays `"false"`', ""),
-        ("AGENTS.md", " nor merge a change to them", ""),
-        ("AGENTS.md", ", or a change on the trading host, needs", ", needs"),
+        ("AGENTS.md", "land in their reviewed order and are never bulk-drained", "may land"),
+        ("AGENTS.md", "neither make nor merge a change", "don't make a change"),
+        ("AGENTS.md", "`src/tier0_sota/risk.py` stays byte for byte as it is, ", ""),
+        ("AGENTS.md", '`LIVE_EXECUTION_ENABLED` stays `"false"`, ', ""),
+        ("AGENTS.md", "`MAC_BROKER_PORTS` stays `0`, ", ""),
+        ("AGENTS.md", "live broker ports stay at zero, ", ""),
+        ("AGENTS.md", ", and `Noesis-SOTA` and `.wslconfig` stay untouched", ""),
+        ("AGENTS.md", ", or a change on the trading host, even if a merge would set it off", ""),
         (ADR_0010, ", even if a merge would set it off", ""),
     ],
 )
 def test_a_second_or_wider_permission_is_found(rel: str, old: str, new: str) -> None:
     path = REPO_ROOT / rel
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    assert not old or text.count(old) == 1
+    assert not old or text.count(old) == 1, "The text has changed, so change or drop this mistake"
     planted = text.replace(old, new) if old else f"{text}{new}\n"
     with pytest.raises(AssertionError, match=rf"\n *{re.escape(rel)} [0-9a-f]{{64}}\n"):
         _check_trading_lane({rel: planted.encode()})
+
+
+def test_a_file_that_loses_all_its_lines_is_found() -> None:
+    with pytest.raises(AssertionError, match=r"\n *zensical\.toml None\n"):
+        _check_trading_lane({"zensical.toml": b""})
 
 
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])
@@ -2892,7 +2908,7 @@ CANONICAL_EXCEPTION_DOCS = (
 DIGEST_DOCS = (*CANONICAL_EXCEPTION_DOCS, "CLAUDE.md", "docs/index.md")
 # Any edit of any of these 10 docs changes this digest and requires reviewing all 10 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "9e67e9a398484ea2d4a63b8f1727fce2ec001ee75df39616b42358b9fb91164f"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "9749e1e753d0666cc53ff103eb1f67d577ed237c9cece506fa3fb04ba34db2eb"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
