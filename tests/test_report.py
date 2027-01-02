@@ -23,7 +23,7 @@ OWN_REPORT = ("tests/observability_stack.py", "tests/host_setup.py")
 
 def _reviewed_skips() -> set[str]:
     """Return what may be skipped here. Nothing repeats it, so another skip needs a review first."""
-    skips = {"tests.test_harness_contracts.test_promptfoo_replay_native"}
+    skips: set[str] = set()
     if sys.platform != "darwin":
         skips.add("tests.test_tunnel_and_workflow_contracts.test_tunnel_template_passes_plutil")
     return skips

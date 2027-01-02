@@ -27,7 +27,7 @@ On a host that already has the locked Python version from an earlier build, run 
 
 It cannot certify security or confirm that commits run prek.
 
-Optional local integrations referenced by `.mcp.json` and `just eval-promptfoo` are installed per machine outside `mise.toml` (`codebase-memory-mcp`, `xerj`, and `promptfoo`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start this repository's own XERJ node at `http://127.0.0.1:9210` before using XERJ search tools:
+Optional local integrations referenced by `.mcp.json` are installed per machine outside `mise.toml` (`codebase-memory-mcp` and `xerj`). Because `.mcp.json` passes `--no-autostart` to `xerj mcp`, start this repository's own XERJ node at `http://127.0.0.1:9210` before using XERJ search tools:
 
 ```bash
 mkdir -p ~/.local/share/xerj && install -m 0644 configs/memory/xerj.sota-harness.toml ~/.local/share/xerj/xerj.sota-harness.toml

@@ -39,3 +39,12 @@ rule:
 ignores:
   - .github/**
   - rules/**
+---
+id: ban-wildcard-bind-in-recipes
+language: bash
+severity: error
+message: "Wildcard 0.0.0.0 address rejected; use 127.0.0.1."
+rule:
+  # The whole file, because Bash can't read every line of a justfile.
+  kind: program
+  regex: '0\.0\.0\.0'

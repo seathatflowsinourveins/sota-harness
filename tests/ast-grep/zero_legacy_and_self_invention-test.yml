@@ -91,3 +91,13 @@ invalid:
   - "command: |\n  serve --host 0.0.0\x2e0"
   - "command: >-\n  serve\n  --host 0.0.0\x2e0"
   - "command: |\n  0.0.0\x2e0"
+---
+id: ban-wildcard-bind-in-recipes
+valid:
+  - "serve --host 127.0.0.1"
+invalid:
+  - "serve --url http://0.0.0\x2e0:20128/v1"
+  - "serve --url 'http://0.0.0\x2e0:20128/v1'"
+  - "HOST=0.0.0\x2e0 serve"
+  # Bash can't read a default value of a recipe.
+  - "serve host=\"0.0.0\x2e0\":\n    serve --host \"$1\""
