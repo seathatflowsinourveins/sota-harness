@@ -2046,7 +2046,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert "lead" not in fleet
     assert "lead" not in fleet["pools"]["wsl"]
     assert "active_bot_cap" not in fleet
-    # These two tables have no exact key set, so a retired key has to be refused by its name.
+    # These two tables have no exact key set, so these lines refuse the retired keys by name.
     assert [key for key in l2 if "bot" in key] == list(EXPECTED_FLEET_BOT_COUNTS)
     assert [key for key in (*l2, *l10_l11) if "freeze" in key] == ["retire_candidates_post_freeze"]
     assert fleet["topology"] == "stateless_ephemeral_workers"
