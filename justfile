@@ -135,16 +135,10 @@ eval-inspect:
 # just eval-review planted_defects openai/gpt-6.3-astra gemini/gemini-4-neon
 # The effort is the reviewer's, and `epochs` is Inspect's word for repeats. The key is isolated as in eval-inspect, but
 # Inspect runs in `/`, so the only .env that it could find is one that root put there. Inspect exits with 0 even after an
-# error, so read the result: a run with the status `error` has samples without a score. The patterns stop any other value
-# before the key is read. Otherwise Inspect would, for example, run a task for each name in a list with commas.
+# error, so read the result: a run with the status `error` has samples without a score.
 [positional-arguments]
-[arg('task', pattern='planted_defects|clean_changes')]
-[arg('reviewer', pattern='anthropic/claude-(opus|sonnet)-5-6|openai/gpt-6\.3-astra|gemini/gemini-4-(neon|hydrogen)')]
-[arg('grader', pattern='anthropic/claude-(opus|sonnet)-5-6|openai/gpt-6\.3-astra|gemini/gemini-4-(neon|hydrogen)')]
-[arg('effort', pattern='low|medium|high|xhigh')]
-[arg('epochs', pattern='[1-9][0-9]*')]
 eval-review task reviewer grader effort="high" epochs="1":
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model "openai-api/sota-gateway/$2" --model-role "grader=openai-api/sota-gateway/$3" --reasoning-effort "$4" --epochs "$5" --max-tokens 8192 --max-retries 0 -M max_retries=0 --attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@$1" -T "reviewer=$2" -T "grader=$3" --reasoning-effort "$4" --epochs "$5" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
 
 # OpenAI review for changes authored by another model family. `--effort high` also holds where the profiles of this
 # repository are not installed. The fetch comes first because Codex does not fetch, and both the local `main` and the

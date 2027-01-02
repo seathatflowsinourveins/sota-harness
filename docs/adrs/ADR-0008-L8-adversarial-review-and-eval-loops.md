@@ -2,7 +2,7 @@
 status: accepted
 version: "5.0.0"
 date: 2027-01-02
-evidence_checked_utc: "2027-01-02T12:58:47Z"
+evidence_checked_utc: "2027-01-02T13:26:30Z"
 layer: L8
 ---
 
@@ -50,7 +50,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 - **Review Eval (added 2027-01-02 UTC):** `tests/eval_inspect_review.py` shows a model real commits of this repository under the rules of `REVIEW.md`. It has two tasks and no pass mark:
   - **`planted_defects`:** five commits that brought in a defect, which a later commit repaired. A grader from another model family says whether the review reports it (`found`) and whether it rates it as `REVIEW.md` asks (`rated_p0_or_p1`). For `7898592` and `c2ec30a`, a `P1` takes a fact that the diff doesn't show, so their severity is arguable and isn't counted.
   - **`clean_changes`:** eight commits without a known defect. A `P0` or `P1` in the verdict line is a false alarm.
-  - **Live:** start the banked gateway (ADR-0005), then run `just eval-review <task> <reviewer> <grader> [effort] [epochs]`. It isolates the key like `just eval-inspect`, but runs Inspect in `/`, where only root could put a `.env`. The gateway's address is fixed in the recipe, and no argument can change it. Inspect has no limit for the cost of a whole run. The reviewer is never asked twice. The grader keeps the two automatic retries of the OpenAI client, because Inspect takes that option for a grader only as YAML.
+  - **Live:** start the banked gateway (ADR-0005), then run `just eval-review <task> <reviewer> <grader> [effort] [epochs]`. It isolates the key like `just eval-inspect`, but runs Inspect in `/`, where only root could put a `.env`. The gateway's address is fixed in the recipe, and no argument can change it. One pass sends at most 15 requests for `planted_defects` (five reviews, two grades for each) and eight for `clean_changes`, because neither Inspect nor the OpenAI client sends a failed request again. Inspect has no limit for the cost of a whole run.
   - **Failures:** a changed diff, or a reviewer and grader that are not two allowed models of two families, stops the run before the first call. An answer that is cut off or marked as refused, or a grade or verdict line that can't be read, gets no score, and the run has the status `error`.
   - **Results of 2027-01-02:** the first number in each cell counts reviews, not defects: 25 of 25 is five defects, each found in five passes.
 

@@ -21,7 +21,6 @@ from inspect_ai.model import (
     ChatMessageUser,
     GenerateConfig,
     get_model,
-    model_roles,
 )
 from inspect_ai.scorer import (
     Score,
@@ -36,13 +35,14 @@ from inspect_ai.scorer import (
 from inspect_ai.solver import TaskState, generate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# The full name of every model that may review or grade, and its family.
+GATEWAY = "openai-api/sota-gateway/"
+# Every model that may review or grade, and its family.
 FAMILIES = {
-    "openai-api/sota-gateway/anthropic/claude-opus-5-6": "Anthropic",
-    "openai-api/sota-gateway/anthropic/claude-sonnet-5-6": "Anthropic",
-    "openai-api/sota-gateway/openai/gpt-6.3-astra": "OpenAI",
-    "openai-api/sota-gateway/gemini/gemini-4-neon": "Google",
-    "openai-api/sota-gateway/gemini/gemini-4-hydrogen": "Google",
+    "anthropic/claude-opus-5-6": "Anthropic",
+    "anthropic/claude-sonnet-5-6": "Anthropic",
+    "openai/gpt-6.3-astra": "OpenAI",
+    "gemini/gemini-4-neon": "Google",
+    "gemini/gemini-4-hydrogen": "Google",
 }
 PROMPT = """\
 Review this change by the rules above. You see only its diff for these files: {paths}. You have no \
@@ -94,10 +94,7 @@ def _check_review(state: TaskState) -> None:
 @scorer(metrics={name: [accuracy(), ci_wilson()] for name in QUESTIONS})
 def known_defect() -> Scorer:
     """Ask a grader whether the review reports the known defect, and whether as a P0 or P1."""
-    # Inspect gives a grader none of these options from the command line.
-    config = GenerateConfig(reasoning_effort="high", max_tokens=8192, attempt_timeout=300)
-    grader = get_model(role="grader", config=config)
-    grade = model_graded_fact(model=grader, grade_pattern=GRADE)
+    grade = model_graded_fact(grade_pattern=GRADE)
 
     async def score(state: TaskState, target: Target) -> Score:
         _check_review(state)
@@ -129,10 +126,18 @@ def no_false_alarm() -> Scorer:
     return score
 
 
-def _task(rows: list[tuple[str, str, str]], sha256: str, scorer: Callable[[], Scorer]) -> Task:
+def _task(
+    reviewer: str,
+    grader: str,
+    rows: list[tuple[str, str, str]],
+    sha256: str,
+    scorer: Callable[[], Scorer],
+) -> Task:
     """Return the task for these commits, files, and targets. Nothing here calls a model."""
-    reviewer, grader = str(get_model()), str(model_roles().get("grader"))
-    if not {reviewer, grader} <= FAMILIES.keys() or FAMILIES[reviewer] == FAMILIES[grader]:
+    # Inspect makes a list or a mapping of a name with a comma or a colon.
+    if not {str(reviewer), str(grader)} <= FAMILIES.keys() or (
+        FAMILIES[reviewer] == FAMILIES[grader]
+    ):
         raise ValueError(f"{reviewer} and {grader} are not two allowed models of two families")
     # No settings of the user, which can change a diff, and no gateway key for Git.
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -151,19 +156,26 @@ def _task(rows: list[tuple[str, str, str]], sha256: str, scorer: Callable[[], Sc
         samples.append(
             Sample(id=commit, input=[rules, ChatMessageUser(content=prompt)], target=target)
         )
+    # Of the options on the command line, the grader gets only `--max-retries`.
+    config = GenerateConfig(reasoning_effort="high", max_tokens=8192, attempt_timeout=300)
     return Task(
         dataset=MemoryDataset(samples),
         solver=generate(tool_calls="none"),
         scorer=scorer(),
+        # `max_retries` is that of the OpenAI client, which would send a failed request again.
+        model=get_model(f"{GATEWAY}{reviewer}", max_retries=0),
+        model_roles={"grader": get_model(f"{GATEWAY}{grader}", config=config, max_retries=0)},
         # Runs every sample, and then still marks the run as failed if one had an error.
         continue_on_fail=True,
     )
 
 
 @task
-def planted_defects() -> Task:
+def planted_defects(reviewer: str, grader: str) -> Task:
     """Show commits that brought in a defect, which a later commit repaired."""
     return _task(
+        reviewer,
+        grader,
         [
             (
                 "7898592",
@@ -208,12 +220,14 @@ def planted_defects() -> Task:
 
 
 @task
-def clean_changes() -> Task:
+def clean_changes(reviewer: str, grader: str) -> Task:
     """Show commits without a known defect, so a P0 or P1 in the verdict line is a false alarm.
 
     A person must still read every review. If a finding is real, the commit isn't a clean sample.
     """
     return _task(
+        reviewer,
+        grader,
         [
             ("cea7c96", ".github/workflows/codeql.yml", "0"),
             ("38ffd85", "mise.toml pyproject.toml", "0"),

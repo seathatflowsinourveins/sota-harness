@@ -9,11 +9,12 @@ from typing import Any
 import pytest
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
-from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog
 from inspect_ai.model import (
     ChatMessageAssistant,
     ContentText,
+    GenerateConfig,
+    Model,
     ModelOutput,
     ModelUsage,
     StopReason,
@@ -30,7 +31,6 @@ from test_harness_contracts import (
     refused_connections,  # noqa: F401 (the fixture below uses it)
 )
 
-GATEWAY = "openai-api/sota-gateway/"
 GPT, GEMINI = "openai/gpt-6.3-astra", "gemini/gemini-4-neon"
 LINE = "Reviewer: OpenAI unknown unknown | Author: unknown | Head: unknown | "
 CLEAN = f"{LINE}P0=0 P1=0"
@@ -41,10 +41,7 @@ Reply = tuple[str, StopReason]
 @pytest.fixture(autouse=True)
 def offline(
     refused_connections: list[object],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[None]:
-    monkeypatch.setitem(review.FAMILIES, "mockllm/reviewer", "one")
-    monkeypatch.setitem(review.FAMILIES, "mockllm/grader", "two")
     yield
     assert refused_connections == []
 
@@ -63,7 +60,7 @@ def _model(name: str, reply: Callable[[str], Reply | ModelOutput], asked: list[s
 
 
 def _run(
-    task: Callable[[], Task],
+    task: Callable[[str, str], Task],
     answer: Reply | ModelOutput = (CLEAN, "stop"),
     found: Reply = ("GRADE: C", "stop"),
     rated: Reply = ("GRADE: C", "stop"),
@@ -71,9 +68,15 @@ def _run(
     """Run a task with mock models, and return the log and what each model was asked."""
     asked: tuple[list[str], list[str]] = ([], [])
     severity = review.QUESTIONS["rated_p0_or_p1"]
-    grader = _model("mockllm/grader", lambda text: rated if severity in text else found, asked[1])
-    reviewer = _model("mockllm/reviewer", lambda _: answer, asked[0])
-    [log] = inspect_eval(task, model=reviewer, model_roles={"grader": grader}, display="none")
+    models = {
+        f"{review.GATEWAY}{GPT}": _model("mockllm/reviewer", lambda _: answer, asked[0]),
+        f"{review.GATEWAY}{GEMINI}": _model(
+            "mockllm/grader", lambda text: rated if severity in text else found, asked[1]
+        ),
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(review, "get_model", lambda name, **_: models[name])
+        [log] = inspect_eval(task(GPT, GEMINI), display="none")
     return log, *asked
 
 
@@ -97,8 +100,6 @@ def test_finding_a_defect_and_rating_it_are_two_results(found: str, rated: str) 
     assert all(text.startswith(rules) and "\n@@ " in text for text in reviews)
     for sample in log.samples or []:
         assert not [text for text in reviews if str(sample.target) in text], "The answer is given"
-        calls = [e.config for e in sample.events if isinstance(e, ModelEvent) and e.role]
-        assert [(c.reasoning_effort, c.max_tokens) for c in calls] == [("high", 8192)] * 2
 
 
 @pytest.mark.parametrize(
@@ -129,7 +130,7 @@ def test_a_clean_change_passes_only_without_a_p0_or_p1(counts: str, value: str) 
 )
 @pytest.mark.parametrize("task", [review.planted_defects, review.clean_changes])
 def test_an_unreadable_verdict_gets_no_score_and_no_paid_grade(
-    task: Callable[[], Task], first: str
+    task: Callable[[str, str], Task], first: str
 ) -> None:
     log, _, grades = _run(task, (f"{first}\n\nA merge requires:\n{CLEAN}", "stop"))
     assert _has_no_score(log, "The first line is not a verdict") and grades == []
@@ -149,7 +150,7 @@ REFUSAL = ModelOutput.from_message(
     ],
 )
 def test_an_incomplete_review_gets_no_score_and_no_paid_grade(
-    task: Callable[[], Task], answer: Reply | ModelOutput, error: str
+    task: Callable[[str, str], Task], answer: Reply | ModelOutput, error: str
 ) -> None:
     log, _, grades = _run(task, answer)
     assert _has_no_score(log, f"The reviewer's answer {'is ' * error.startswith('not')}{error}")
@@ -198,30 +199,39 @@ def test_a_diff_that_is_not_the_reviewed_one_is_refused(monkeypatch: pytest.Monk
     [
         (GPT, GPT),
         ("anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"),
-        (GPT, f"{GATEWAY}{GEMINI}"),
-        (f"{GATEWAY}{GPT}", GEMINI),
         (GPT, "gemini/gemini-4-carbon"),
-        (GPT, f"{GEMINI},{GATEWAY}{GPT}"),
-        (GPT, None),
+        (f"{review.GATEWAY}{GPT}", GEMINI),
+        ([GPT, "anthropic/claude-opus-5-6"], GEMINI),
+        (GPT, {"model": GEMINI}),
     ],
 )
 def test_only_two_allowed_models_of_two_families_can_run(
-    task: Callable[[], Task], reviewer: str, grader: str | None, monkeypatch: pytest.MonkeyPatch
+    task: Callable[[Any, Any], Task], reviewer: object, grader: object
 ) -> None:
-    """The fixture above checks that nothing was sent."""
+    with pytest.raises(ValueError, match="not two allowed models"):
+        task(reviewer, grader)
+
+
+def test_the_models_get_only_the_options_that_the_recipe_and_the_task_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("SOTA_GATEWAY_API_KEY", "placeholder")
     monkeypatch.setenv("SOTA_GATEWAY_BASE_URL", "http://127.0.0.1:20128/v1")
-    roles: Any = grader and {"grader": f"{GATEWAY}{grader}".split(",")}
-    with pytest.raises(ValueError, match="not two allowed models") as error:
-        inspect_eval(
-            task, model=f"{GATEWAY}{reviewer}", model_roles=roles, display="none", max_retries=0
-        )
-    assert reviewer in str(error.value)
+    task = review.planted_defects(GPT, GEMINI)
+    assert task.model is not None and task.model_roles is not None
+    grader = task.model_roles["grader"]
+    assert isinstance(grader, Model)
+    assert [str(m) for m in (task.model, grader)] == [f"{review.GATEWAY}{m}" for m in (GPT, GEMINI)]
+    assert task.model.model_args == grader.model_args == {"max_retries": 0}
+    assert task.model.config == GenerateConfig()
+    assert grader.config == GenerateConfig(
+        reasoning_effort="high", max_tokens=8192, attempt_timeout=300
+    )
 
 
 def test_every_allowed_model_is_a_route_of_the_gateway() -> None:
-    routes = {f"{GATEWAY}{provider}/{model}" for provider, model in _banked_gateway_pairs()}
-    assert {name for name in review.FAMILIES if not name.startswith("mockllm/")} <= routes
+    routes = {f"{provider}/{model}" for provider, model in _banked_gateway_pairs()}
+    assert review.FAMILIES.keys() <= routes
 
 
 def test_eval_review_isolates_the_key_as_eval_inspect_does() -> None:
@@ -231,35 +241,34 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does() -> None:
     assert recipe["dependencies"] == [] and recipe["body"] == [
         [
             f'{isolation}/ inspect eval "$PWD/tests/eval_inspect_review.py@$1" '
-            '--model "openai-api/sota-gateway/$2" '
-            '--model-role "grader=openai-api/sota-gateway/$3" --reasoning-effort "$4" '
-            '--epochs "$5" --max-tokens 8192 --max-retries 0 -M max_retries=0 '
-            '--attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"'
+            '-T "reviewer=$2" -T "grader=$3" --reasoning-effort "$4" --epochs "$5" '
+            "--max-tokens 8192 --max-retries 0 --attempt-timeout 300 "
+            '--log-dir "$HOME/.local/state/sota-harness/inspect-logs"'
         ]
     ]
 
 
+URL = "base_url: http://127.0.0.1:9"
+
+
 @pytest.mark.parametrize(
-    "args",
+    ("args", "error"),
     [
-        ("clean_changes,planted_defects", GPT, GEMINI),
-        ("clean_changes", f"{GPT},{GATEWAY}anthropic/claude-opus-5-6", GEMINI),
-        ("clean_changes", GPT, f"{GEMINI}, base_url: http://127.0.0.1:9"),
-        ("clean_changes", GPT, f"x: 1\nmodel: {GEMINI}"),
-        ("clean_changes", GPT, GEMINI, "high, base_url: http://127.0.0.1:9"),
-        ("clean_changes", GPT, GEMINI, "high", "1_0"),
+        ((f"{GPT},anthropic/claude-opus-5-6", GEMINI), "not two allowed models"),
+        ((GPT, f"{{model: {GEMINI}, {URL}}}"), "not two allowed models"),
+        ((GPT, GEMINI, f"high, {URL}"), "Invalid value for '--reasoning-effort'"),
+        ((GPT, GEMINI, "high", f"1, {URL}"), "Invalid value for '--epochs'"),
     ],
 )
-def test_eval_review_refuses_any_other_argument_before_it_reads_the_key(
-    args: tuple[str, ...], tmp_path: Path
+def test_no_argument_of_eval_review_can_add_a_model_or_change_the_endpoint(
+    args: tuple[str, ...], error: str, tmp_path: Path
 ) -> None:
-    res = _run_just_with_stubs("eval-review", tmp_path, {"fnox": "echo REACHED"}, {}, *args)
-    assert res.returncode != 0 and "does not match pattern" in res.stderr
-    assert "REACHED" not in res.stdout
-
-
-def test_eval_review_accepts_every_allowed_model(tmp_path: Path) -> None:
-    for name in (n.removeprefix(GATEWAY) for n in review.FAMILIES if n.startswith(GATEWAY)):
-        args = ("planted_defects", name, name)
-        res = _run_just_with_stubs("eval-review", tmp_path, {"fnox": "echo REACHED"}, {}, *args)
-        assert res.returncode == 0 and "REACHED" in res.stdout, res.stderr
+    """Inspect itself runs here, with a key that isn't one. It starts a log before any request."""
+    stubs, home = tmp_path / "stubs", tmp_path / "home"
+    stubs.mkdir()
+    home.mkdir()
+    fnox = 'while [ "$1" != "--" ]; do shift; done\nshift\nSOTA_GATEWAY_API_KEY=none exec "$@"'
+    env = {"HOME": str(home)}
+    res = _run_just_with_stubs("eval-review", stubs, {"fnox": fnox}, env, "clean_changes", *args)
+    assert res.returncode != 0 and error in res.stdout + res.stderr
+    assert not list(home.rglob("*.eval"))
