@@ -133,9 +133,9 @@ eval-inspect:
 # Shows a real model the 13 commits in tests/eval_inspect_review.py and keeps its reviews for a reader (ADR-0008). Paid.
 # To ask another model, edit this line in your worktree, so that the diff shows it, and the command in
 # tests/test_eval_review.py with it. The key is isolated as in eval-inspect, but Inspect runs in /, where only root
-# could put a .env.
+# could put a .env. The command names both tasks, because Inspect would read a path without a task as a glob.
 eval-review:
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py" --model openai-api/sota-gateway/openai/gpt-6.3-astra --model-base-url http://127.0.0.1:20128/v1 --reasoning-effort high --max-tokens 8192 --max-retries 0 -M max_retries=0 --attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@planted_defects" "$PWD/tests/eval_inspect_review.py@clean_changes" --model openai-api/sota-gateway/openai/gpt-6.3-astra --model-base-url http://127.0.0.1:20128/v1 --reasoning-effort high --max-tokens 8192 --max-retries 0 -M max_retries=0 --attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
 
 # OpenAI review for changes authored by another model family. `--effort high` also holds where the profiles of this
 # repository are not installed. The fetch comes first because Codex does not fetch, and both the local `main` and the

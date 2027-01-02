@@ -5,10 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from inspect_ai import eval as inspect_eval
-from inspect_ai.model import ModelOutput, ModelUsage, get_model
 
-import eval_inspect_review as review
 from test_harness_contracts import (
     EVAL_INSPECT_COMMAND,
     REPO_ROOT,
@@ -21,6 +18,11 @@ from test_harness_contracts import (
 def test_the_model_gets_the_rules_and_the_diff_but_not_the_known_defect(
     refused_connections: list[object],  # noqa: F811
 ) -> None:
+    from inspect_ai import eval as inspect_eval
+    from inspect_ai.model import ModelOutput, ModelUsage, get_model
+
+    import eval_inspect_review as review
+
     asked = []
 
     def respond(messages: list[Any], *_: object) -> ModelOutput:
@@ -46,6 +48,8 @@ def test_the_model_gets_the_rules_and_the_diff_but_not_the_known_defect(
 
 
 def test_a_diff_that_is_not_the_reviewed_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    import eval_inspect_review as review
+
     show = review.subprocess.check_output
     monkeypatch.setattr(review.subprocess, "check_output", lambda *a, **k: show(*a, **k) + b"\n")
     for task in (review.planted_defects, review.clean_changes):
@@ -61,7 +65,8 @@ def test_eval_review_has_one_model_and_isolates_the_key_as_eval_inspect_does() -
     assert recipe["dependencies"] == recipe["parameters"] == []
     assert recipe["body"] == [
         [
-            f'{isolation}/ inspect eval "$PWD/tests/eval_inspect_review.py" '
+            f'{isolation}/ inspect eval "$PWD/tests/eval_inspect_review.py@planted_defects" '
+            '"$PWD/tests/eval_inspect_review.py@clean_changes" '
             "--model openai-api/sota-gateway/openai/gpt-6.3-astra "
             "--model-base-url http://127.0.0.1:20128/v1 --reasoning-effort high "
             "--max-tokens 8192 --max-retries 0 -M max_retries=0 --attempt-timeout 300 "
