@@ -6412,7 +6412,7 @@ def test_adr0008_live_eval_is_only_the_recipe() -> None:
 
 def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fetch = "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main"
-    review = "codex exec -p deep review --no-read-memories --base refs/remotes/origin/main"
+    review = "codex review --effort high --no-read-memories --base refs/remotes/origin/main"
     dry_run = subprocess.run(
         [_real_just(), "--dry-run", "review-codex"],
         cwd=REPO_ROOT,
