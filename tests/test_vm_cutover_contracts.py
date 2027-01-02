@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "01be6ae5950558760581c6610d02c130ce55b64c59ab31fd89b3af6fb1802d34"
+REVIEWED_SHA256 = "bffa387c3eb9715245e98842aa62e0bc3e538e4aebee81e118d3db2a8672d86e"
 
 
 def _decision(adr: str) -> str:
@@ -865,10 +865,15 @@ KEPT_SENTENCES = (
         ADR,
         "A change on the trading host still needs the owner's direct confirmation, even if a merge",
     ),
-    (ADR, "Pull requests there still land in their reviewed order and are never bulk-drained"),
-    (ADR, 'As long as "What the owner has confirmed" above names their retirement, these steps'),
+    (ADR, "Pull requests there still land in their reviewed order, starting with the live-"),
+    (ADR, "and agents never bulk-drain them or close an open draft (item 1)."),
+    (ADR, "So it needs a new direct confirmation from the owner that names it."),
+    (
+        ADR,
+        'only as long as "What the owner has confirmed" above names their retirement, and step 2',
+    ),
     (ADR, "If rule 6 of `AGENTS.md` still allows it, submit any `sota-harness`-side dependency"),
-    (ADR_0003, 'only as long as ADR-0010 names this work under "What the owner has confirmed".'),
+    (ADR_0003, "topology, but only under the conditions that ADR-0010 sets."),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
     (MANIFEST_TEXT, "CVE-2026-156994 and CVE-2026-53490 stay open"),
     (MANIFEST_TEXT, "CVE-2026-53490 also needs destination-policy"),

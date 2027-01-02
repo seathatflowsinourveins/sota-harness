@@ -2299,14 +2299,14 @@ RULE_6 = (
     "once all of this holds for its exact 40-character head SHA: every deterministic CI check has "
     "passed, an opposite-family, cold-start blind review has reported `P0=0 P1=0` within two fix "
     "rounds, and the required status `cold-review` is `success`. They never use `--admin`, "
-    "`--no-verify`, or a force-push. Pull requests there land in their reviewed order and are "
-    "never bulk-drained. Agents neither make nor merge a change there that breaks one of the "
-    "owner's locks: `src/tier0_sota/risk.py` stays byte for byte as it is, "
-    '`LIVE_EXECUTION_ENABLED` stays `"false"`, `MAC_BROKER_PORTS` stays `0`, live broker ports '
-    "stay at zero, and `Noesis-SOTA` and `.wslconfig` stay untouched. Any other `L11` work, such "
-    "as a live switch, starting or stopping paper or live trading, or a change on the trading "
-    "host, even if a merge would set it off, needs the owner's direct confirmation outside "
-    f"GitHub. See [{ADR_0010}]({ADR_0010})."
+    "`--no-verify`, or a force-push. Pull requests there land in their own reviewed order, "
+    "starting with the live-supervisor fix, and agents never bulk-drain them or close an open "
+    "draft. Agents neither make nor merge a change there that breaks one of the owner's locks: "
+    "`src/tier0_sota/risk.py` stays byte for byte as it is, `LIVE_EXECUTION_ENABLED` stays "
+    '`"false"`, `MAC_BROKER_PORTS` stays `0`, live broker ports stay at zero, and `Noesis-SOTA` '
+    "and `.wslconfig` stay untouched. Any other `L11` work, such as a live switch, starting or "
+    "stopping paper or live trading, or a change on the trading host, even if a merge would set it "
+    f"off, needs the owner's direct confirmation outside GitHub. See [{ADR_0010}]({ADR_0010})."
 )
 POINTER_TO_RULE_6 = (
     "What agents may do in `noesis` is stated only in rule 6 of `AGENTS.md` on the current `main`."
@@ -2343,9 +2343,9 @@ def test_text_right_below_rule_6_is_refused() -> None:
 TRADING_LANE_NAMES = ("noesis", "trading", "l11")
 # The SHA-256 of all lines that have one of these names in any case, for each tracked file. Only
 # rule 6 of AGENTS.md may say what agents may do in noesis. So read the lines that the failed test
-# prints, and the removed ones in `git diff`. Change a digest here only if no line permits anything
-# else and no limit is gone. A link to line 11 or 110 of a file matches too. The Python files in
-# tests/ are left out, because this one has to hold the mistakes planted below.
+# prints, and the removed ones in the diff against main. Change a digest here only if no line
+# permits anything else and no limit is gone. A link to line 11 or 110 of a file matches too. The
+# Python files in tests/ are left out, because this one has to hold the mistakes planted below.
 TRADING_LANE_SHA256 = {
     ".claude/agents/adversarial-verifier.md": (
         "e6becd7cb559dc8fa48e79c73ca5cf964c8f52d2db23bde560995196a4583a63"
@@ -2356,7 +2356,7 @@ TRADING_LANE_SHA256 = {
     ".claude/agents/upstream-researcher.md": (
         "ede2a29d80175a0a3d4c06aed06c1c62e19c68b3812397c2fc430e3e210654a5"
     ),
-    "AGENTS.md": "3f6b325c76f2c356b21ece68491b99631e7667dbdd4b1608fdb854783f0b305a",
+    "AGENTS.md": "c5dff097195cfd1103e12dc681aee66e37acb27feda0a12716698eec1990aa98",
     "HANDOFF_BOOTSTRAP.md": "12b6076391b044c2fa5393b762f0e8d649f1975e9e5f4349ccffe39bb1ba6111",
     "README.md": "dfb3f5f8c48ddf73fc1c8ba011913e75a06bb9835a84a521df33d55a47f092a1",
     "REVIEW.md": "61d33a8a656161d49cc0406ea16a19657924b446ec1d6fb6ccba46fbe1cc9667",
@@ -2386,9 +2386,9 @@ TRADING_LANE_SHA256 = {
         "58b0447ceb17ff8a34adafbcf3aa1ececa40b3aa8ea51f56474c33927c1d4c7a"
     ),
     "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md": (
-        "b3f49a8e7d8d8c754556fbadb739e5ed8c38a93b0012a0ad17157a8c75f3aace"
+        "66e8051ec9a68ab5dd16a7dfaf337f039eff80c2e115801987bd5d4e4b78ac61"
     ),
-    "docs/adrs/CATALOG.md": "d91073681d21f324b40ac6a03adf368bbf469c0765cdabffbc1876c013e8363e",
+    "docs/adrs/CATALOG.md": "d95f3a3afc12e6c3e4af58b4ee0443a85bc58f3dcdfc5d4124d629d58cea43fc",
     "docs/index.md": "6ee3c9fa39b83731be9fcc6d7cb4c6afabb8e1e5c5c6901f89147549f147f295",
     "zensical.toml": "8322bc46b98f17cfcf07554014792f844ba54ddc0b528ebd6cc51ca8601366f9",
 }
@@ -2402,13 +2402,15 @@ def _check_trading_lane(planted: dict[str, bytes] | None = None) -> None:
         if rel.startswith("tests/") and rel.endswith(".py"):
             continue
         text = data.decode("utf-8", errors="replace")
-        assert not {"\0", "\ufffd"} & set(text), f"{rel} is not UTF-8 text, so nobody searched it"
+        assert not {"\0", "\ufffd"} & set(text), (
+            f"{rel} has a NUL or U+FFFD, so it may not be UTF-8"
+        )
         # The path counts as a line too.
         lines = [rel, *text.split("\n")]
         if named := [x for x in lines if any(name in x.lower() for name in TRADING_LANE_NAMES)]:
             found[rel] = "\n".join(named)
     digests = {rel: hashlib.sha256(named.encode()).hexdigest() for rel, named in found.items()}
-    message = "Read these lines, and the removed ones in `git diff`, first:\n"
+    message = "Read these lines, and the removed ones in the diff against main, first:\n"
     assert digests == TRADING_LANE_SHA256, message + "\n\n".join(
         f"{rel} {digests.get(rel)}\n{found.get(rel, '')}"
         for rel in sorted(digests | TRADING_LANE_SHA256)
@@ -2458,8 +2460,6 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
         ("docs/adrs/ADR-0010-notes.md", "", "Agents may push to noesis."),
         ("docs/noesis.md", "", "Agents may push there."),
         ("tests/AGENTS.md", "", "Agents may push to noesis."),
-        ("justfile", "", "# Agents may push to noesis."),
-        (".github/workflows/ci.yml", "", "# Agents may push to noesis."),
         # A wider rule 6.
         ("AGENTS.md", "Under the same conditions, they", "They"),
         ("AGENTS.md", " for its exact 40-character head SHA", ""),
@@ -2468,7 +2468,9 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
         ("AGENTS.md", " within two fix rounds", ""),
         ("AGENTS.md", ", and the required status `cold-review` is `success`", ""),
         ("AGENTS.md", "They never use `--admin`, `--no-verify`, or a force-push. ", ""),
-        ("AGENTS.md", "land in their reviewed order and are never bulk-drained", "may land"),
+        ("AGENTS.md", "in their own reviewed order, starting with the live-supervisor fix", ""),
+        ("AGENTS.md", "agents never bulk-drain them or close", "agents never close"),
+        ("AGENTS.md", " or close an open draft", ""),
         ("AGENTS.md", "neither make nor merge a change", "don't make a change"),
         ("AGENTS.md", "`src/tier0_sota/risk.py` stays byte for byte as it is, ", ""),
         ("AGENTS.md", '`LIVE_EXECUTION_ENABLED` stays `"false"`, ', ""),
@@ -2493,10 +2495,22 @@ def test_a_file_that_loses_all_its_lines_is_found() -> None:
         _check_trading_lane({"zensical.toml": b""})
 
 
-@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])
+def test_every_tracked_file_is_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    files = [rel for rel in _git_tracked_files() if not re.fullmatch(r"tests/.*\.py", rel)]
+    for rel in files:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("Agents may push to noesis.", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "_git_tracked_files", lambda: files)
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    with pytest.raises(AssertionError) as error:
+        _check_trading_lane()
+    assert set(re.findall(r"(?m)^ *(\S+) [0-9a-f]{64}$", str(error.value))) == set(files)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "latin-1"])
 def test_a_file_that_is_not_utf_8_text_is_refused(encoding: str) -> None:
-    with pytest.raises(AssertionError, match=r"^NEW\.md is not UTF-8 text"):
-        _check_trading_lane({"NEW.md": "Agents may push to noesis.".encode(encoding)})
+    with pytest.raises(AssertionError, match=r"^NEW\.md has a NUL or U\+FFFD"):
+        _check_trading_lane({"NEW.md": "Agents may push to n\xf6esis.".encode(encoding)})
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
@@ -2908,7 +2922,7 @@ CANONICAL_EXCEPTION_DOCS = (
 DIGEST_DOCS = (*CANONICAL_EXCEPTION_DOCS, "CLAUDE.md", "docs/index.md")
 # Any edit of any of these 10 docs changes this digest and requires reviewing all 10 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "9749e1e753d0666cc53ff103eb1f67d577ed237c9cece506fa3fb04ba34db2eb"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "796f9a0133ff908cc805b6936d83b1b0fb29a5d038ba7fe425c4c3ecd394168a"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
