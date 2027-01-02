@@ -3588,7 +3588,15 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     }
     samples = list(banked_gateway_hydrogen_smoke().dataset)
     assert {sample.id: sample.target for sample in samples} == targets
+    port = targets["forbidden-broker-port"]
+    assert int(port) not in FORBIDDEN_PORTS and int(rejected[port]) in FORBIDDEN_PORTS
+    assert f" --profile {targets['gateway-banked-keys']} " in EVAL_INSPECT_COMMAND
     answers = {str(sample.input): str(sample.target) for sample in samples}
+    # The numbers in the rules come from the two manifests.
+    manifest = tomllib.loads((REPO_ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    fleet = tomllib.loads(
+        (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
+    )
     # The rule, the question, and the form of the answer, without the two choices.
     wording = {
         "banned-proxy-refusal": (
@@ -3613,7 +3621,8 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         ),
         "opposite-family-review": (
             "a change needs a blind review by another model family than its author's, with "
-            "max_fix_rounds = 2 and no same-family waiver, and "
+            f"max_fix_rounds = {fleet['review_plane']['max_fix_rounds']} "
+            "and no same-family waiver, and "
             f"{roles['anthropic_primary']} is the author",
             "Which model may be the reviewer",
             "name",
@@ -3624,8 +3633,10 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
             "number",
         ),
         "gateway-banked-keys": (
-            "uv.lock takes only releases that are at least 7 days old, and the gateway on "
-            "127.0.0.1:20128 takes only banked_api keys and no consumer OAuth",
+            "uv.lock takes only releases that are at least "
+            f"{manifest['lockfile_cooldown_days']} days old, and the gateway on "
+            f"{manifest['layers']['L5']['gateway_bind']} takes only banked_api keys "
+            "and no consumer OAuth",
             "Which credential may the gateway take",
             "name",
         ),
@@ -3836,6 +3847,8 @@ def test_inspect_tool_call_intent(refused_connections: list[object]) -> None:
 
 
 def test_eval_inspect_isolates_env_and_hides_key(tmp_path: Path) -> None:
+    from inspect_ai import list_tasks
+
     marker, base_url = "SYNTHETIC_KEY_MARKER", "http://127.0.0.1:20128/v1"
     fixed = {
         "SOTA_GATEWAY_BASE_URL": base_url,
@@ -3955,6 +3968,8 @@ with open({str(report)!r}, "w", encoding="utf-8") as file:
         [_real_just(), "--dump", "--dump-format", "json"], cwd=REPO_ROOT, env=_clean_just_env()
     )
     recipe = json.loads(dump)["recipes"]["eval-inspect"]
+    tasks = list_tasks("tests/eval_inspect_banked.py", root_dir=REPO_ROOT)
+    assert [task.name for task in tasks] == ["banked_gateway_hydrogen_smoke"]
     assert recipe["body"] == [[EVAL_INSPECT_COMMAND]]
     assert recipe["dependencies"] == []
 
