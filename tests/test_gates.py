@@ -10,6 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from eval_inspect_banked import banked_gateway_hydrogen_smoke
 from test_harness_contracts import (
     REPO_ROOT,
     _just_dump,
@@ -19,6 +20,7 @@ from test_harness_contracts import (
 
 
 def test_opa_live_policy_allows_repo() -> None:
+    assert len(banked_gateway_hydrogen_smoke().dataset), "the live eval asks nothing"
     verdict = _live_policy_verdict()
     assert verdict["deny"] == [], verdict["deny"]
     assert verdict["allow"] is True, verdict

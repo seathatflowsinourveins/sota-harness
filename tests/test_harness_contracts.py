@@ -1395,6 +1395,8 @@ def _banked_gateway_pairs() -> list[tuple[str, str]]:
 def _eval_inspect_pair() -> tuple[str, str]:
     """The <provider>/<model> pair in the recipe `eval-inspect`, sent to the banked gateway."""
     body = _just_dump(REPO_ROOT / "justfile")["recipes"]["eval-inspect"]["body"]
+    # Inspect takes the last of two equal options without an error.
+    assert body == [[EVAL_INSPECT_COMMAND]], f"eval-inspect is not the reviewed command: {body}"
     models = re.findall(r"--model[ =](\S+)", json.dumps(body))
     match = re.fullmatch(r"openai-api/sota-gateway/([^/\s]+)/([^/\s]+)", " ".join(models))
     assert match is not None, f"eval-inspect must name one model of the gateway: {models}"
@@ -3698,9 +3700,11 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     def correct_samples(reply: Callable[[str], ModelOutput]) -> set[object]:
         """Answer each prompt with `reply(target)` and return the ids of the samples that pass."""
         asked: list[str] = []
+        settings: list[dict[str, Any]] = []
 
-        def respond(messages: list[Any], *_: object) -> ModelOutput:
+        def respond(messages: list[Any], _: object, __: object, config: Any) -> ModelOutput:
             prompt = messages[-1].text
+            settings.append(config.model_dump(exclude_none=True))
             # A second call for the same sample would get the exact answer and so pass.
             output = text(answers[prompt]) if prompt in asked else reply(answers[prompt])
             asked.append(prompt)
@@ -3712,6 +3716,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         [log] = inspect_eval(banked_gateway_hydrogen_smoke(), model=model, display="none")
         assert log.status == "success", log.error
         assert sorted(asked) == sorted(answers), "Each sample must make exactly one model call"
+        assert settings == [{}] * len(answers), "Only the recipe may set an option of the model"
         assert log.samples is not None and log.results is not None
         values = {sample.id: (sample.scores or {})["pattern"].value for sample in log.samples}
         assert values.keys() == targets.keys() and set(values.values()) <= {"C", "I"}
@@ -5224,22 +5229,29 @@ def _live_policy_verdict() -> dict[str, Any]:
     return _opa_eval(payload)
 
 
-@pytest.mark.parametrize("text", ["gemini-4-hydrogenn", "gemini-4-hydrogen --model mockllm/model"])
-def test_just_policy_reads_the_model_from_the_recipe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("gemini-4-hydrogen ", "gemini-4-hydrogenn "),
+        ("--max-tokens 8192", "--max-tokens 8192 --max-tokens 4096"),
+    ],
+)
+def test_just_policy_reads_the_recipe_of_the_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str
 ) -> None:
     """`just policy` runs without pytest, so it can't rely on the test that pins the recipe."""
     changed, dump = tmp_path / "justfile", _just_dump
     justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-    assert justfile.count("gemini-4-hydrogen") == 1
-    changed.write_text(justfile.replace("gemini-4-hydrogen", text), encoding="utf-8")
+    assert justfile.count(old) == EVAL_INSPECT_COMMAND.count(old) == 1
+    changed.write_text(justfile.replace(old, new), encoding="utf-8")
     monkeypatch.setitem(globals(), "_just_dump", lambda _: dump(changed))
-    if " " in text:
-        with pytest.raises(AssertionError, match="must name one model"):
-            _live_policy_verdict()
-    else:
-        verdict = _live_policy_verdict()
-        assert verdict["allow"] is False and text in str(verdict["deny"]), verdict
+    with pytest.raises(AssertionError, match="not the reviewed command"):
+        _live_policy_verdict()
+    # OPA also decides about a model that was changed in both places.
+    monkeypatch.setitem(globals(), "EVAL_INSPECT_COMMAND", EVAL_INSPECT_COMMAND.replace(old, new))
+    verdict = _live_policy_verdict()
+    assert verdict["allow"] is ("hydrogenn" not in new), verdict
+    assert ("gemini-4-hydrogenn" in str(verdict["deny"])) is ("hydrogenn" in new), verdict
 
 
 def test_just_lint_refuses_a_wildcard_address_in_a_recipe(tmp_path: Path) -> None:
