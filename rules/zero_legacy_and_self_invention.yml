@@ -29,27 +29,13 @@ id: ban-wildcard-bind
 language: yaml
 severity: error
 message: "Wildcard 0.0.0.0 bind rejected; bind strictly to 127.0.0.1."
-utils:
-  # Every 0.0.0.0, except at the end of an address from 10.0.0.0 to 250.0.0.0 that stands on its own.
-  wildcard-address:
-    any:
-      # No digit before it, or only a zero.
-      - regex: '(?:^|[^0-9])0?0\.0\.0\.0'
-      # The first number has a leading zero or is above 250.
-      - regex: '(?:0[0-9]|2[6-9]|[3-9][0-9]|[0-9]{3})0\.0\.0\.0'
-      # Something else is joined to the first number, as in `\x200.0.0.0`, `%200.0.0.0`, or sed's `\10.0.0.0`.
-      - regex: '[^0-9\s"''=,:/(\[][0-9]*0\.0\.0\.0'
-      # Something else is joined to its end, or it is a network of every address, such as 10.0.0.0/0.
-      - regex: '0\.0\.0\.0(?:/[^1-9]|[^\s"'',:/)\]])'
-      # YAML removes an escaped line break from a double-quoted value, so it can hide what is joined to the address.
-      - { kind: double_quote_scalar, regex: '(?s)0\.0\.0\.0.*\\[\r\n]|\\[\r\n].*0\.0\.0\.0' }
 rule:
-  matches: wildcard-address
   any:
-    - kind: plain_scalar
-    - kind: double_quote_scalar
-    - kind: single_quote_scalar
-    - kind: block_scalar # A multi-line value after `|` or `>`, with any `#` comment in it.
+    - { kind: plain_scalar, regex: '0\.0\.0\.0' }
+    - { kind: double_quote_scalar, regex: '0\.0\.0\.0' }
+    - { kind: single_quote_scalar, regex: '0\.0\.0\.0' }
+    # A multi-line value after `|` or `>`, with any `#` comment in it.
+    - { kind: block_scalar, regex: '0\.0\.0\.0' }
 ignores:
   - .github/**
   - rules/**
