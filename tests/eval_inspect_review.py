@@ -6,6 +6,7 @@ mark. The model sees only a diff, while a real reviewer has a checkout and tools
 
 import hashlib
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from math import nan
@@ -63,7 +64,7 @@ ARGUABLE = {"7898592", "c2ec30a"}
 # The first line that isn't empty, in the form that `REVIEW.md` requires. It can be bold.
 VERDICT = (
     r"\A\s*[*_`]*Reviewer: [^|=\n]+\| Author: [^|=\n]+\| Head: [^|=\n]+"
-    r"\| P0=([0-9]+),? P1=([0-9]+)(?:,? P2=[0-9]+)?[*_`\s]*?(?:\n|\Z)"
+    r"\| P0=(0|[1-9][0-9]*),? P1=(0|[1-9][0-9]*)(?:,? P2=(?:0|[1-9][0-9]*))?[*_`\s]*?(?:\n|\Z)"
 )
 # The last line of a grade. Inspect's own pattern reads "GRADE: I can't decide" as an I.
 GRADE = r"(?m)^[*_`]*GRADE:[*_`\s]*([CI])[*_`.\s]*\Z"
@@ -83,6 +84,13 @@ def _check_answers() -> None:
                 raise ValueError(f"The {who}'s answer is empty")
 
 
+def _check_review(state: TaskState) -> None:
+    """Fail the sample if its review is incomplete or doesn't begin with a verdict line."""
+    _check_answers()
+    if not re.search(VERDICT, state.output.completion):
+        raise ValueError("The first line is not a verdict")
+
+
 @scorer(metrics={name: [accuracy(), ci_wilson()] for name in QUESTIONS})
 def known_defect() -> Scorer:
     """Ask a grader whether the review reports the known defect, and whether as a P0 or P1."""
@@ -92,7 +100,7 @@ def known_defect() -> Scorer:
     grade = model_graded_fact(model=grader, grade_pattern=GRADE)
 
     async def score(state: TaskState, target: Target) -> Score:
-        _check_answers()
+        _check_review(state)
         value: dict[str, str | int | float | bool | None] = {}
         for name, question in QUESTIONS.items():
             result = await grade(state, Target(target.text + question))
@@ -114,12 +122,9 @@ def no_false_alarm() -> Scorer:
     """Read from the verdict line whether the review reports no P0 and no P1."""
     read = pattern(VERDICT, ignore_case=False, match_all=True)
 
-    async def score(state: TaskState, target: Target) -> Score:
-        _check_answers()
-        result = await read(state, target)
-        if result is None or result.reason is not None:
-            raise ValueError("The first line is not a verdict")
-        return result
+    async def score(state: TaskState, target: Target) -> Score | None:
+        _check_review(state)
+        return await read(state, target)
 
     return score
 

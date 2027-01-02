@@ -87,7 +87,7 @@ def _has_no_score(log: EvalLog, error: str) -> bool:
 @pytest.mark.parametrize(("found", "rated"), [("C", "C"), ("C", "I"), ("I", "I")])
 def test_finding_a_defect_and_rating_it_are_two_results(found: str, rated: str) -> None:
     grades: list[Reply] = [(f"GRADE: {found}", "stop"), (f"GRADE: {rated}", "stop")]
-    log, reviews, asked = _run(review.planted_defects, ("A review", "stop"), *grades)
+    log, reviews, asked = _run(review.planted_defects, (CLEAN, "stop"), *grades)
     assert log.status == "success" and log.results is not None
     metrics = {s.name: (s.metrics["accuracy"].value, s.scored_samples) for s in log.results.scores}
     # The severity of the two arguable defects isn't counted.
@@ -119,14 +119,20 @@ def test_a_clean_change_passes_only_without_a_p0_or_p1(counts: str, value: str) 
     "first",
     [
         *("No problems.", "P0=0 P1=0", "P0: 0 P1: 1", f"Here is my review.\n{CLEAN}"),
-        *(f"{LINE}{end}" for end in ("P0=0", "P0: 0 P1: 0", "P0=0  P1=0", "P0=0 and P1=0")),
+        *(
+            f"{LINE}{end}"
+            for end in ("P0=0", "P0: 0 P1: 0", "P0=00 P1=0", "P0=0 P1=00", "P0=0 and P1=0")
+        ),
         CLEAN.replace("| Head: unknown", "P0=1 P1=1 | Head: unknown"),
         *(f"{CLEAN}{end}" for end in (" P1=1", ".5", " or P0=1 P1=0", " P2=0 P1=1", " (but P1)")),
     ],
 )
-def test_an_unreadable_verdict_gets_no_score(first: str) -> None:
-    log, _, _ = _run(review.clean_changes, (f"{first}\n\nA merge requires:\n{CLEAN}", "stop"))
-    assert _has_no_score(log, "The first line is not a verdict")
+@pytest.mark.parametrize("task", [review.planted_defects, review.clean_changes])
+def test_an_unreadable_verdict_gets_no_score_and_no_paid_grade(
+    task: Callable[[], Task], first: str
+) -> None:
+    log, _, grades = _run(task, (f"{first}\n\nA merge requires:\n{CLEAN}", "stop"))
+    assert _has_no_score(log, "The first line is not a verdict") and grades == []
 
 
 REFUSAL = ModelOutput.from_message(
@@ -170,12 +176,12 @@ def test_an_incomplete_or_unreadable_grade_is_no_score(
 ) -> None:
     good: Reply = ("GRADE: C", "stop")
     grades = (good, grade) if second else (grade, good)
-    log, _, asked = _run(review.planted_defects, ("A review", "stop"), *grades)
+    log, _, asked = _run(review.planted_defects, (CLEAN, "stop"), *grades)
     assert _has_no_score(log, error) and len(asked) == (10 if second else 5)
 
 
 def test_a_defect_that_is_rated_but_not_found_gets_no_score() -> None:
-    log, _, _ = _run(review.planted_defects, ("A review", "stop"), ("GRADE: I", "stop"))
+    log, _, _ = _run(review.planted_defects, (CLEAN, "stop"), ("GRADE: I", "stop"))
     assert _has_no_score(log, "contradict each other")
 
 
@@ -233,28 +239,27 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does() -> None:
     ]
 
 
-URL = "base_url: http://127.0.0.1:9"
-
-
 @pytest.mark.parametrize(
-    ("args", "error"),
+    "args",
     [
-        ((GPT, GEMINI, f"high, {URL}"), "Invalid value for '--reasoning-effort'"),
-        ((GPT, GEMINI, "high", f"1, {URL}"), "Invalid value for '--epochs'"),
-        ((f"{GPT}, {URL}", GEMINI), "not recognized"),
-        ((GPT, f"{GEMINI}, {URL}"), "Unknown GenerateConfig"),
-        ((GPT, f"x: 1\nmodel: {GATEWAY}{GEMINI}\nmodel_args: {{{URL}}}"), "Unknown GenerateConfig"),
+        ("clean_changes,planted_defects", GPT, GEMINI),
+        ("clean_changes", f"{GPT},{GATEWAY}anthropic/claude-opus-5-6", GEMINI),
+        ("clean_changes", GPT, f"{GEMINI}, base_url: http://127.0.0.1:9"),
+        ("clean_changes", GPT, f"x: 1\nmodel: {GEMINI}"),
+        ("clean_changes", GPT, GEMINI, "high, base_url: http://127.0.0.1:9"),
+        ("clean_changes", GPT, GEMINI, "high", "1_0"),
     ],
 )
-def test_no_argument_of_eval_review_can_change_the_endpoint(
-    args: tuple[str, ...], error: str, tmp_path: Path
+def test_eval_review_refuses_any_other_argument_before_it_reads_the_key(
+    args: tuple[str, ...], tmp_path: Path
 ) -> None:
-    """Inspect itself runs here, with a key that isn't one. It starts a log before any request."""
-    stubs, home = tmp_path / "stubs", tmp_path / "home"
-    stubs.mkdir()
-    home.mkdir()
-    fnox = 'while [ "$1" != "--" ]; do shift; done\nshift\nSOTA_GATEWAY_API_KEY=none exec "$@"'
-    env = {"HOME": str(home)}
-    res = _run_just_with_stubs("eval-review", stubs, {"fnox": fnox}, env, "clean_changes", *args)
-    assert res.returncode != 0 and error in res.stdout + res.stderr
-    assert not list(home.rglob("*.eval"))
+    res = _run_just_with_stubs("eval-review", tmp_path, {"fnox": "echo REACHED"}, {}, *args)
+    assert res.returncode != 0 and "does not match pattern" in res.stderr
+    assert "REACHED" not in res.stdout
+
+
+def test_eval_review_accepts_every_allowed_model(tmp_path: Path) -> None:
+    for name in (n.removeprefix(GATEWAY) for n in review.FAMILIES if n.startswith(GATEWAY)):
+        args = ("planted_defects", name, name)
+        res = _run_just_with_stubs("eval-review", tmp_path, {"fnox": "echo REACHED"}, {}, *args)
+        assert res.returncode == 0 and "REACHED" in res.stdout, res.stderr
