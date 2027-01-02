@@ -2,7 +2,7 @@
 status: accepted
 version: "2.14.0"
 date: 2027-01-01
-evidence_checked_utc: "2027-01-02T08:37:02Z"
+evidence_checked_utc: "2027-01-02T09:29:42Z"
 layer: L0
 ---
 
@@ -122,7 +122,7 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 
 | Advisory | Severity | Fixed in | Effect here |
 | :--- | :--- | :--- | :--- |
-| [GHSA-ggvj-q73h-g57v](https://github.com/jdx/fnox/security/advisories/GHSA-ggvj-q73h-g57v) in `fnox` `1.58.0` | Medium | `1.60.0` | Published `2027-01-01T21:16:27Z`; covers `>= 1.43.0, < 1.60.0`. In `1.58.0` the macOS and Linux Landlock sandboxes of `fnox proxy` are still affected; the `bwrap` fix is already in `1.58.0`. The sandbox runs with `fnox proxy run --sandbox`, with [`sandbox = true` under `[proxy]`](https://github.com/jdx/fnox/blob/v1.58.0/docs/guide/proxy.md?plain=1#L327), and by default in [`fnox proxy ssh`](https://github.com/jdx/fnox/blob/v1.58.0/docs/guide/remote-proxy.md?plain=1#L60). This repository runs no `fnox proxy` command and sets no `[proxy]` table, so wait for the `1.60.0` cooldown ending `2027-01-08T20:50:26Z`. |
+| [GHSA-ggvj-q73h-g57v](https://github.com/jdx/fnox/security/advisories/GHSA-ggvj-q73h-g57v) in `fnox` `1.58.0` | Medium | `1.60.0` | Published `2027-01-01T21:16:27Z`; covers `>= 1.43.0, < 1.60.0`. In `1.58.0` the macOS and Linux Landlock sandboxes of `fnox proxy` are still affected; the `bwrap` fix is already in `1.58.0`. The sandbox runs with `fnox proxy run --sandbox` or [`--sandbox-backend`](https://github.com/jdx/fnox/blob/v1.58.0/src/commands/proxy.rs#L624-L626), with [`sandbox = true` under `[proxy]`](https://github.com/jdx/fnox/blob/v1.58.0/docs/guide/proxy.md?plain=1#L327), and by default in [`fnox proxy ssh`](https://github.com/jdx/fnox/blob/v1.58.0/docs/guide/remote-proxy.md?plain=1#L60). This repository runs no `fnox proxy` command and sets no `[proxy]` table, so wait for the `1.60.0` cooldown ending `2027-01-08T20:50:26Z`. Checked 2027-01-02T09:29:42Z. |
 | CVEs in [Python `3.14.11`](https://www.python.org/downloads/release/python-31411/) | Medium or none | `3.14.12`, [planned](https://peps.python.org/pep-0745/) for 2027-02-02 | The [PSF advisories](https://github.com/psf/advisory-database/tree/main/advisories/python) in OSV cover the commit of `v3.14.11` with [CVE-2026-147483](https://www.cve.org/CVERecord?id=CVE-2026-147483), [CVE-2026-19552](https://www.cve.org/CVERecord?id=CVE-2026-19552), and [CVE-2026-159501](https://www.cve.org/CVERecord?id=CVE-2026-159501). `3.15.3` has the same three. |
 | More CVEs in Python `3.14.11` | Medium | No `3.14` release | The CVE records of [CVE-2025-15367](https://www.cve.org/CVERecord?id=CVE-2025-15367) and [CVE-2025-12781](https://www.cve.org/CVERecord?id=CVE-2025-12781) cover every version before `3.15.0a6`. |
 
