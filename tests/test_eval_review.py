@@ -474,6 +474,23 @@ def test_every_reviewer_has_a_route_and_a_price(task: Callable[[], Task]) -> Non
         assert cost.input_cache_read < cost.input <= cost.input_cache_write < cost.output
 
 
+@pytest.mark.parametrize("task", SAMPLES)
+def test_a_tool_call_is_not_answered_with_another_paid_call(task: Callable[[], Task]) -> None:
+    asked: list[object] = []
+
+    def respond(messages: object, *_: object) -> ModelOutput:
+        asked.append(messages)
+        output = ModelOutput.for_tool_call("mockllm/openai/gpt-6.3-astra", "bash", {})
+        output.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
+        return output if len(asked) <= len(SAMPLES[task]) else pytest.fail("Asked again")
+
+    model = get_model("mockllm/openai/gpt-6.3-astra", memoize=False, custom_outputs=respond)
+    grader = _model("mockllm/gemini/gemini-4-neon", lambda _: ("GRADE: C", "stop"), [])
+    [log] = inspect_eval(task, model=model, model_roles={"grader": grader}, display="none")
+    assert len(asked) == len(SAMPLES[task])
+    assert log.status == "error" and _values(log) == {}
+
+
 def test_no_review_can_cost_as_much_as_the_cost_limit() -> None:
     """So the limit stops only a run whose token limit doesn't work."""
     recipe = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -482,9 +499,9 @@ def test_no_review_can_cost_as_much_as_the_cost_limit() -> None:
     for task in SAMPLES:
         _, reviews, _ = _run(task, lambda _: (NO_FINDING, "stop"))
         sizes += [sum(len(message.text) for message in messages) for messages in reviews]
-    # On 2027-01-01, a real prompt of this eval had 2.1 characters per token.
+    # No review of 2027-01-02 had fewer than 2.5 characters per token, so 2 is on the safe side.
     dearest = max(sizes) / 2 * 10e-6 + 8192 * 40e-6  # The prices of GPT, with a cache write.
-    assert dearest < float(limit) < 1.1 * dearest
+    assert dearest < float(limit) < 1.25 * dearest  # REVIEW.md can still grow.
 
 
 @pytest.mark.parametrize(
@@ -563,7 +580,7 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does(
         "--max-retries": "0",
         "--attempt-timeout": "300",
         "--timeout": "300",
-        "--cost-limit": "0.42",
+        "--cost-limit": "0.50",
     }
     assert os.listdir(tmp) == []
 

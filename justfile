@@ -135,14 +135,15 @@ eval-inspect:
 # just eval-review planted_defects openai/gpt-6.3-astra gemini/gemini-4-neon
 # The effort is the reviewer's. The grader always has `high`. `epochs` is Inspect's word for repeats. The key is isolated
 # as in eval-inspect, but Inspect runs in `/`, so the only .env that it could find is one that root put there. The grader
-# takes its address from SOTA_GATEWAY_BASE_URL and needs its own limits, because it inherits none. Inspect exits with 0
-# even after an error, so read the result: a run with the status `error` has samples without a score.
+# takes its address from SOTA_GATEWAY_BASE_URL. It needs its own limits for tokens and for the time of an attempt,
+# because it doesn't inherit those. Inspect exits with 0 even after an error, so read the result: a run with the status
+# `error` has samples without a score.
 # Inspect has no limit for the cost of a run. One sample in one epoch costs one review and at most two grades, each with
 # at most 8,192 tokens of output (the gateway's own limit) and no retries. `--cost-limit` is for one sample and doesn't
 # count the grades. No review within the token limit costs that much, so it stops only a run whose limit doesn't work.
 [positional-arguments]
 eval-review task reviewer grader effort="high" epochs="1":
-    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model-spec "{model: openai-api/sota-gateway/$2, base_url: 'http://127.0.0.1:20128/v1', reasoning_effort: $4, model_args: {max_retries: 0}}" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --epochs "$5" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --timeout 300 --cost-limit 0.42 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model-spec "{model: openai-api/sota-gateway/$2, base_url: 'http://127.0.0.1:20128/v1', reasoning_effort: $4, model_args: {max_retries: 0}}" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --epochs "$5" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --timeout 300 --cost-limit 0.50 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
 
 # Scores the reviews in a log again after a change of the scorers, without paying for the reviews again. It takes the
 # absolute path of the log, `known_defect` or `no_false_alarm`, a grader as in eval-review, and the absolute path of a
