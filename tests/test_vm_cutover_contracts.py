@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "41496c337cffc677680c87df89bbab15419ce41ec2ee7f05e76548f5cc10c77e"
+REVIEWED_SHA256 = "6c98fe9c6f73ab19b1b802532567fb1a92a71f647f2cf50a194b1ca687940de7"
 
 
 def _decision(adr: str) -> str:
@@ -842,6 +842,8 @@ KEPT_SENTENCES = (
     (ADR, "Never probe a broker port from the"),
     (ADR, "So the address `192.168.77.1` of the"),
     (ADR, "Ubuntu published this package in"),
+    (ADR, "That needs the owner's direct confirmation out-of-band, through an independent"),
+    (ADR, "Any other `L11` work needs its own out-of-band confirmation by the owner."),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
     (MANIFEST_TEXT, "CVE-2026-156994 and CVE-2026-53490 stay open"),
     (MANIFEST_TEXT, "CVE-2026-53490 also needs destination-policy"),
