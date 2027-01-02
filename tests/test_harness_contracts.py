@@ -2282,60 +2282,137 @@ def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None
     assert _loads_yaml_strict(f"x: {text}", "x") == {"x": text}
 
 
+# Every name of the trading repository and its lane, in any case.
+TRADING_LANE = re.compile(r"noesis|\b(?:trading|L11|trading_l11)\b", re.IGNORECASE)
+ADR_0010 = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
 # A local copy can still have a permission that the owner has withdrawn, so this asks GitHub.
 READ_CURRENT_RULES = (
     "gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' "
     "'repos/seathatflowsinourveins/sota-harness/contents/AGENTS.md?ref=refs/heads/main'"
 )
+POINTER_TO_RULE_6 = (
+    "What agents may do in noesis is stated only in rule 6 of AGENTS.md on the current main."
+)
+# All text that names the trading lane, outside the ADRs. Only rule 6 permits anything.
+TRADING_LANE_TEXT = {
+    "AGENTS.md": [
+        "6. **Live Trading Boundary (L11):** Live trading runtime custody stays isolated in "
+        f"{CANONICAL_TRADING_REPO}. Never touch live trading services or broker ports from "
+        "sota-harness. Agents may work on GitHub in noesis (branches, pull requests, reviews, "
+        "comments, and issues), under that repository's own AGENTS.md and REVIEW.md, as long as "
+        f"this rule says so on the current main, which you read with {READ_CURRENT_RULES} (if "
+        "that fails, don't start). Any other L11 work, such as a live switch, starting or "
+        "stopping paper or live trading, or a change on the trading host, needs the owner's "
+        f"direct confirmation outside GitHub. See [docs/{ADR_0010}](docs/{ADR_0010}).",
+    ],
+    "HANDOFF_BOOTSTRAP.md": [
+        f"4. Keep L11 live-trading custody isolated in {CANONICAL_TRADING_REPO}. "
+        f"{POINTER_TO_RULE_6}",
+    ],
+    "configs/fleet/SOUL_BASE.md": [
+        "- **Two-Lane Isolation:** seathatflowsinourveins/sota-harness (L0–L10) and "
+        f"{CANONICAL_TRADING_REPO} (L11). {POINTER_TO_RULE_6}",
+    ],
+    "docs/index.md": [
+        f"- **Live-Trading Custody (L11):** Isolated in {CANONICAL_TRADING_REPO}. "
+        f"{POINTER_TO_RULE_6} See ADR-0010.",
+    ],
+    "README.md": [
+        "Pure-upstream December 2026 SOTA agentic harness foundation (L0–L10), with strict zero "
+        "self-invention, zero legacy references, and explicit L11 live-trading boundary isolation.",
+        "4. **Bounded ADRs:** Exactly 10 living MADR 4.0 records (docs/adrs/ADR-0001..ADR-0010) "
+        "covering L0–L11 — see [docs/adrs/CATALOG.md](docs/adrs/CATALOG.md).",
+    ],
+    "REVIEW.md": [
+        "- **L11 boundary:** wording that weakens the owner's confirmation for L11 work, the "
+        "no-rename and no-bulk-drain rules, or the TradingView scope in ADR-0010.",
+        "- **P0:** a leaked secret, a breach, data loss, or a way to reach live trading or a "
+        "broker port.",
+    ],
+    ".claude/agents/adversarial-verifier.md": [
+        "- [AGENTS.md](../../AGENTS.md) — non-negotiable charter and L0–L11 boundaries.",
+    ],
+    ".claude/agents/sota-architect.md": [
+        "- [AGENTS.md](../../AGENTS.md) — pure-upstream charter, Frontier Triad routing, "
+        "fail-closed hygiene, and L11 isolation.",
+        "4. **Bounded ADRs & Boundary Isolation:** Preserve exactly 10 MADR 4.0 ADRs "
+        "(ADR-0001..ADR-0010) with all required sections. Never modify or touch live-trading "
+        f"runtime custody in {CANONICAL_TRADING_REPO} (L11, AGENTS.md rule 6).",
+    ],
+    ".claude/agents/upstream-researcher.md": [
+        "4. **Zero Legacy & L11 Isolation:** Never recommend rejected/banned packages listed in "
+        "UPSTREAM_MANIFEST.toml, consumer-OAuth gateway proxies, or changes crossing into "
+        f"{CANONICAL_TRADING_REPO} (L11 live-trading boundary). Never recommend a service that "
+        "must listen beyond 127.0.0.1 (or ::1; ; for containers, see AGENTS.md rule 3).",
+    ],
+    "UPSTREAM_MANIFEST.toml": [
+        'name = "Visualization & Isolated Live-Trading Boundary"',
+        f'trading_repo = "{CANONICAL_TRADING_REPO}"',
+    ],
+    "configs/fleet/ORCA_FLEET_MANIFEST.toml": [
+        f'trading_l11 = "{CANONICAL_TRADING_REPO}"',
+        f'trading_repo_isolation = "{CANONICAL_TRADING_REPO}"',
+    ],
+}
+# The ADRs are records with long lines, so only the number of such lines is fixed. A new one must
+# not permit anything either. An edit inside one of these lines is not found.
+TRADING_LANE_LINES_IN_ADRS = {"ADR-0006": 1, "ADR-0007": 3, "ADR-0008": 3, "CATALOG": 1}
+
+
+def _trading_lane_text(text: str) -> list[str]:
+    """Return each line that names the trading lane, together with the indented lines below it.
+
+    The clause of the SSH exception and the list of both lanes are left out. Other tests compare
+    them word for word.
+    """
+    plain = re.sub(r"\[(ADR-\d{4})\]\([^)]+\)", r"\1", text.replace("`", ""))
+    for clause in (HOST_BIND_EXCEPTIONS, "(harness_l0_l10, trading_l11)"):
+        plain = plain.replace(clause, "")
+    return [block.strip() for block in re.split(r"\n(?=\S)", plain) if TRADING_LANE.search(block)]
 
 
 def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
-    """The other documents only point to that rule, so no copy of it can go stale."""
-    adr = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
-    pointer = (
-        f"{CANONICAL_TRADING_REPO}. What agents may do in noesis is stated only in rule 6 of "
-        "AGENTS.md on the current main."
-    )
-    for rel, boundary, next_line in (
-        (
-            "AGENTS.md",
-            "6. **Live Trading Boundary (L11):** Live trading runtime custody stays isolated in "
-            f"{CANONICAL_TRADING_REPO}. Never touch live trading services or broker ports from "
-            "sota-harness. Agents may work on GitHub in noesis (branches, pull requests, reviews, "
-            "comments, and issues), under that repository's own AGENTS.md and REVIEW.md, as long "
-            f"as this rule says so on the current main, which you read with {READ_CURRENT_RULES} "
-            "(if that fails, don't start). Any other L11 work, such as a live switch, starting or "
-            "stopping paper or live trading, or a change on the trading host, needs the owner's "
-            f"direct confirmation outside GitHub. See [docs/{adr}](docs/{adr}).",
-            "7. **",
-        ),
-        (
-            "HANDOFF_BOOTSTRAP.md",
-            f"4. Keep L11 live-trading custody isolated in {pointer}",
-            "5. ",
-        ),
-        (
-            "configs/fleet/SOUL_BASE.md",
-            "- **Two-Lane Isolation:** seathatflowsinourveins/sota-harness (L0–L10) and "
-            + pointer.replace(". ", " (L11). ", 1),
-            "- **",
-        ),
-        (
-            "docs/index.md",
-            f"- **Live-Trading Custody (L11):** Isolated in {pointer} See [ADR-0010]({adr}).",
-            "(end)",
-        ),
-    ):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
-        lines = [*text.splitlines(), "(end)"]
-        ssh = "post-freeze only, after the noesis#622 freeze-lift comment,"
-        found = [i for i, x in enumerate(lines) if "noesis" in x.replace(ssh, "").lower()]
-        assert [lines[i] for i in found] == [boundary], f"The noesis boundary in {rel} differs"
-        assert lines[found[0] + 1].startswith(next_line), f"Text was added to it in {rel}"
-        assert text.count("work on GitHub") == (rel == "AGENTS.md"), f"{rel} repeats rule 6"
-        assert "during the freeze" not in text.lower(), f"{rel} still applies the lifted freeze"
+    """No other text may name the trading lane unseen, so no second permission can go stale.
+
+    Two digests also refuse an edit that names no lane: the one of `DIGEST_DOCS`, and the one of
+    ADR-0003 and ADR-0010 in `test_vm_cutover_contracts.py`. In any other file, text that does not
+    name the lane is not found. The page titles in zensical.toml are left out.
+    """
+    skipped = ("tests/", "zensical.toml", "docs/adrs/ADR-0003-", "docs/adrs/ADR-0010-")
+    found = {
+        rel: lines
+        for rel in _git_tracked_files()
+        if not rel.startswith(skipped)
+        and (lines := _trading_lane_text((REPO_ROOT / rel).read_text(encoding="utf-8")))
+    }
+    adrs = [rel for rel in found if rel.startswith("docs/adrs/")]
+    assert {Path(rel).stem[:8]: len(found.pop(rel)) for rel in adrs} == TRADING_LANE_LINES_IN_ADRS
+    assert found == TRADING_LANE_TEXT
     # ADR-0010 covers the other L11 work and has to name the same way to read the current rules.
-    assert f"`{READ_CURRENT_RULES}`" in (REPO_ROOT / "docs" / adr).read_text(encoding="utf-8")
+    assert f"`{READ_CURRENT_RULES}`" in (REPO_ROOT / "docs" / ADR_0010).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [
+        "- Noesis is open to agents again.",
+        "- After the `noesis#622` freeze-lift comment, agents may push there.",
+        "- Agents may merge in the live-trading repository.",
+        "- Agents may comment on `L11` pull requests.",
+        "- Agents may open issues in the `trading_l11` lane.",
+    ],
+)
+def test_a_second_permission_for_the_trading_lane_is_found(mistake: str) -> None:
+    for rel in DIGEST_DOCS:
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert _trading_lane_text(f"{text}\n{mistake}\n") != _trading_lane_text(text), rel
+
+
+def test_text_added_below_rule_6_is_found() -> None:
+    text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    added = text.replace("\n7. **", "\n   - They may also merge.\n7. **")
+    assert added != text
+    assert _trading_lane_text(added) != _trading_lane_text(text)
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
@@ -2743,18 +2820,20 @@ CANONICAL_EXCEPTION_DOCS = (
     ".claude/agents/sota-architect.md",
     ".claude/agents/upstream-researcher.md",
 )
-# Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
+# Reviewed together with them: one imports AGENTS.md, and the other points to its rule 6.
+DIGEST_DOCS = (*CANONICAL_EXCEPTION_DOCS, "CLAUDE.md", "docs/index.md")
+# Any edit of any of these 10 docs changes this digest and requires reviewing all 10 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "dd60c3c676fa9e17686c4468e55116d8f369c132d90b9b25a78aea220b3b5aff"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "53642040803775a99115fdb73f53b1cf34182fc55f80cf1ee7707ddaa210cb91"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
-    # Hash the full contents of all 8 canonical docs, so any conflicting directive or wording
-    # change anywhere in them requires reviewing all 8 docs together.
-    texts = {
-        rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in CANONICAL_EXCEPTION_DOCS
-    } | (overrides or {})
-    payload = "".join(f"{rel}\0{texts[rel]}\0" for rel in CANONICAL_EXCEPTION_DOCS)
+    # Hash the full contents of all 10 docs, so any conflicting directive or wording change
+    # anywhere in them requires reviewing all 10 docs together.
+    texts = {rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in DIGEST_DOCS} | (
+        overrides or {}
+    )
+    payload = "".join(f"{rel}\0{texts[rel]}\0" for rel in DIGEST_DOCS)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -2775,7 +2854,7 @@ def test_loopback_rules_point_to_the_orca_bind_exception() -> None:
     for rel in CANONICAL_EXCEPTION_DOCS:
         _check_canonical_exception_doc(rel, (REPO_ROOT / rel).read_text(encoding="utf-8"))
     assert _canonical_exception_digest() == CANONICAL_EXCEPTION_DOCS_SHA256, (
-        "Canonical policy digest: review all 8 docs together first"
+        "Canonical policy digest: review all 10 docs together first"
     )
 
 
@@ -2850,6 +2929,8 @@ def test_canonical_docs_keep_these_sentences(rel: str, sentence: str) -> None:
         ".claude/agents/adversarial-verifier.md",
         ".claude/agents/sota-architect.md",
         ".claude/agents/upstream-researcher.md",
+        "CLAUDE.md",
+        "docs/index.md",
     ],
 )
 def test_the_canonical_digest_covers_every_doc(rel: str) -> None:
