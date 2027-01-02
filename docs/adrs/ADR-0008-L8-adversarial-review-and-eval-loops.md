@@ -2,7 +2,7 @@
 status: accepted
 version: "5.0.0"
 date: 2027-01-02
-evidence_checked_utc: "2027-01-02T14:20:03Z"
+evidence_checked_utc: "2027-01-02T14:42:27Z"
 layer: L8
 ---
 
@@ -50,7 +50,7 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
 - **Review Eval (added 2027-01-02 UTC):** `tests/eval_inspect_review.py` shows a model real commits of this repository under the rules of `REVIEW.md` and keeps its reviews. A person or an agent reads them. Nothing grades them, and there is no pass mark.
   - **`planted_defects`:** five commits that brought in a defect, which a later commit repaired. The log shows the known defect beside each review, and the model never gets it.
   - **`clean_changes`:** eight commits without a known defect. A `P0` or `P1` is a false alarm, unless the reader finds that it is real.
-  - **Live:** start the banked gateway (ADR-0005), then run `just eval-review`. It asks `gpt-6.3-astra`, which does the cold reviews here, at `high` effort. One run sends at most 13 requests, because neither Inspect nor the OpenAI client sends a failed one again. The key is isolated as in `just eval-inspect`, but Inspect runs in `/`, where only root could put a `.env`. To ask another model, edit the recipe in a worktree, so that the diff shows it. `.claude/skills/verify/SKILL.md` says how to read the log.
+  - **Live:** start the banked gateway (ADR-0005), then run `just eval-review`. It asks `gpt-6.3-astra`, which does the cold reviews here, at `high` effort. One run sends at most 13 requests, because neither Inspect nor the OpenAI client sends a failed one again. The key is isolated as in `just eval-inspect`, but Inspect runs in `/`, where only root could put a `.env`. To ask another model, edit the recipe in a worktree, so that the diff shows it, and the test that compares the command with it. `.claude/skills/verify/SKILL.md` says how to read the log.
   - **Results of 2027-01-02:** an earlier version of this eval, with the same commits and the same prompt, let a model of another family grade the reviews of defects, and took the result for a clean commit from the verdict line. Its code is on the branch of [#272](https://github.com/seathatflowsinourveins/sota-harness/pull/272) and isn't part of this repository's `main`. From now on the reviews are read. The cells count reviews and not defects: 25 of 25 is five defects, each found in five passes.
 
     | Reviewer | Effort | Passes | Defect found | Rated `P0` or `P1`, clear cases | The same, arguable cases | Passes, clean | No false alarm |
@@ -63,6 +63,8 @@ Self-approval hides defects, and a serial CI test suite delays feedback.
     | `gemini-4-neon` | `low` | 1 | 2 of 5 | 1 of 3 | 1 of 2 | 1 | 8 of 8 |
 
     For `7898592` and `c2ec30a`, a `P1` takes a fact that the diff doesn't show, so their severity is arguable. `gemini-4-neon` has no result at `medium` (three of five reviews cut off, and the grader refused the other two) or at `high` (all five cut off).
+
+    `just eval-review` itself ran once, at 14:34Z on the same day with `REVIEW.md` as of `96006a3`, and an agent read the reviews: `gpt-6.3-astra` reported only three of the five defects (not `675d83d` and `7898592`) and raised the same two false alarms, so its 4 of 5 above is not a steady result.
   - **What this can't show:** the samples are few and from one repository. For five of five defects the 95% interval is 0.57 to 1.00, and more passes don't make it narrower. So the table doesn't show which model reviews best. The model sees one diff and has no tools, while a real reviewer has a checkout.
   - **Proposal for the effort, not yet a rule:** review ordinary changes with `claude-opus-5-6` at `medium`. It found the same defects as at `high`, raised no false alarm, and wrote 27% fewer output tokens for the defects and 21% fewer for the clean commits. This doesn't cover blind merge reviews, security, trading, or writing code, which were not measured. `[effort_routing]` in `UPSTREAM_MANIFEST.toml` stays as it is.
 - **Eval consolidation plan (`Delete-to-Add`, added 2027-01-02 UTC):** Keep `inspect_ai` as the sole long-term evaluation runner and retire the duplicate manual `promptfoo` configs (`configs/evals/promptfooconfig*.yaml`, `just eval-promptfoo`, `just eval-banked`, and their replay tests) in a follow-up PR. The planted-defect review tasks on real reviewer models that this waited for are the Review Eval above. In parallel, run `/eval-builder` on `>= 20` hand-confirmed bug-introducing PRs and `20` healthy PRs in `seathatflowsinourveins/noesis` (per Rule compounding below) to ground `REVIEW.md` rules in measured recall and noise. Until that PR lands, all existing `promptfoo` configs, recipes, and contract tests remain active.

@@ -131,8 +131,9 @@ eval-inspect:
     d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
 # Shows a real model the 13 commits in tests/eval_inspect_review.py and keeps its reviews for a reader (ADR-0008). Paid.
-# To ask another model, edit this line in your worktree, so that the diff shows it. The key is isolated as in
-# eval-inspect, but Inspect runs in /, where only root could put a .env.
+# To ask another model, edit this line in your worktree, so that the diff shows it, and the command in
+# tests/test_eval_review.py with it. The key is isolated as in eval-inspect, but Inspect runs in /, where only root
+# could put a .env.
 eval-review:
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py" --model openai-api/sota-gateway/openai/gpt-6.3-astra --model-base-url http://127.0.0.1:20128/v1 --reasoning-effort high --max-tokens 8192 --max-retries 0 -M max_retries=0 --attempt-timeout 300 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
 
