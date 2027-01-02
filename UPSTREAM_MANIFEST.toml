@@ -36,7 +36,7 @@ codex_profiles = { fast = "low", standard = "medium", deep = "high", adversarial
 name = "Toolchain, Secrets & Task Runner"
 adr = "ADR-0001"
 winners = ["mise", "uv", "fnox", "age", "prek", "just", "yq"]
-pins = { mise = "2026.12.18", uv = "0.14.0", fnox = "1.58.0", age = "1.4.0", prek = "0.6.2", just = "1.60.0", yq = "4.55.1" }
+pins = { mise = "2026.12.19", uv = "0.14.0", fnox = "1.58.0", age = "1.4.0", prek = "0.6.2", just = "1.60.0", yq = "4.55.1" }
 fnox_security_patch_exemption = { version = "1.58.0", published_utc = "2026-12-29T18:56:42Z", cooldown_complete_utc = "2027-01-05T18:56:42Z", ghsas_fixed = ["GHSA-7rqj-67hh-cpf9"] }
 license_notes = { just = { spdx = "CC0-1.0", note = "public_domain_dedication_provenance_only" } }
 rejected = ["poetry", "pipenv", "dotenv-plaintext"]
