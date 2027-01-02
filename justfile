@@ -130,47 +130,37 @@ eval-banked:
 eval-inspect:
     d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
-# Shows a real model past commits of this repository and asks for a review (tests/eval_inspect_review.py). Both names
-# are routes of the banked gateway, and the grader must come from another family than the reviewer, for example:
+# Shows a real model past commits of this repository and asks for a review (tests/eval_inspect_review.py, ADR-0008). Both
+# names are routes of the banked gateway, and the grader must come from another family than the reviewer, for example:
 # just eval-review planted_defects openai/gpt-6.3-astra gemini/gemini-4-neon
-# The effort is the reviewer's. The grader always has `high`, so runs with another effort stay comparable. `epochs` is
-# Inspect's word for repeats. Inspect averages them for each sample first, so they don't make the interval narrower.
-# The key is isolated as in eval-inspect. The grader takes its address from SOTA_GATEWAY_BASE_URL and needs its own token
-# limit, because it inherits none. The logs stay in the folder below, which Inspect creates. Inspect exits with 0 even
-# after an error, so read the result: it has no pass mark, and a run with the status `error` has unscored samples.
-# Inspect has no limit for the cost of a run. What limits it is the number of calls: one review and at most two grades per
-# sample and epoch, 8,192 tokens of output for each (the gateway's own limit), and no retries. `--cost-limit` is for one
-# sample in one epoch. Inspect checks it after the review and doesn't count the grades. The dearest review that fits into
-# 8,192 tokens costs less than 0.42 dollars, so only a wrong token limit can reach it. That sample then gets no grade.
-# The gateway also answers 429 after 200,000 tokens per hour and model. Those samples fail without a cost,
-# and `just eval-review-continue` runs them later.
+# The effort is the reviewer's. The grader always has `high`. `epochs` is Inspect's word for repeats. The key is isolated
+# as in eval-inspect, but Inspect runs in `/`, so the only .env that it could find is one that root put there. The grader
+# takes its address from SOTA_GATEWAY_BASE_URL and needs its own limits, because it inherits none. Inspect exits with 0
+# even after an error, so read the result: a run with the status `error` has samples without a score.
+# Inspect has no limit for the cost of a run. One sample in one epoch costs one review and at most two grades, each with
+# at most 8,192 tokens of output (the gateway's own limit) and no retries. `--cost-limit` is for one sample and doesn't
+# count the grades. No review within the token limit costs that much, so it stops only a run whose limit doesn't work.
 [positional-arguments]
 eval-review task reviewer grader effort="high" epochs="1":
-    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model-spec "{model: openai-api/sota-gateway/$2, base_url: 'http://127.0.0.1:20128/v1', reasoning_effort: $4, model_args: {max_retries: 0}}" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --epochs "$5" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --timeout 300 --cost-limit 0.42 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
-
-# Continues a run of eval-review whose samples failed, for example at the gateway's hourly token limit. It takes the
-# absolute path of the log and keeps the settings in it. Inspect keeps the finished samples, calls a model only for the
-# others, and writes a new log. It runs code that the log names, so use it only with a log of your own.
-[positional-arguments]
-eval-review-continue log:
-    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval-retry "$1" --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model-spec "{model: openai-api/sota-gateway/$2, base_url: 'http://127.0.0.1:20128/v1', reasoning_effort: $4, model_args: {max_retries: 0}}" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --epochs "$5" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --timeout 300 --cost-limit 0.42 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
 
 # Scores the reviews in a log again after a change of the scorers, without paying for the reviews again. It takes the
-# absolute path of the log, `known_defect` or `no_false_alarm`, a grader as in eval-review, and the absolute path of a new
-# log. The old log stays as it is. `no_false_alarm` never calls the grader. Inspect writes nothing if a review in the log
-# was cut off. It runs code that the log names, so use it only with a log of your own.
+# absolute path of the log, `known_defect` or `no_false_alarm`, a grader as in eval-review, and the absolute path of a
+# new log. The old log stays as it is. `no_false_alarm` never calls the grader. Inspect writes nothing if a review in the
+# log was cut off. It runs code that the log names, so use it only with a log of your own.
 [positional-arguments]
 eval-review-score log scorer grader output:
-    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect score "$1" --scorer "$PWD/tests/eval_inspect_review.py@$2" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --action overwrite --output-file "$4"
+    env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory / inspect score "$1" --scorer "$PWD/tests/eval_inspect_review.py@$2" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, max_retries: 0, model_args: {max_retries: 0}}" --action overwrite --log-dir "$HOME/.local/state/sota-harness/inspect-logs" --output-file "$4"
 
-# OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
-# fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
-# `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
-# name because Git reads a short `origin/main` as a local tag or branch of that name first. Without the memory flag,
-# a reviewer whose memories are turned on in its Codex configuration does not start cold.
+# OpenAI review for changes authored by another model family. `--effort high` also holds where the profiles of this
+# repository are not installed. The fetch comes first because Codex does not fetch, and both the local `main` and the
+# last fetched main of `origin` can be behind. It names both sides because `git fetch origin main` updates the base
+# only if the clone's configured mapping covers it. The base has its full name because Git reads a short `origin/main`
+# as a local tag or branch of that name first. Without the memory flag, a reviewer whose memories are turned on in its
+# Codex configuration does not start cold.
 review-codex:
     git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-    codex review --no-read-memories --base refs/remotes/origin/main
+    codex review --effort high --no-read-memories --base refs/remotes/origin/main
 
 # Anthropic cloud review for changes authored by another model family. May use paid credits.
 review-ultra:

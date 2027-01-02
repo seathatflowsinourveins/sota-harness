@@ -225,9 +225,8 @@ def known_defect() -> Scorer:
         _check_grader()  # `inspect score` can have another grader than the log.
         name = str(state.sample_id)
         rule, arguable = P1_RULES[name], ARGUABLE.get(name)
-        defect = target.text.removesuffix(SEVERITY)  # The first logs have it in their targets.
-        found = await _score(grade, state, Target(defect + FOUND))
-        rated = await _score(grade, state, Target(defect + SEVERITY))
+        found = await _score(grade, state, Target(target.text + FOUND))
+        rated = await _score(grade, state, Target(target.text + SEVERITY))
         if (found.value, rated.value) == ("I", "C"):
             raise ValueError("The grader says that the review rates the defect but doesn't find it")
         return Score(
@@ -375,12 +374,6 @@ def clean_changes() -> Task:
                     "cea7c96a2d08a67dd3d693e9b5350f6e19fa0a70",
                     [".github/workflows/codeql.yml"],
                     "590a675e30431008cb92bee65b663976614c5ffc37438c1f2168a6e90f9b2b4c",
-                    "0",
-                ),
-                _sample(
-                    "5f618f47219834789a268c141050999423ec4dba",
-                    ["configs/memory/xerj.sota-harness.toml"],
-                    "ece399043e4063f77ae4be1e3a608ea8da2f09ff69c9c2b47c44d7694d45250d",
                     "0",
                 ),
                 _sample(

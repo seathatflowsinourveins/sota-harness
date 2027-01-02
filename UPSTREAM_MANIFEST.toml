@@ -52,10 +52,9 @@ name = "Interactive Harnesses & Orca Fleet"
 adr = "ADR-0003"
 classification = "upstream_stable_per_machine"
 winners = ["stablyai/orca", "claude-code", "codex-cli", "antigravity-agy"]
-observed_mac = { orca = "1.4.319", claude_code = "2.1.358", codex_cli = "0.180.0", agy = "1.6.1" }
+observed_mac = { orca = "1.4.329", claude_code = "2.1.358", codex_cli = "0.180.0", agy = "1.6.7" }
 fleet_topology = "stateless_ephemeral_workers"
 target_ecosystem_front_door_bots = 0
-transition_freeze_active_bot_cap = 13
 
 [layers.L3_L4]
 name = "Agentic SDKs & Durable Workflows"
@@ -123,11 +122,6 @@ rejected = ["mkdocs", "mkdocs-material", "streamlit", "dash", "custom-html-dashb
 name = "Visualization & Isolated Live-Trading Boundary"
 adr = "ADR-0010"
 trading_repo = "seathatflowsinourveins/noesis"
-freeze_until_utc = "2026-12-22T21:00:00Z" # The original earliest time. freeze_lift_not_before now applies.
-freeze_lift_not_before = "2026-12-24" # The owner's later hold, moved here from 2026-12-28 (ADR-0010), a date without a time. The freeze ends with freeze_lift_signal, not the clock alone.
-freeze_lift_signal = "comment on seathatflowsinourveins/noesis#622"
-freeze_lift_first_line = "FREEZE LIFTED: seathatflowsinourveins/noesis#622" # Not enough alone: ADR-0010 also requires who posted it, when, and freeze_lift_owner_confirmation.
-freeze_lift_owner_confirmation = "independent_out_of_band" # Required alongside freeze_lift_signal because Mac and SOTA-Harness-VM use a full-access default GitHub credential (ADR-0010).
 visualization_winners = ["perspective-dev/perspective", "grafana/grafana", "official-tradingview-mcp"]
 store_winner = "postgres/postgres"
 pins = { postgres = "18.7" }

@@ -48,8 +48,7 @@ from test_harness_contracts import (
 
 DEFECTS = {"7898592", "c2ec30a", "675d83d", "77fc2fb", "88f6937"}
 REVERSED = {"587bc62", "662e478", "cc7d4ad", "f11c3e9"}
-CLEAN = {"cea7c96", "5f618f4", "38ffd85", "6e7989e", "fac3e9b"}
-CLEAN |= {"1ae8964", "3e3e27f", "7f9c51e", "93cd134"}
+CLEAN = {"cea7c96", "38ffd85", "6e7989e", "fac3e9b", "1ae8964", "3e3e27f", "7f9c51e", "93cd134"}
 SAMPLES: dict[Any, set[str]] = {
     review.planted_defects: DEFECTS,
     review.reversed_repairs: REVERSED,
@@ -498,8 +497,8 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does(
     [[command]] = recipe["body"]
     assert recipe["dependencies"] == []
     # A test in test_harness_contracts.py runs this part of eval-inspect with hostile settings.
-    isolation, inspect, _ = EVAL_INSPECT_COMMAND.partition("inspect eval ")
-    assert command.startswith(isolation + inspect)
+    isolation = EVAL_INSPECT_COMMAND[EVAL_INSPECT_COMMAND.index("env -i ") :].partition('"$d"')[0]
+    assert command.startswith(f"{isolation}/ inspect eval "), "Inspect must look for .env only in /"
 
     marker, home, tmp = "SYNTHETIC_KEY_MARKER", tmp_path / "home", tmp_path / "tmp"
     stub_dir, got = tmp_path / "stubs", tmp_path / "got"
@@ -566,17 +565,7 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does(
         "--timeout": "300",
         "--cost-limit": "0.42",
     }
-    assert os.listdir(tmp) == [], "The temporary directory was left behind"
-
-
-def test_eval_review_continue_uses_the_same_isolation() -> None:
-    recipes = _just_dump(REPO_ROOT / "justfile")["recipes"]
-    [[review_command]] = recipes["eval-review"]["body"]
-    [[command]] = recipes["eval-review-continue"]["body"]
-    isolation, _, rest = review_command.partition("inspect eval ")
-    log_dir = rest[rest.index(" --log-dir ") :]
-    assert command == f'{isolation}inspect eval-retry "$1"{log_dir}'
-    assert recipes["eval-review-continue"]["attributes"] == ["positional-arguments"]
+    assert os.listdir(tmp) == []
 
 
 def test_eval_review_score_uses_the_same_isolation_and_the_same_grader() -> None:
@@ -585,9 +574,12 @@ def test_eval_review_score_uses_the_same_isolation_and_the_same_grader() -> None
     [[command]] = recipes["eval-review-score"]["body"]
     isolation, _, rest = review_command.partition("inspect eval ")
     [grader] = re.findall(r'--model-role "[^"]+"', rest)
+    # Inspect makes the log folder even if it doesn't use it. It can't make its default, `./logs`,
+    # in `/`.
+    [log_dir] = re.findall(r'--log-dir "[^"]+"', rest)
     assert command == (
         f'{isolation}inspect score "$1" --scorer "$PWD/tests/eval_inspect_review.py@$2" '
-        f'{grader} --action overwrite --output-file "$4"'
+        f'{grader} --action overwrite {log_dir} --output-file "$4"'
     )
     assert recipes["eval-review-score"]["attributes"] == ["positional-arguments"]
     names = [parameter["name"] for parameter in recipes["eval-review-score"]["parameters"]]
@@ -619,8 +611,6 @@ def _asked_again() -> tuple[Any, list[list[Any]]]:
 
 def test_an_old_log_gets_both_results_without_a_new_review(tmp_path: Path) -> None:
     log, _, _ = _run(review.planted_defects, lambda _: ("A review", "stop"), _grade("I", "I"))
-    for sample in log.samples or []:  # The first logs had one question, and it was in the target.
-        sample.target = f"{sample.target}{review.SEVERITY}"
     grader, asked = _asked_again()
     again = _score_again(log, "known_defect", grader, tmp_path)
     assert _defect_values(again) == _counted(DEFECTS, "C", "I")
