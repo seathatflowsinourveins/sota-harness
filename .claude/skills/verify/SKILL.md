@@ -22,7 +22,7 @@ The first three don't depend on each other. Run `just eval-banked`, `just eval-i
 
 | Command | When | What it proves | What it needs |
 | :--- | :--- | :--- | :--- |
-| `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone and `jq` |
+| `just check` | Every change | Lint, types, OPA policy, lockfiles, secrets, docs, and contract tests pass | A fresh clone with its full history and `jq` |
 | `just doctor` | Host or config changes | This machine matches the repository: gateway and `prek` configs, the four Codex profiles, Claude's permission rules, the links to the charter, and the models of the local Ollama. It doesn't prove security and doesn't look at hooks, model and effort overrides, or listening ports | A machine set up as in `README.md`, with a running Ollama |
 | `just eval-promptfoo` | Eval or promptfoo changes | The offline eval passes. It calls no model | `promptfoo` |
 | `just eval-banked` | Changes to `configs/evals/promptfooconfig.banked.yaml` | A real model passes the promptfoo assertions through the running banked gateway. A failed assertion or request exits nonzero | The banked gateway live on `127.0.0.1:20128` (ADR-0005), `fnox` with the gateway's client key in its `banked_api` profile, and `promptfoo` |
@@ -33,7 +33,7 @@ The last three don't test an edited gateway config, because the running gateway 
 
 A cloud session usually lacks those programs and the live gateway, so `just doctor` and the four evals can't pass there. Report them as not run, never as passed.
 
-To read the reviews, run `uv run --no-sync inspect view --log-dir ~/.local/state/sota-harness/inspect-logs`. Each sample shows its known defect as `TARGET`. A cut-off review looks like a whole one there, and its run has the status `success`. So also run `uv run --no-sync inspect log dump <log file> | grep '"stop_reason"'` for both logs: every line must say `"stop"`, and `"max_tokens"` is a cut-off review. A failed request gives its run the status `error`.
+To read the reviews, run `uv run --no-sync inspect view --log-dir ~/.local/state/sota-harness/inspect-logs`. Each sample shows its known defect as `TARGET`. A run with a cut-off review still has the status `success`, so also run `uv run --no-sync inspect log dump <log file> | grep '"stop_reason"'` for both logs: every line must say `"stop"`, and `"max_tokens"` is a cut-off review. A failed request gives its run the status `error`.
 
 ## 3. Run the part that changed
 
