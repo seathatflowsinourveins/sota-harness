@@ -19,7 +19,7 @@ Three columns show how current each ADR is. Each one repeats a frontmatter field
 | [ADR-0004](ADR-0004-L3-L4-agentic-sdks-and-durable-workflows.md) | `L3-L4` | accepted | `2.6.2` | Agentic SDKs and Durable Workflows | `2027-01-01` | `2027-01-01T22:10:00Z` |
 | [ADR-0005](ADR-0005-L5-protocols-mcp-and-loopback-gateways.md) | `L5` | accepted | `1.9.0` | Protocols, MCP, and Loopback API-Key Gateways | `2027-01-01` | `2027-01-01T22:59:47Z` |
 | [ADR-0006](ADR-0006-L6-code-graph-memory-and-skills.md) | `L6` | accepted | `2.5.1` | Code Graph, Memory, and Declarative Skills | `2027-01-01` | `2027-01-02T01:00:21Z` |
-| [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md) | `L7` | accepted | `1.17.1` | Policy, Formal Verification, and Supply Chain | `2027-01-02` | `2027-01-01T09:03:47Z` |
+| [ADR-0007](ADR-0007-L7-policy-formal-verification-and-supply-chain.md) | `L7` | accepted | `1.17.1` | Policy, Formal Verification, and Supply Chain | `2027-01-01` | `2027-01-01T09:03:47Z` |
 | [ADR-0008](ADR-0008-L8-adversarial-review-and-eval-loops.md) | `L8` | accepted | `3.1.0` | Adversarial Review and Evaluation Loops | `2027-01-02` | `2027-01-02T01:43:25Z` |
 | [ADR-0009](ADR-0009-L9-observability-and-strict-docs.md) | `L9` | accepted | `2.8.0` | Observability and Strict Documentation | `2027-01-01` | `2027-01-01T16:39:44Z` |
-| [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) | `L10-L11` | accepted | `2.0.0` | Visualization, Live-Trading Boundary, and Clean Cutover | `2027-01-02` | `2027-01-01T18:25:52Z` |
+| [ADR-0010](ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md) | `L10-L11` | accepted | `2.0.0` | Visualization, Live-Trading Boundary, and Clean Cutover | `2027-01-02` | `2027-01-02T03:48:12Z` |

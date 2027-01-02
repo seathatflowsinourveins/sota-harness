@@ -1,7 +1,7 @@
 ---
 status: accepted
 version: "1.17.1"
-date: 2027-01-02
+date: 2027-01-01
 evidence_checked_utc: "2027-01-01T09:03:47Z"
 layer: L7
 ---

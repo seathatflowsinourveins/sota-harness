@@ -2301,9 +2301,16 @@ TRADING_LANE_TEXT = {
         "sota-harness. Agents may work on GitHub in noesis (branches, pull requests, reviews, "
         "comments, and issues), under that repository's own AGENTS.md and REVIEW.md, as long as "
         f"this rule says so on the current main, which you read with {READ_CURRENT_RULES} (if "
-        "that fails, don't start). Any other L11 work, such as a live switch, starting or "
-        "stopping paper or live trading, or a change on the trading host, needs the owner's "
-        f"direct confirmation outside GitHub. See [docs/{ADR_0010}](docs/{ADR_0010}).",
+        "that fails, don't start). Under the same conditions, they may squash-merge a pull "
+        "request there once all of this holds for its exact 40-character head SHA: every "
+        "deterministic CI check has passed, an opposite-family, cold-start blind review has "
+        "reported P0=0 P1=0 within two fix rounds, and the required status cold-review is "
+        "success. They never use --admin, --no-verify, or a force-push. src/tier0_sota/risk.py "
+        'stays byte for byte as it is and LIVE_EXECUTION_ENABLED stays "false" there: agents '
+        "neither change them nor merge a change to them. Any other L11 work, such as a live "
+        "switch, starting or stopping paper or live trading, or a change on the trading host, "
+        "needs the owner's direct confirmation outside GitHub. "
+        f"See [docs/{ADR_0010}](docs/{ADR_0010}).",
     ],
     "HANDOFF_BOOTSTRAP.md": [
         f"4. Keep L11 live-trading custody isolated in {CANONICAL_TRADING_REPO}. "
@@ -2397,7 +2404,7 @@ def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
     [
         "- Noesis is open to agents again.",
         "- After the `noesis#622` freeze-lift comment, agents may push there.",
-        "- Agents may merge in the live-trading repository.",
+        "- Agents may merge in the live-trading repository without a review.",
         "- Agents may comment on `L11` pull requests.",
         "- Agents may open issues in the `trading_l11` lane.",
     ],
@@ -2408,9 +2415,32 @@ def test_a_second_permission_for_the_trading_lane_is_found(mistake: str) -> None
         assert _trading_lane_text(f"{text}\n{mistake}\n") != _trading_lane_text(text), rel
 
 
+@pytest.mark.parametrize(
+    "limit",
+    [
+        "Under the same conditions, ",
+        "for its exact 40-character head SHA",
+        "every deterministic CI check has passed, ",
+        "an opposite-family, cold-start blind review has reported P0=0 P1=0 within two fix rounds",
+        "opposite-family, ",
+        "cold-start blind ",
+        " within two fix rounds",
+        ", and the required status cold-review is success",
+        "They never use --admin, --no-verify, or a force-push. ",
+        "src/tier0_sota/risk.py stays byte for byte as it is and ",
+        ' and LIVE_EXECUTION_ENABLED stays "false"',
+        " nor merge a change to them",
+    ],
+)
+def test_a_merge_permission_without_one_of_its_limits_is_found(limit: str) -> None:
+    [rule] = _trading_lane_text((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8"))
+    assert rule.count(limit) == 1
+    assert [rule.replace(limit, "")] != TRADING_LANE_TEXT["AGENTS.md"]
+
+
 def test_text_added_below_rule_6_is_found() -> None:
     text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    added = text.replace("\n7. **", "\n   - They may also merge.\n7. **")
+    added = text.replace("\n7. **", "\n   - They may also merge without a review.\n7. **")
     assert added != text
     assert _trading_lane_text(added) != _trading_lane_text(text)
 
@@ -2824,7 +2854,7 @@ CANONICAL_EXCEPTION_DOCS = (
 DIGEST_DOCS = (*CANONICAL_EXCEPTION_DOCS, "CLAUDE.md", "docs/index.md")
 # Any edit of any of these 10 docs changes this digest and requires reviewing all 10 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "53642040803775a99115fdb73f53b1cf34182fc55f80cf1ee7707ddaa210cb91"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "9e67e9a398484ea2d4a63b8f1727fce2ec001ee75df39616b42358b9fb91164f"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:

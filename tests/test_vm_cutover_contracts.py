@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "6ca232d1a8c18bd75b9c6c9d123197a5891ac26f00730e3971ca5a3ed19e661f"
+REVIEWED_SHA256 = "e506bd5518b10ab16e3776198b7926c38b4848e8a534daab987c998022b539c6"
 
 
 def _decision(adr: str) -> str:
@@ -850,7 +850,21 @@ KEPT_SENTENCES = (
     (ADR, "For any other work, the list below must still name it, the owner's freeze-lift comment"),
     (ADR, "must still be visible and unedited, and no newer comment there may withdraw it."),
     (ADR, "If a command fails or you can't check this, don't start."),
+    (
+        ADR,
+        "For GitHub work in `noesis`, merges included, rule 6 of `AGENTS.md` must still allow it.",
+    ),
+    (ADR, "the squash-merging of pull requests in `noesis` by agents, once every deterministic CI"),
+    (ADR, "an opposite-family, cold-start blind review of the exact 40-character head SHA has"),
+    (ADR, "reported `P0=0 P1=0` within two fix rounds, and the required status `cold-review` is"),
+    (ADR, "is `success`, and never with `--admin`, `--no-verify`, or a force-push."),
+    (ADR, '`src/tier0_sota/risk.py` byte-immutable, `LIVE_EXECUTION_ENABLED="false"`,'),
+    (ADR, "zero live broker ports, and `Noesis-SOTA` and `.wslconfig` untouched."),
     (ADR, "Any other `L11` work needs its own out-of-band confirmation by the owner."),
+    (
+        ADR,
+        "A change on the trading host still needs the owner's direct confirmation, even if a merge",
+    ),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
     (MANIFEST_TEXT, "CVE-2026-156994 and CVE-2026-53490 stay open"),
     (MANIFEST_TEXT, "CVE-2026-53490 also needs destination-policy"),
