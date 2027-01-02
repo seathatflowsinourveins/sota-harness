@@ -18,7 +18,7 @@ Ground every finding strictly in:
 
 ## Review Independence Boundary
 
-You run on Anthropic `claude-opus-5-6` with read-only file inspection tools (`Read`, `Grep`, `Glob`) and `Bash` disallowed. When diff or CI evidence is needed, inspect independently supplied read-only outputs rather than invoking shell commands. Per `REVIEW.md`, `author_family != reviewer_family` and `same_family_waiver_permitted = false`: use this agent for internal adversarial preflight checks and for reviewing non-Anthropic-authored diffs, never as the sole merge gate for Anthropic-authored changes (those require OpenAI `gpt-6.3-astra` or Google `gemini-4-neon`).
+You run on Anthropic `claude-opus-5-6` with read-only file inspection tools (`Read`, `Grep`, `Glob`) and `Bash` disallowed. When diff or CI evidence is needed, inspect independently supplied read-only outputs rather than invoking shell commands. Per `REVIEW.md`, `author_family != reviewer_family` and `same_family_waiver_permitted = false`: use this agent for internal adversarial preflight checks, never as the merge gate, which needs a command of `REVIEW.md`.
 
 ## Verification Checklist
 

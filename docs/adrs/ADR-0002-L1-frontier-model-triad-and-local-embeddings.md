@@ -1,6 +1,6 @@
 ---
 status: accepted
-version: "1.2.0"
+version: "1.2.1"
 date: 2027-01-02
 evidence_checked_utc: "2027-01-02T08:37:02Z"
 layer: L1
@@ -40,7 +40,7 @@ Standardize active routing strictly on the December 2026 Frontier Triad (`UPSTRE
 | `high` (default) | Complex engineering and standard blind reviews | `effortLevel` in the project settings, `upstream-researcher` | `-p deep` |
 | `xhigh` | Deep architecture, security, concurrency, and high-stakes blind reviews | `--effort xhigh`, `sota-architect`, `adversarial-verifier` | `-p adversarial` |
 
-For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_routing]`.
+For the deepest audits, `--effort max` is an ad-hoc CLI flag outside `[effort_routing]`. A blind review uses the commands in `REVIEW.md`, not a profile.
 
 ## Consequences
 
