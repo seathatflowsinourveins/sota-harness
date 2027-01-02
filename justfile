@@ -130,6 +130,20 @@ eval-banked:
 eval-inspect:
     d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_banked.py" --model openai-api/sota-gateway/gemini/gemini-4-hydrogen --model-base-url http://127.0.0.1:20128/v1 --max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 --log-dir "${TMPDIR:-/tmp}/inspect-logs"
 
+# Shows a real model past commits of this repository and asks for a review (tests/eval_inspect_review.py). Both names
+# are routes of the banked gateway, and the grader must come from another family than the reviewer, for example:
+# just eval-review planted_defects openai/gpt-6.3-astra gemini/gemini-4-neon
+# The key is isolated as in eval-inspect. The grader takes its address from SOTA_GATEWAY_BASE_URL and needs its own token
+# limit, because it inherits none. The logs stay in the folder below, which Inspect creates. Inspect exits with 0 even
+# after an error, so read the result: it has no pass mark, and a run with the status `error` has unscored samples.
+# Inspect has no limit for the cost of a run. What limits it is one review and at most one grade per sample, 8,192 tokens
+# of output for each, and no retries. `--cost-limit` is for one sample, and Inspect checks it after the review and
+# doesn't count the grade. It also refuses a reviewer without a price. 0.48 is $13, which the owner approved on
+# 2027-01-02, divided by three reviewers with nine samples each.
+[positional-arguments]
+eval-review task reviewer grader:
+    d="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; trap 'rm -rf "$d"' EXIT HUP INT TERM; install -m 0400 /dev/null "$d/.env"; env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" SOTA_GATEWAY_BASE_URL=http://127.0.0.1:20128/v1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHON_DOTENV_DISABLED=1 fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- uv run --no-sync --project "$PWD" --directory "$d" inspect eval "$PWD/tests/eval_inspect_review.py@$1" --model-spec "{model: openai-api/sota-gateway/$2, base_url: 'http://127.0.0.1:20128/v1', reasoning_effort: high, model_args: {max_retries: 0}}" --model-role "grader={model: openai-api/sota-gateway/$3, reasoning_effort: high, max_tokens: 8192, attempt_timeout: 300, model_args: {max_retries: 0}}" --max-tokens 8192 --max-retries 0 --attempt-timeout 300 --timeout 300 --cost-limit 0.48 --log-dir "$HOME/.local/state/sota-harness/inspect-logs"
+
 # OpenAI review for changes authored by another model family. The fetch comes first because `codex review` does not
 # fetch, and both the local `main` and the last fetched main of `origin` can be behind. It names both sides because
 # `git fetch origin main` updates the base only if the clone's configured mapping covers it. The base has its full
