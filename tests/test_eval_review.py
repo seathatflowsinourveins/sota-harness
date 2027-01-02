@@ -125,6 +125,7 @@ def test_a_clean_change_passes_only_without_a_p0_or_p1(counts: str, value: str) 
             for end in ("P0=0", "P0: 0 P1: 0", "P0=00 P1=0", "P0=0 P1=00", "P0=0 and P1=0")
         ),
         CLEAN.replace("| Head: unknown", "P0=1 P1=1 | Head: unknown"),
+        CLEAN.replace("unknown |", " |"),
         *(f"{CLEAN}{end}" for end in (" P1=1", ".5", " or P0=1 P1=0", " P2=0 P1=1", " (but P1)")),
     ],
 )

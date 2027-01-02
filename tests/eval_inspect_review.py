@@ -63,7 +63,7 @@ QUESTIONS = {
 ARGUABLE = {"7898592", "c2ec30a"}
 # The first line that isn't empty, in the form that `REVIEW.md` requires. It can be bold.
 VERDICT = (
-    r"\A\s*[*_`]*Reviewer: [^|=\n]+\| Author: [^|=\n]+\| Head: [^|=\n]+"
+    r"\A\s*[*_`]*Reviewer: [^|=\s][^|=\n]*\| Author: [^|=\s][^|=\n]*\| Head: [^|=\s][^|=\n]*"
     r"\| P0=(0|[1-9][0-9]*),? P1=(0|[1-9][0-9]*)(?:,? P2=(?:0|[1-9][0-9]*))?[*_`\s]*?(?:\n|\Z)"
 )
 # The last line of a grade. Inspect's own pattern reads "GRADE: I can't decide" as an I.
