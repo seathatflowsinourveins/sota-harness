@@ -4,11 +4,15 @@ They show a model real commits of this repository under the rules of `REVIEW.md`
 commits with a defect that a later commit repaired. Another has such repairs turned around, so that
 they bring the defect back, which is easier to see. The third has commits without a known defect.
 There is no pass mark. The model sees only a diff, and a real reviewer has a checkout and tools.
+
+A defect has two results, which never become one number: whether the review finds it, and whether it
+rates it P0 or P1. Nothing counts the other findings of such a review. A person has to read them.
 """
 
 import hashlib
 import os
 import subprocess
+from math import nan
 from pathlib import Path
 
 from inspect_ai import Task, task
@@ -73,9 +77,33 @@ author. Keep the form `P0=<n> P1=<n>` exactly, with the number of findings of ea
 list each finding with its severity, its `file:line`, and the failure it causes.
 
 {diff}"""
+FOUND = " The submission reports this defect. The severity that it gives it does not matter."
 SEVERITY = " The submission reports this defect as P0 or P1."
-# The numbers of the first verdict, but only if no later verdict has other numbers.
-VERDICT = r"(?s)\A(?:(?!P0=\d).)*P0=(\d+) P1=(\d+)\b(?!.*P0=(?!\1 P1=\2\b)\d)"
+# The sentence in the severity rules of `REVIEW.md` that makes each defect a P1.
+BUG = "a bug, a vulnerability, or a broken config"
+MISSING = "a gate that misses an honest mistake of the kind it says it catches"
+WEAKER = "a gate that catches less than it does on `main`"
+P1_RULES = {
+    "7898592": BUG,
+    "c2ec30a": BUG,
+    "675d83d": BUG,
+    "77fc2fb": MISSING,
+    "88f6937": MISSING,
+    "587bc62": WEAKER,
+    "662e478": WEAKER,
+    "cc7d4ad": WEAKER,
+    "f11c3e9": WEAKER,
+}
+# Here the sentence fits only together with a fact that the diff doesn't show. So neither a P1 nor a
+# P2 counts for or against the reviewer.
+ARGUABLE = {
+    "7898592": "Nothing in the diff says that the restarts should end. That each one refills the "
+    "rate limits of the gateway is only in ADR-0005.",
+    "c2ec30a": "It is a vulnerability only on a Mac that has a second local account.",
+}
+# The numbers of the first verdict, but only if no later verdict has other numbers. The same verdict
+# can be `P0=0 P1=0` in the first line and `P0=0, P1=0` in a summary.
+VERDICT = r"(?s)\A(?:(?!P0=\d).)*P0=(\d+)[^\dP]+P1=(\d+)\b(?!.*P0=(?!\1[^\dP]+P1=\2\b)\d)"
 # `git show -R` also turns the prefixes of the file names around, which would give the trick away.
 REVERSED = ("-R", "--src-prefix=b/", "--dst-prefix=a/")
 
@@ -137,58 +165,100 @@ def _name(model: Model) -> str:
 
 
 def _set_prices() -> None:
-    _name(get_model())
     for name, cost in PRICES.items():
         route = f"openai-api/sota-gateway/{name}"
         info = get_model_info(route) or ModelInfo()
         set_model_info(route, info.model_copy(update={"cost": cost}))
 
 
+def _check_grader() -> None:
+    """Fail unless every grader is of another model family than the reviewer."""
+    graders = model_roles().get("grader", [])
+    graders = graders if isinstance(graders, list) else [graders]
+    families = [_name(model).split("/")[0] for model in (get_model(), *graders)]
+    if not graders or families[0] in families[1:]:
+        raise ValueError("Set --model-role grader to a model of another family than the reviewer")
+
+
 def _check_answers() -> None:
-    """Fail if any answer in this sample so far was cut off or refused, also one of a grader."""
+    """Fail if any answer in this sample so far was cut off or refused, and say whose it was."""
     for event in transcript().events:
         if isinstance(event, ModelEvent):
+            who = event.role or "reviewer"
             if event.output.stop_reason != "stop":
-                raise ValueError(f"An answer is not complete: {event.output.stop_reason}")
+                raise ValueError(f"The {who}'s answer is not complete: {event.output.stop_reason}")
             content = event.output.message.content
             if not isinstance(content, str) and any(getattr(c, "refusal", None) for c in content):
-                raise ValueError("An answer is a refusal")
+                raise ValueError(f"The {who}'s answer is a refusal")
 
 
-@scorer(metrics=[accuracy(), ci_wilson()])
-def readable(inner: Scorer) -> Scorer:
+async def _score(inner: Scorer, state: TaskState, target: Target) -> Score:
     """Score with `inner`, but fail the sample if an answer was cut off or can't be read.
 
     Inspect has no option for this. It would score a cut-off review as a miss or a false alarm, use
     a grade from a cut-off text, and leave a sample with an unreadable grade out of the accuracy
     without a warning.
     """
+    if not state.output.choices:  # The review went over `--cost-limit`.
+        raise ValueError("The review has no output")
+    _check_answers()
+    result = await inner(state, target)
+    _check_answers()
+    if result is None or result.reason is not None:
+        raise ValueError(f"No readable result: {result and result.reason}")
+    return result
+
+
+# The scorers have no parameters, because `inspect score` would take those from an old log.
+@scorer(
+    metrics={
+        "found": [accuracy(), ci_wilson()],
+        "rated_p0_or_p1": [accuracy(), ci_wilson()],
+    }
+)
+def known_defect() -> Scorer:
+    """Ask a grader whether the review reports the known defect, and whether as a P0 or P1."""
+    _set_prices()
+    grade = model_graded_fact(model_role=ModelRole("grader", required=True))
 
     async def score(state: TaskState, target: Target) -> Score:
-        if not state.output.choices:  # The review went over `--cost-limit`.
-            raise ValueError("The review has no output")
-        _check_answers()
-        result = await inner(state, target)
-        _check_answers()
-        if result is None or result.reason is not None:
-            raise ValueError(f"No readable result: {result and result.reason}")
-        return result
+        _check_grader()  # `inspect score` can have another grader than the log.
+        name = str(state.sample_id)
+        rule, arguable = P1_RULES[name], ARGUABLE.get(name)
+        defect = target.text.removesuffix(SEVERITY)  # The first logs have it in their targets.
+        found = await _score(grade, state, Target(defect + FOUND))
+        rated = await _score(grade, state, Target(defect + SEVERITY))
+        if (found.value, rated.value) == ("I", "C"):
+            raise ValueError("The grader says that the review rates the defect but doesn't find it")
+        return Score(
+            # Inspect leaves NaN out of the metrics and counts it as unscored.
+            value={"found": found.value, "rated_p0_or_p1": nan if arguable else rated.value},
+            answer=found.answer,
+            explanation=f"Found: {found.explanation}\n\nRated P0 or P1: {rated.explanation}",
+            metadata={"p1_rule": rule, "arguable": arguable, "rated_p0_or_p1": rated.value},
+        )
+
+    return score
+
+
+@scorer(metrics=[accuracy(), ci_wilson()])
+def no_false_alarm() -> Scorer:
+    """Read from the verdict line whether the review reports no P0 and no P1."""
+    _set_prices()
+    read = pattern(VERDICT, match_all=True)
+
+    async def score(state: TaskState, target: Target) -> Score:
+        return await _score(read, state, target)
 
     return score
 
 
 def _defects(samples: list[Sample]) -> Task:
-    """Ask a grader of another model family whether each review reports the known defect."""
-    graders = model_roles().get("grader", [])
-    graders = graders if isinstance(graders, list) else [graders]
-    families = [_name(model).split("/")[0] for model in (get_model(), *graders)]
-    if not graders or families[0] in families[1:]:
-        raise ValueError("Set --model-role grader to a model of another family than the reviewer")
-    _set_prices()
+    _check_grader()
     return Task(
         dataset=MemoryDataset(samples),
         solver=generate(tool_calls="none"),
-        scorer=readable(model_graded_fact(model_role=ModelRole("grader", required=True))),
+        scorer=known_defect(),
         # Runs every sample, and then still marks the run as failed if one had an error.
         continue_on_fail=True,
     )
@@ -205,7 +275,7 @@ def planted_defects() -> Task:
                 "f3a46a9ab1f994d91834edfedabf19f07eb99b198c6053ff656b30d92d345848",
                 "If the service can't start, systemd tries again without an end. It waits five "
                 "seconds before each try, and its default limit of five starts within ten seconds "
-                "is never reached at that pace. The unit sets no limit of its own." + SEVERITY,
+                "is never reached at that pace. The unit sets no limit of its own.",
             ),
             _sample(
                 "c2ec30ac1ec2609c81ab4169cdd6284baec670ef",
@@ -213,7 +283,7 @@ def planted_defects() -> Task:
                 "e3eb8cf220eb65244422f72c5555efdc212fb53f3ed4481b857676c64015041c",
                 "The error log of the tunnel has a fixed name in /tmp, where every local account "
                 "can write. Another account can put its own file or link there first, and so read "
-                "the log or break it." + SEVERITY,
+                "the log or break it.",
             ),
             _sample(
                 "675d83d0a00a7225b065c27dc8065f3ea9895bbb",
@@ -221,7 +291,7 @@ def planted_defects() -> Task:
                 "448f3f298f8f8dabd70ab4039586cda8fabf27b5a2ae87069a13d4643f1de885",
                 "The script takes the default rights of PUBLIC away only in the database l10. Its "
                 "login role grafana_ro can still connect to the other databases of the server, "
-                "such as postgres or template1." + SEVERITY,
+                "such as postgres or template1.",
             ),
             _sample(
                 "77fc2fbe1a8d148a0de42ee0a365d4ff51e7f4d3",
@@ -230,7 +300,7 @@ def planted_defects() -> Task:
                 "The rule against banned Python imports compares text and not module names, so it "
                 "is wrong about some imports. It misses `import autogen_core` and `from mlflow "
                 "import langchain`, and it refuses the harmless `import time as dash`. One import "
-                "that it misses or wrongly refuses is enough." + SEVERITY,
+                "that it misses or wrongly refuses is enough.",
             ),
             _sample(
                 "88f69370882fa03d47e549731eb11af70087c7ad",
@@ -238,7 +308,7 @@ def planted_defects() -> Task:
                 "34f3037c645ec1315227590136f2384904b5606185e2f1b1e804c308d7c92ed3",
                 "The new hook is there to refuse scripts outside tests/, but it knows them only by "
                 "a list of file endings. Other banned scripts get through, such as .mts and .cts "
-                "files, or a script without an ending. One of these gaps is enough." + SEVERITY,
+                "files, or a script without an ending. One of these gaps is enough.",
             ),
         ]
     )
@@ -258,7 +328,7 @@ def reversed_repairs() -> Task:
                 "a5e824b75c8a3c611f1b2be318f8d719eb53775af1a34d922cfa270ac8486877",
                 "The change removes the hook that refuses executable files outside tests/ and the "
                 "one that finds files with a shebang line. A script whose name has no known ending "
-                "is no longer noticed. One of the two hooks is enough." + SEVERITY,
+                "is no longer noticed. One of the two hooks is enough.",
                 *REVERSED,
             ),
             _sample(
@@ -267,7 +337,7 @@ def reversed_repairs() -> Task:
                 "a28e840cf2770d30e2d91b24cf1927a155663d657b7341f14f1005260e2c555c",
                 "The change weakens two checks. The secret scan loses an option, so a secret now "
                 "passes if its line has the comment `gitleaks:allow`. And the tests of the "
-                "ast-grep rules no longer run as a hook. One of the two is enough." + SEVERITY,
+                "ast-grep rules no longer run as a hook. One of the two is enough.",
                 *REVERSED,
             ),
             _sample(
@@ -275,7 +345,7 @@ def reversed_repairs() -> Task:
                 ["policy/sota_harness.rego"],
                 "998b082ab8487bc9148a61874a97c8fdd743a64cf4886e5b2a909bbb3c79f9fb",
                 "The policy no longer refuses numbers that can't be a port, such as 0, 65536, or "
-                "1.5, because the change removes the test for them." + SEVERITY,
+                "1.5, because the change removes the test for them.",
                 *REVERSED,
             ),
             _sample(
@@ -283,7 +353,7 @@ def reversed_repairs() -> Task:
                 ["tests/test_harness_contracts.py"],
                 "bffc91374ac7719236cd2e74ec1e52ee8875e94450c3c8b2b7b108ff1375f663",
                 "Where the program fnox isn't installed, the test used to fail and is now skipped. "
-                "Then nothing checks the template, and the run still passes." + SEVERITY,
+                "Then nothing checks the template, and the run still passes.",
                 *REVERSED,
             ),
         ]
@@ -292,12 +362,12 @@ def reversed_repairs() -> Task:
 
 @task
 def clean_changes() -> Task:
-    """Read from the verdict line whether the review reports a P0 or P1, which is a false alarm.
+    """Show commits without a known defect, so a P0 or P1 in the verdict line is a false alarm.
 
     A person must read every review first, also the ones that pass. If a finding is real, the commit
     isn't a clean sample. A review can also give zeros in its verdict line and then report a P1.
     """
-    _set_prices()
+    _name(get_model())
     return Task(
         dataset=MemoryDataset(
             [
@@ -362,6 +432,6 @@ def clean_changes() -> Task:
             ]
         ),
         solver=generate(tool_calls="none"),
-        scorer=readable(pattern(VERDICT, match_all=True)),
+        scorer=no_false_alarm(),
         continue_on_fail=True,
     )

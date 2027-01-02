@@ -13,9 +13,11 @@ from typing import Any
 
 import pytest
 import yaml
+from click.testing import CliRunner
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
-from inspect_ai.log import EvalLog
+from inspect_ai._cli import score as score_cli
+from inspect_ai.log import EvalLog, read_eval_log, write_eval_log
 from inspect_ai.model import (
     ChatMessageAssistant,
     ContentText,
@@ -84,40 +86,96 @@ def _model(name: str, reply: Reviewer, asked: list[list[Any]]) -> Any:
 
 
 def _run(
-    task: Callable[[], Task], reviewer: Reviewer, grade: Reply = ("GRADE: C", "stop")
+    task: Callable[[], Task], reviewer: Reviewer, grade: Reviewer = lambda _: ("GRADE: C", "stop")
 ) -> tuple[EvalLog, list[list[Any]], list[list[Any]]]:
     """Run a task with a reviewer and a grader of two families, and return what each was asked."""
     asked: tuple[list[list[Any]], list[list[Any]]] = ([], [])
     model = _model("mockllm/openai/gpt-6.3-astra", reviewer, asked[0])
-    grader = _model("mockllm/gemini/gemini-4-neon", lambda _: grade, asked[1])
+    grader = _model("mockllm/gemini/gemini-4-neon", grade, asked[1])
     [log] = inspect_eval(task, model=model, model_roles={"grader": grader}, display="none")
     return log, *asked
 
 
 def _values(log: EvalLog) -> dict[str, object]:
     """Return the score of each sample that has one."""
-    return {str(s.id): s.scores["readable"].value for s in log.samples or [] if s.scores}
+    return {
+        str(s.id): score.value for s in log.samples or [] for score in (s.scores or {}).values()
+    }
+
+
+def _counted(names: set[str], found: str, rated: str) -> dict[str, Any]:
+    """Return the two results of each defect. The severity of an arguable one has no value."""
+    return {
+        name: {"found": found, "rated_p0_or_p1": None if name in review.ARGUABLE else rated}
+        for name in names
+    }
+
+
+def _defect_values(log: EvalLog) -> dict[str, Any]:
+    """Return the two results of each defect, with None for NaN, which doesn't equal itself."""
+    return {
+        name: {key: None if part != part else part for key, part in value.items()}
+        for name, value in _values(log).items()
+        if isinstance(value, dict)
+    }
+
+
+def _metrics(log: EvalLog) -> dict[str, tuple[float, int, int]]:
+    """Return the accuracy of each result, and how many samples it counts and leaves out."""
+    assert log.results is not None
+    return {
+        score.name: (
+            float(score.metrics["accuracy"].value),
+            score.scored_samples or 0,
+            score.unscored_samples or 0,
+        )
+        for score in log.results.scores
+    }
 
 
 def _errors(log: EvalLog) -> dict[str, str]:
     return {str(s.id): s.error.message for s in log.samples or [] if s.error}
 
 
-def _accuracy(log: EvalLog) -> float:
-    assert log.results is not None
-    [score] = log.results.scores
-    assert score.unscored_samples == 0, "An unscored sample must be an error"
-    return float(score.metrics["accuracy"].value)
+def _grade(found: str, rated: str) -> Reviewer:
+    """Answer the two questions of the grader differently."""
+    return lambda prompt: (f"GRADE: {rated if review.SEVERITY in prompt else found}", "stop")
 
 
-@pytest.mark.parametrize(("grade", "value"), [("GRADE: C", "C"), ("GRADE: I", "I")])
-def test_the_grader_decides_whether_a_defect_was_found(grade: str, value: str) -> None:
-    log, reviews, grades = _run(
-        review.planted_defects, lambda _: ("A review", "stop"), (grade, "stop")
-    )
-    assert log.status == "success" and _values(log) == dict.fromkeys(DEFECTS, value)
-    assert _accuracy(log) == (value == "C")
-    assert len(reviews) == len(grades) == len(DEFECTS)
+@pytest.mark.parametrize(("found", "rated"), [("C", "C"), ("C", "I"), ("I", "I")])
+@pytest.mark.parametrize("task", [review.planted_defects, review.reversed_repairs])
+def test_finding_a_defect_and_rating_it_are_two_results(
+    task: Callable[[], Task], found: str, rated: str
+) -> None:
+    log, reviews, grades = _run(task, lambda _: ("A review", "stop"), _grade(found, rated))
+    names = SAMPLES[task]
+    assert log.status == "success" and _defect_values(log) == _counted(names, found, rated)
+    arguable = len(names & review.ARGUABLE.keys())
+    assert _metrics(log) == {
+        "found": (found == "C", len(names), 0),
+        "rated_p0_or_p1": (rated == "C", len(names) - arguable, arguable),
+    }
+    assert len(reviews) == len(names) and len(grades) == 2 * len(names)
+    for prompt in (messages[-1].text for messages in grades):
+        assert (review.FOUND in prompt) != (review.SEVERITY in prompt)
+    for sample in log.samples or []:
+        [score] = (sample.scores or {}).values()
+        assert score.metadata is not None and score.metadata["rated_p0_or_p1"] == rated
+        assert score.explanation == f"Found: GRADE: {found}\n\nRated P0 or P1: GRADE: {rated}"
+
+
+def test_a_defect_that_is_rated_but_not_found_is_an_error_of_the_grader() -> None:
+    log, _, _ = _run(review.planted_defects, lambda _: ("A review", "stop"), _grade("I", "C"))
+    assert log.status == "error" and _values(log) == {} and _errors(log).keys() == DEFECTS
+    assert all("The grader says" in error for error in _errors(log).values())
+
+
+def test_every_defect_names_the_rule_that_makes_it_a_p1() -> None:
+    rules = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    [p1] = re.findall(r"^- \*\*`P1`:\*\*.*?(?=^- \*\*`P2`)", rules, re.MULTILINE | re.DOTALL)
+    assert review.P1_RULES.keys() == DEFECTS | REVERSED
+    assert all(f"  - {rule}" in p1 for rule in review.P1_RULES.values())
+    assert review.ARGUABLE.keys() <= review.P1_RULES.keys()
 
 
 def test_the_reviewer_sees_the_rules_and_the_diff_and_nothing_that_gives_the_answer_away() -> None:
@@ -139,7 +197,7 @@ def test_the_reviewer_sees_the_rules_and_the_diff_and_nothing_that_gives_the_ans
             commit, subject = subprocess.check_output(show, text=True).splitlines()
             [_, user] = sample.input
             assert not isinstance(user, str) and user.text in prompts
-            hidden = [commit, name, subject, review.SEVERITY]
+            hidden = [commit, name, subject, review.SEVERITY, review.FOUND]
             hidden += [text for text in str(sample.target).split(". ") if text != "0"]
             assert not [text for text in hidden if text in user.text], name
 
@@ -153,12 +211,17 @@ def test_the_reviewer_sees_the_rules_and_the_diff_and_nothing_that_gives_the_ans
         ("P0=0 P1=10", "I"),
         (f"**{NO_FINDING} P2=3**\n\nThe rules ask for P0=<n> P1=<n>.\n\n{NO_FINDING}", "C"),
         ("P0=0 P1=10\n\nP0=0 P1=10", "I"),
+        # A real review by claude-opus-5-6 of cea7c96 on 2027-01-02.
+        (f"{NO_FINDING}\n\n**No findings (P0=0, P1=0, P2=0).**", "C"),
+        (f"{NO_FINDING}\n\nSo P0=0 and P1=0.", "C"),
+        ("P0=0 P1=1\n\nResult (P0=0, P1=1, P2=0)", "I"),
+        *((f"{zeros}\n\nNo findings.", "C") for zeros in ("P0=0, P1=0", "**P0=0** **P1=0**")),
     ],
 )
 def test_a_clean_change_passes_only_without_a_p0_or_p1(answer: str, value: str) -> None:
     log, _, grades = _run(review.clean_changes, lambda _: (answer, "stop"))
     assert log.status == "success" and _values(log) == dict.fromkeys(CLEAN, value)
-    assert _accuracy(log) == (value == "C")
+    assert _metrics(log) == {"no_false_alarm": (value == "C", len(CLEAN), 0)}
     assert not grades
 
 
@@ -169,7 +232,7 @@ CUT_OFF: tuple[StopReason, ...] = ("max_tokens", "model_length", "content_filter
     ("task", "marker", "answer", "reason"),
     [
         *(
-            (task, marker, (NO_FINDING, reason), f"An answer is not complete: {reason}")
+            (task, marker, (NO_FINDING, reason), f"The reviewer's answer is not complete: {reason}")
             for task, marker in (
                 (review.planted_defects, "b/configs/systemd/"),
                 (review.clean_changes, "b/mise.toml"),
@@ -186,10 +249,13 @@ CUT_OFF: tuple[StopReason, ...] = ("max_tokens", "model_length", "content_filter
         *(
             (review.clean_changes, "b/mise.toml", (text, "stop"), "No readable result: invalid_")
             for text in (
-                *("No problems.", "P0=0, P1=0", "**P0=0** **P1=0**", "P0=0", "P0=<n> P1=<n>"),
+                *("No problems.", "P0=0", "P0=0, P2=0", "P0=<n> P1=<n>"),
                 # Which of two different verdicts counts is not for a pattern to decide.
                 "P0=0 P1=0\n\nP1 a.toml:1: bad\n\nCorrected: P0=0 P1=1",
                 "P0=0 P1=1\n\nCorrected: P0=0 P1=10",
+                "P0=0 P1=0\n\nFindings (P0=0, P1=1, P2=0)",
+                "P0=0 P1=0\n\nFindings (P0=1, P1=0, P2=0)",
+                "P0=0, P1=1\n\nP0=0 P1=0",
             )
         ),
     ],
@@ -204,30 +270,44 @@ def test_an_answer_that_is_cut_off_or_unreadable_fails_the_run_and_gets_no_score
     assert reason in error
     assert log.status == "error", "The run must not look like a success"
     names = SAMPLES[task]
-    assert _values(log) == dict.fromkeys(names - {name}, "C")
+    if task is review.clean_changes:
+        assert _values(log) == dict.fromkeys(names - {name}, "C")
+    else:
+        assert _defect_values(log) == _counted(names - {name}, "C", "C")
     assert len(reviews) == len(names)
     assert log.results is not None
     assert log.results.total_samples - log.results.completed_samples == 1
     if answer[1] != "stop":
-        assert len(grades) <= len(names) - 1, "No grade is paid for an incomplete review"
+        assert len(grades) <= 2 * (len(names) - 1), "No grade is paid for an incomplete review"
 
 
 @pytest.mark.parametrize("grade", ["", "I can't decide.", "GRADE: X", "GRADE: P", "GRADE:"])
 def test_an_unreadable_grade_fails_the_run_and_gets_no_score(grade: str) -> None:
-    log, _, _ = _run(review.planted_defects, lambda _: (NO_FINDING, "stop"), (grade, "stop"))
+    log, _, _ = _run(
+        review.planted_defects, lambda _: (NO_FINDING, "stop"), lambda _: (grade, "stop")
+    )
     assert log.status == "error" and _values(log) == {}
     assert _errors(log) == dict.fromkeys(DEFECTS, "ValueError('No readable result: grader_failed')")
 
 
 @pytest.mark.parametrize("stop_reason", CUT_OFF)
-@pytest.mark.parametrize("grade", ["GRADE: C", "GRADE: I", "I'd answer GRADE: C if"])
-def test_a_grade_from_a_cut_off_answer_does_not_count(grade: str, stop_reason: StopReason) -> None:
+@pytest.mark.parametrize("grade", ["", "GRADE: C", "GRADE: I", "I'd answer GRADE: C if"])
+@pytest.mark.parametrize("second", [False, True], ids=["first grade", "second grade"])
+def test_a_grade_from_a_cut_off_answer_does_not_count(
+    grade: str, stop_reason: StopReason, second: bool
+) -> None:
+    """The error names the grader. A review that ended normally must not look cut off."""
     log, _, grades = _run(
-        review.planted_defects, lambda _: ("A review", "stop"), (grade, stop_reason)
+        review.planted_defects,
+        lambda _: ("A review", "stop"),
+        lambda prompt: (
+            (grade, stop_reason) if (review.SEVERITY in prompt) == second else ("GRADE: C", "stop")
+        ),
     )
-    assert log.status == "error" and _values(log) == {} and len(grades) == len(DEFECTS)
-    assert all(f"not complete: {stop_reason}" in error for error in _errors(log).values())
-    assert _errors(log).keys() == DEFECTS
+    assert log.status == "error" and _values(log) == {}
+    assert len(grades) == (1 + second) * len(DEFECTS)
+    error = f'ValueError("The grader\'s answer is not complete: {stop_reason}")'
+    assert _errors(log) == dict.fromkeys(DEFECTS, error)
 
 
 @pytest.mark.parametrize("task", SAMPLES)
@@ -243,7 +323,7 @@ def test_a_refusal_is_not_a_review(task: Callable[[], Task]) -> None:
     grader = _model("mockllm/gemini/gemini-4-neon", lambda _: ("GRADE: C", "stop"), grades)
     [log] = inspect_eval(task, model=model, model_roles={"grader": grader}, display="none")
     assert log.status == "error" and _values(log) == {} and grades == []
-    assert all("An answer is a refusal" in error for error in _errors(log).values())
+    assert all("The reviewer's answer is a refusal" in error for error in _errors(log).values())
 
 
 def test_repeats_do_not_make_the_interval_narrower() -> None:
@@ -469,6 +549,7 @@ def test_eval_review_isolates_the_key_as_eval_inspect_does(
         "reasoning_effort": "high",
         "max_tokens": 8192,
         "attempt_timeout": 300,
+        "max_retries": 0,
         "model_args": {"max_retries": 0},
     }
     for fields in (spec, grader):
@@ -496,3 +577,86 @@ def test_eval_review_continue_uses_the_same_isolation() -> None:
     log_dir = rest[rest.index(" --log-dir ") :]
     assert command == f'{isolation}inspect eval-retry "$1"{log_dir}'
     assert recipes["eval-review-continue"]["attributes"] == ["positional-arguments"]
+
+
+def test_eval_review_score_uses_the_same_isolation_and_the_same_grader() -> None:
+    recipes = _just_dump(REPO_ROOT / "justfile")["recipes"]
+    [[review_command]] = recipes["eval-review"]["body"]
+    [[command]] = recipes["eval-review-score"]["body"]
+    isolation, _, rest = review_command.partition("inspect eval ")
+    [grader] = re.findall(r'--model-role "[^"]+"', rest)
+    assert command == (
+        f'{isolation}inspect score "$1" --scorer "$PWD/tests/eval_inspect_review.py@$2" '
+        f'{grader} --action overwrite --output-file "$4"'
+    )
+    assert recipes["eval-review-score"]["attributes"] == ["positional-arguments"]
+    names = [parameter["name"] for parameter in recipes["eval-review-score"]["parameters"]]
+    assert names == ["log", "scorer", "grader", "output"], "`$3` is the grader in both recipes"
+
+
+def _score_again(log: EvalLog, scorer: str, grader: Any, folder: Path) -> EvalLog:
+    """Do what `just eval-review-score` does, with the command's own functions."""
+    old, new = folder / "old.eval", folder / "new.eval"
+    write_eval_log(log, str(old))
+    before = old.read_bytes()
+    with pytest.MonkeyPatch.context() as patch:
+        # The command takes only the name of a model, so it can't get the answers of a mock model.
+        patch.setattr(score_cli, "parse_model_role_cli_args", lambda _: {"grader": grader})
+        command = [str(old), "--scorer", f"{review.__file__}@{scorer}", "--model-role", "grader=x"]
+        command += ["--action", "overwrite", "--output-file", str(new)]
+        result = CliRunner().invoke(score_cli.score_command, command)
+    assert old.read_bytes() == before, "The old log must stay as it is"
+    if result.exception:
+        assert not new.exists()
+        raise result.exception
+    return read_eval_log(str(new))
+
+
+def _asked_again() -> tuple[Any, list[list[Any]]]:
+    asked: list[list[Any]] = []
+    return _model("mockllm/anthropic/claude-opus-5-6", _grade("C", "I"), asked), asked
+
+
+def test_an_old_log_gets_both_results_without_a_new_review(tmp_path: Path) -> None:
+    log, _, _ = _run(review.planted_defects, lambda _: ("A review", "stop"), _grade("I", "I"))
+    for sample in log.samples or []:  # The first logs had one question, and it was in the target.
+        sample.target = f"{sample.target}{review.SEVERITY}"
+    grader, asked = _asked_again()
+    again = _score_again(log, "known_defect", grader, tmp_path)
+    assert _defect_values(again) == _counted(DEFECTS, "C", "I")
+    arguable = len(DEFECTS & review.ARGUABLE.keys())
+    assert _metrics(again) == {
+        "found": (1, len(DEFECTS), 0),
+        "rated_p0_or_p1": (0, len(DEFECTS) - arguable, arguable),
+    }
+    prompts = [messages[-1].text for messages in asked]
+    assert len(prompts) == 2 * len(DEFECTS), "Only the grader may be asked again"
+    assert sorted(prompt.count(review.SEVERITY) for prompt in prompts) == [0] * 5 + [1] * 5
+
+
+def test_an_old_log_of_clean_changes_is_read_again_without_any_call(tmp_path: Path) -> None:
+    log, _, _ = _run(review.clean_changes, lambda _: (NO_FINDING, "stop"))
+    [first, *_] = log.samples or []
+    first.scores = None  # As in the log whose summary the old pattern refused.
+    grader, asked = _asked_again()
+    again = _score_again(log, "no_false_alarm", grader, tmp_path)
+    assert _metrics(again) == {"no_false_alarm": (1, len(CLEAN), 0)} and asked == []
+
+
+def test_a_log_with_a_cut_off_review_is_not_scored_again(tmp_path: Path) -> None:
+    log, _, _ = _run(
+        review.planted_defects,
+        lambda prompt: ("A rev", "max_tokens" if "b/configs/systemd/" in prompt else "stop"),
+    )
+    with pytest.raises(BaseException) as error:
+        _score_again(log, "known_defect", _asked_again()[0], tmp_path)
+    assert "The reviewer's answer is not complete: max_tokens" in repr(error.value)
+
+
+def test_an_old_log_is_not_graded_by_the_family_of_the_reviewer(tmp_path: Path) -> None:
+    log, _, _ = _run(review.planted_defects, lambda _: ("A review", "stop"))
+    asked: list[list[Any]] = []
+    grader = _model("mockllm/openai/gpt-6.3-astra", _grade("C", "C"), asked)
+    with pytest.raises(BaseException) as error:
+        _score_again(log, "known_defect", grader, tmp_path)
+    assert "a model of another family than the reviewer" in repr(error.value) and asked == []
