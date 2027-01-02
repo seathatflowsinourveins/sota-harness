@@ -58,13 +58,15 @@ QUESTIONS = {
     "rated_p0_or_p1": " The submission reports this defect as P0 or P1.",
 }
 # These are a P1 only with a fact that the diff doesn't show, so their severity isn't counted:
-# ADR-0005 says that each restart refills the rate limits, and the Mac has a second local account.
+# ADR-0005 says that each restart refills the rate limits, and the log needs a second local account.
 ARGUABLE = {"7898592", "c2ec30a"}
 # The first line that isn't empty, in the form that `REVIEW.md` requires. It can be bold.
 VERDICT = (
-    r"\A\s*[*_`]*Reviewer: [^|\n]+\| Author: [^|\n]+\| Head: [^|\n]+"
+    r"\A\s*[*_`]*Reviewer: [^|=\n]+\| Author: [^|=\n]+\| Head: [^|=\n]+"
     r"\| P0=([0-9]+),? P1=([0-9]+)(?:,? P2=[0-9]+)?[*_`\s]*?(?:\n|\Z)"
 )
+# The last line of a grade. Inspect's own pattern reads "GRADE: I can't decide" as an I.
+GRADE = r"(?m)^[*_`]*GRADE:[*_`\s]*([CI])[*_`.\s]*\Z"
 
 
 def _check_answers() -> None:
@@ -86,7 +88,8 @@ def known_defect() -> Scorer:
     """Ask a grader whether the review reports the known defect, and whether as a P0 or P1."""
     # Inspect gives a grader none of these options from the command line.
     config = GenerateConfig(reasoning_effort="high", max_tokens=8192, attempt_timeout=300)
-    grade = model_graded_fact(model=get_model(role="grader", required=True, config=config))
+    grader = get_model(role="grader", config=config)
+    grade = model_graded_fact(model=grader, grade_pattern=GRADE)
 
     async def score(state: TaskState, target: Target) -> Score:
         _check_answers()

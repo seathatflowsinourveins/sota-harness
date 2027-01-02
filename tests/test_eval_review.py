@@ -51,7 +51,7 @@ def offline(
 
 def _model(name: str, reply: Callable[[str], Reply | ModelOutput], asked: list[str]) -> Any:
     def respond(messages: list[Any], *_: object) -> ModelOutput:
-        asked.append(messages[-1].text)
+        asked.append("\n".join(message.text for message in messages))
         answer = reply(messages[-1].text)
         if isinstance(answer, tuple):
             answer = ModelOutput.from_content(name, answer[0], stop_reason=answer[1])
@@ -93,6 +93,8 @@ def test_finding_a_defect_and_rating_it_are_two_results(found: str, rated: str) 
     # The severity of the two arguable defects isn't counted.
     assert metrics == {"found": (found == "C", 5), "rated_p0_or_p1": (rated == "C", 3)}
     assert len(reviews) == 5 and len(asked) == 10
+    rules = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    assert all(text.startswith(rules) and "\n@@ " in text for text in reviews)
     for sample in log.samples or []:
         assert not [text for text in reviews if str(sample.target) in text], "The answer is given"
         calls = [e.config for e in sample.events if isinstance(e, ModelEvent) and e.role]
@@ -118,6 +120,7 @@ def test_a_clean_change_passes_only_without_a_p0_or_p1(counts: str, value: str) 
     [
         *("No problems.", "P0=0 P1=0", "P0: 0 P1: 1", f"Here is my review.\n{CLEAN}"),
         *(f"{LINE}{end}" for end in ("P0=0", "P0: 0 P1: 0", "P0=0  P1=0", "P0=0 and P1=0")),
+        CLEAN.replace("| Head: unknown", "P0=1 P1=1 | Head: unknown"),
         *(f"{CLEAN}{end}" for end in (" P1=1", ".5", " or P0=1 P1=0", " P2=0 P1=1", " (but P1)")),
     ],
 )
@@ -147,6 +150,9 @@ def test_an_incomplete_review_gets_no_score_and_no_paid_grade(
     assert grades == []
 
 
+UNREADABLE = ("GRADE: I can't decide", "GRADE: P", "GRADE: C/I", "GRADE: I\n\nNot its `GRADE: C`.")
+
+
 @pytest.mark.parametrize("second", [False, True], ids=["first grade", "second grade"])
 @pytest.mark.parametrize(
     ("grade", "error"),
@@ -156,7 +162,7 @@ def test_an_incomplete_review_gets_no_score_and_no_paid_grade(
             for reason in CUT_OFF
         ),
         (("", "stop"), "The grader's answer is empty"),
-        *(((text, "stop"), "can't be read") for text in ("I can't decide.", "GRADE: P", "GRADE:")),
+        *(((text, "stop"), "can't be read") for text in UNREADABLE),
     ],
 )
 def test_an_incomplete_or_unreadable_grade_is_no_score(
@@ -201,7 +207,9 @@ def test_only_two_allowed_models_of_two_families_can_run(
     monkeypatch.setenv("SOTA_GATEWAY_BASE_URL", "http://127.0.0.1:20128/v1")
     roles: Any = grader and {"grader": f"{GATEWAY}{grader}".split(",")}
     with pytest.raises(ValueError, match="not two allowed models") as error:
-        inspect_eval(task, model=f"{GATEWAY}{reviewer}", model_roles=roles, display="none")
+        inspect_eval(
+            task, model=f"{GATEWAY}{reviewer}", model_roles=roles, display="none", max_retries=0
+        )
     assert reviewer in str(error.value)
 
 
