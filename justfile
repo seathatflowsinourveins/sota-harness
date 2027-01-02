@@ -112,7 +112,7 @@ gateway-validate-keys fnox_bin="fnox" yq_bin="yq":
       (strenv(ANTHROPIC_API_KEY) | test("[[:graph:]]")) or error("ANTHROPIC_API_KEY is missing or blank"), \
       (strenv(GEMINI_API_KEY) | test("[[:graph:]]")) or error("GEMINI_API_KEY is missing or blank")' >/dev/null
 
-# Asks a real model the eight questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
+# Asks a real model the eleven questions in tests/eval_inspect_banked.py through the running banked gateway (ADR-0008).
 # `env -i` passes only the variables listed here, so no provider key or proxy setting gets through. fnox then adds only
 # the gateway's client key. No shell or `env` follows fnox, so the key is never a process argument. Inspect reads the
 # nearest .env at or above its working directory, so it runs in a temporary folder that has an empty one. The command

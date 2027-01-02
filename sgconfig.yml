@@ -2,3 +2,6 @@ ruleDirs:
   - rules
 testConfigs:
   - testDir: tests/ast-grep
+# A recipe line is Bash, so the Bash rule also reads the justfile.
+languageGlobs:
+  bash: [justfile]

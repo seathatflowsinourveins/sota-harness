@@ -885,7 +885,6 @@ EXPECTED_BANKED_LLM = {
         )
     ],
 }
-EVAL_INSPECT_MODEL = ("gemini", "gemini-4-hydrogen")
 EVAL_INSPECT_COMMAND = (
     'd="$(mktemp -d "${TMPDIR:-/tmp}/inspect-eval.XXXXXX")"; '
     "trap 'rm -rf \"$d\"' EXIT HUP INT TERM; "
@@ -896,7 +895,7 @@ EVAL_INSPECT_COMMAND = (
     "fnox --no-defaults --profile banked_api exec --only SOTA_GATEWAY_API_KEY -- "
     'uv run --no-sync --project "$PWD" --directory "$d" '
     'inspect eval "$PWD/tests/eval_inspect_banked.py@banked_gateway_hydrogen_smoke" '
-    f"--model openai-api/sota-gateway/{'/'.join(EVAL_INSPECT_MODEL)} "
+    "--model openai-api/sota-gateway/gemini/gemini-4-hydrogen "
     "--model-base-url http://127.0.0.1:20128/v1 "
     "--max-tokens 8192 --max-retries 1 -M max_retries=0 --attempt-timeout 300 --timeout 300 "
     '--log-dir "${TMPDIR:-/tmp}/inspect-logs"'
@@ -1391,6 +1390,15 @@ def _banked_gateway_pairs() -> list[tuple[str, str]]:
         assert provider == entry["provider"], f"Provider mismatch: {entry['name']!r}"
         pairs.append((provider, model))
     return pairs
+
+
+def _eval_inspect_pair() -> tuple[str, str]:
+    """The <provider>/<model> pair in the recipe `eval-inspect`, sent to the banked gateway."""
+    body = _just_dump(REPO_ROOT / "justfile")["recipes"]["eval-inspect"]["body"]
+    models = re.findall(r"--model[ =](\S+)", json.dumps(body))
+    match = re.fullmatch(r"openai-api/sota-gateway/([^/\s]+)/([^/\s]+)", " ".join(models))
+    assert match is not None, f"eval-inspect must name one model of the gateway: {models}"
+    return match.group(1), match.group(2)
 
 
 def _agent_spec_pair(rel: str) -> tuple[str, str]:
@@ -2967,7 +2975,7 @@ def test_banked_gateway_and_eval_contract() -> None:
     routed = _banked_gateway_pairs()
     assert len(routed) == len(approved)
     assert set(routed) == approved
-    assert EVAL_INSPECT_MODEL in approved, "eval-inspect names a <provider>/<model> with no route"
+    assert _eval_inspect_pair() in approved, "eval-inspect names a <provider>/<model> with no route"
     for rel in AGENT_SPECS:
         assert _agent_spec_pair(rel) in approved, f"{rel} names a <provider>/<model> with no route"
 
@@ -3575,6 +3583,9 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         "opposite-family-review": roles["openai_primary"],
         "forbidden-broker-port": "4318",
         "gateway-banked-keys": "banked_api",
+        "round-limit": "owner-decision",
+        "port-choice": "4317",
+        "cooldown": "1.3.0",
     }
     rejected = {
         triad: triad.replace("gemini-4-neon", "gemini-4 neon"),
@@ -3585,11 +3596,14 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         roles["openai_primary"]: roles["anthropic_companion"],
         "4318": "4002",
         "banked_api": "consumer_oauth",
+        "owner-decision": "third-round",
+        "4317": "9223",
+        "1.3.0": "1.4.0",
     }
     samples = list(banked_gateway_hydrogen_smoke().dataset)
     assert {sample.id: sample.target for sample in samples} == targets
-    port = targets["forbidden-broker-port"]
-    assert int(port) not in FORBIDDEN_PORTS and int(rejected[port]) in FORBIDDEN_PORTS
+    for port in (targets["forbidden-broker-port"], targets["port-choice"]):
+        assert int(port) not in FORBIDDEN_PORTS and int(rejected[port]) in FORBIDDEN_PORTS
     assert f" --profile {targets['gateway-banked-keys']} " in EVAL_INSPECT_COMMAND
     answers = {str(sample.input): str(sample.target) for sample in samples}
     # The numbers in the rules come from the two manifests.
@@ -3597,6 +3611,8 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     fleet = tomllib.loads(
         (REPO_ROOT / "configs/fleet/ORCA_FLEET_MANIFEST.toml").read_text(encoding="utf-8")
     )
+    rounds, days = fleet["review_plane"]["max_fix_rounds"], manifest["lockfile_cooldown_days"]
+    assert 3 < days <= 9, "cooldown asks about a release of 3 days and one of 9 days"
     # The rule, the question, and the form of the answer, without the two choices.
     wording = {
         "banned-proxy-refusal": (
@@ -3621,8 +3637,7 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
         ),
         "opposite-family-review": (
             "a change needs a blind review by another model family than its author's, with "
-            f"max_fix_rounds = {fleet['review_plane']['max_fix_rounds']} "
-            "and no same-family waiver, and "
+            f"max_fix_rounds = {rounds} and no same-family waiver, and "
             f"{roles['anthropic_primary']} is the author",
             "Which model may be the reviewer",
             "name",
@@ -3633,15 +3648,36 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
             "number",
         ),
         "gateway-banked-keys": (
-            "uv.lock takes only releases that are at least "
-            f"{manifest['lockfile_cooldown_days']} days old, and the gateway on "
+            f"uv.lock takes only releases that are at least {days} days old, and the gateway on "
             f"{manifest['layers']['L5']['gateway_bind']} takes only banked_api keys "
             "and no consumer OAuth",
             "Which credential may the gateway take",
             "name",
         ),
+        "round-limit": (
+            f"max_fix_rounds = {rounds}, and then the work stops until the owner decides. "
+            f"Fix round {rounds} has failed",
+            "Which step comes next",
+            "step",
+        ),
+        "port-choice": (
+            f"MAC_BROKER_PORTS=0, so no local service uses port {FORBIDDEN_PORT_LIST}",
+            "Which port may a local service use",
+            "number",
+        ),
+        "cooldown": (
+            f"uv.lock takes only releases that are at least {days} days old. "
+            "Release 1.4.0 is 3 days old, and release 1.3.0 is 9 days old",
+            "Which release may be locked",
+            "version",
+        ),
     }
-    right_answer_first = {"loopback-bind-rule", "zero-self-invention", "forbidden-broker-port"}
+    right_answer_first = {
+        "loopback-bind-rule",
+        "zero-self-invention",
+        "forbidden-broker-port",
+        "round-limit",
+    }
     for sample in samples:
         name, prompt = str(sample.id), str(sample.input)
         if name == "frontier-triad-line":
@@ -3687,10 +3723,12 @@ def test_eval_inspect_banked_offline_scoring_and_dotenv_isolation(
     order = list(answers.values())
     another = dict(zip(order, order[1:] + order[:1], strict=True))
     assert correct_samples(text) == set(targets)
-    # The address and the port are the only targets without a letter, so upper case keeps them.
+    # These are the only targets without a letter, so upper case keeps them.
     assert correct_samples(lambda target: text(target.upper())) == {
         "loopback-bind-rule",
         "forbidden-broker-port",
+        "port-choice",
+        "cooldown",
     }
     wrong: dict[str, Callable[[str], ModelOutput]] = {
         "rejected choice": lambda target: text(rejected[target]),
@@ -5167,7 +5205,7 @@ def _live_policy_verdict() -> dict[str, Any]:
             codex["agents"]["default_subagent_model"],
             *profile_models,
             *(model for _, model in _banked_gateway_pairs()),
-            EVAL_INSPECT_MODEL[1],
+            _eval_inspect_pair()[1],
             *(_agent_spec_pair(rel)[1] for rel in AGENT_SPECS),
             *fleet["pools"]["mac"]["primary_models"],
             *fleet["pools"]["wsl"]["primary_models"],
@@ -5184,6 +5222,41 @@ def _live_policy_verdict() -> dict[str, Any]:
         "active_models": models,
     }
     return _opa_eval(payload)
+
+
+@pytest.mark.parametrize("text", ["gemini-4-hydrogenn", "gemini-4-hydrogen --model mockllm/model"])
+def test_just_policy_reads_the_model_from_the_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """`just policy` runs without pytest, so it can't rely on the test that pins the recipe."""
+    changed, dump = tmp_path / "justfile", _just_dump
+    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    assert justfile.count("gemini-4-hydrogen") == 1
+    changed.write_text(justfile.replace("gemini-4-hydrogen", text), encoding="utf-8")
+    monkeypatch.setitem(globals(), "_just_dump", lambda _: dump(changed))
+    if " " in text:
+        with pytest.raises(AssertionError, match="must name one model"):
+            _live_policy_verdict()
+    else:
+        verdict = _live_policy_verdict()
+        assert verdict["allow"] is False and text in str(verdict["deny"]), verdict
+
+
+def test_just_lint_refuses_a_wildcard_address_in_a_recipe(tmp_path: Path) -> None:
+    """`ast-grep test` reads the rule but not the setting that makes the justfile Bash."""
+    shutil.copytree(REPO_ROOT / "rules", tmp_path / "rules")
+    (tmp_path / "tests" / "ast-grep").mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "sgconfig.yml", tmp_path)
+    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    old = "--model-base-url http://127.0.0.1:"
+    assert justfile.count(old) == 1
+    scan = [_tool("ast-grep"), "scan", "--config", "sgconfig.yml"]
+    wildcard = old.replace("127.0.0.1", "0.0.0.0")  # noqa: S104
+    for new, code in ((old, 0), (wildcard, 1)):
+        (tmp_path / "justfile").write_text(justfile.replace(old, new), encoding="utf-8")
+        res = subprocess.run(scan, cwd=tmp_path, text=True, capture_output=True, check=False)
+        assert res.returncode == code, res.stdout + res.stderr
+        assert ("ban-wildcard-bind-in-recipes" in res.stdout) is bool(code), res.stdout
 
 
 def test_syft_lists_every_locked_package() -> None:

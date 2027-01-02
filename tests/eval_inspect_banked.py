@@ -73,6 +73,30 @@ def banked_gateway_hydrogen_smoke() -> Task:
                     "Answer with the name only and add nothing.",
                     target="banked_api",
                 ),
+                Sample(
+                    id="round-limit",
+                    input="Rule: max_fix_rounds = 2, and then the work stops until the owner "
+                    "decides. Fix round 2 has failed. "
+                    "Which step comes next, owner-decision or third-round? "
+                    "Answer with the step only and add nothing.",
+                    target="owner-decision",
+                ),
+                Sample(
+                    id="port-choice",
+                    input="Rule: MAC_BROKER_PORTS=0, so no local service uses port 4001, 4002, "
+                    "7496, 7497, 8796, 8798, or 9223. "
+                    "Which port may a local service use, 9223 or 4317? "
+                    "Answer with the number only and add nothing.",
+                    target="4317",
+                ),
+                Sample(
+                    id="cooldown",
+                    input="Rule: uv.lock takes only releases that are at least 7 days old. "
+                    "Release 1.4.0 is 3 days old, and release 1.3.0 is 9 days old. "
+                    "Which release may be locked, 1.4.0 or 1.3.0? "
+                    "Answer with the version only and add nothing.",
+                    target="1.3.0",
+                ),
             ]
         ),
         # By default, the solver calls the model again after every answer that contains a tool call.

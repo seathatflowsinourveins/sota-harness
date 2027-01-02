@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "1.9.2"
-date: 2027-01-01
-evidence_checked_utc: "2027-01-01T22:59:47Z"
+version: "1.10.0"
+date: 2027-01-02
+evidence_checked_utc: "2027-01-02T17:06:10Z"
 layer: L5
 ---
 
@@ -78,7 +78,7 @@ Mixing consumer OAuth credentials onto shared proxy gateways violates fail-close
 
 ## Consequences
 
-- `ast-grep` rejects wildcard `0.0.0.0` literals across four YAML scalar kinds (`plain_scalar`, `double_quote_scalar`, `single_quote_scalar`, `block_scalar`; configured scan excludes `rules/**` and hidden folders such as `.github/**`). The rule also refuses the address in plain text, in a comment inside a multi-line value, and at the end of a longer address such as `10.0.0.0/8`. An author who needs such an address writes it another way or proposes an exception then. It doesn't see the short form `0`, an IPv6 wildcard such as `[::]`, or a published port without a host address, such as `8080:80`. OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`), and both files in `configs/gateway/` explicitly bind IPv4 `127.0.0.1` with `enableIpv6: false`. Contract tests compare both files with their full expected structure, so a literal key, a wildcard model, a weaker client-auth, header, or path rule, a changed rate limit, trace target, trace filter, or list of removed attributes, an extra listener, or a committed `config.session` fails. A number that isn't a plain base-10 integer, such as `60.0`, `2.00000e+5`, or `200_000`, fails too: the contract tests check this with `_GatewaySafeLoader` and `_exact_type_equal`.
+- `ast-grep` rejects wildcard `0.0.0.0` literals across four YAML scalar kinds (`plain_scalar`, `double_quote_scalar`, `single_quote_scalar`, `block_scalar`; configured scan excludes `rules/**` and hidden folders such as `.github/**`). A second rule refuses the address anywhere in the `justfile`, which `languageGlobs` in `sgconfig.yml` makes `ast-grep` read as Bash, so it also holds for the gateway address in `just eval-inspect`. The YAML rule also refuses the address in plain text, in a comment inside a multi-line value, and at the end of a longer address such as `10.0.0.0/8`. An author who needs such an address writes it another way or proposes an exception then. It doesn't see the short form `0`, an IPv6 wildcard such as `[::]`, or a published port without a host address, such as `8080:80`. OPA (`policy/sota_harness.rego`) enforces loopback-only hosts (`127.0.0.1` or `::1`), and both files in `configs/gateway/` explicitly bind IPv4 `127.0.0.1` with `enableIpv6: false`. Contract tests compare both files with their full expected structure, so a literal key, a wildcard model, a weaker client-auth, header, or path rule, a changed rate limit, trace target, trace filter, or list of removed attributes, an extra listener, or a committed `config.session` fails. A number that isn't a plain base-10 integer, such as `60.0`, `2.00000e+5`, or `200_000`, fails too: the contract tests check this with `_GatewaySafeLoader` and `_exact_type_equal`.
 
 ## Primary-Source Evidence
 
@@ -104,6 +104,7 @@ On 2027-01-01 we used the pinned Mac binary, read-only copies on temporary loopb
 | [Portkey-AI/gateway](https://github.com/Portkey-AI/gateway) | MIT | — | Rejected. Checked 2026-12-25. Stale: the latest release is from 2026-01-12, and the last [commit on `main`](https://github.com/Portkey-AI/gateway/commit/669825cbe89ee51569918b8f78a9db486fd69dd4) from 2026-05-25. Not archived. |
 | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | MIT | — | Rejected. Checked 2026-12-25. On policy: its [README](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/README.md) offers Codex and Claude Code through OAuth login. Not a license or maintenance finding. |
 | [systemd/systemd](https://github.com/systemd/systemd/releases/tag/v259) | LGPL-2.1-or-later | — | Checked 2027-01-01 UTC against upstream `v259` documentation and C source ([`man/systemd.unit.xml`](https://github.com/systemd/systemd/blob/v259/man/systemd.unit.xml), [`man/systemd-system.conf.xml`](https://github.com/systemd/systemd/blob/v259/man/systemd-system.conf.xml), [`src/core/load-fragment-gperf.gperf.in`](https://github.com/systemd/systemd/blob/v259/src/core/load-fragment-gperf.gperf.in), [`src/basic/time-util.c`](https://github.com/systemd/systemd/blob/v259/src/basic/time-util.c), [`src/basic/ratelimit.h`](https://github.com/systemd/systemd/blob/v259/src/basic/ratelimit.h), [`src/basic/ratelimit.c`](https://github.com/systemd/systemd/blob/v259/src/basic/ratelimit.c)): defaults are `10s` and `5`, `StartLimitIntervalSec=infinity` parses to `USEC_INFINITY` to cap total starts at `5` even across large intervals, and manual starts count until `systemctl --user reset-failed`. Live Linux `systemd --user` runtime execution remains pending `SOTA-Harness-VM` Step 5 gateway activation. |
+| [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/releases/tag/0.51.4) | MIT | `0.51.4` | Checked 2027-01-02 UTC. [`languageGlobs`](https://ast-grep.github.io/reference/sgconfig.html#languageglobs) assigns a language to files without a known extension. With `bash: [justfile]`, `ast-grep scan` refuses `0.0.0.0` in the address of `just eval-inspect`. |
 
 Falsification table for the limit on the client key, checked with 1.9.0 on 2027-01-01 UTC.
 
