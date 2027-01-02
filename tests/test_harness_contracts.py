@@ -2290,7 +2290,7 @@ ADR_0010 = "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
 def _read_on_main(rel: str) -> str:
     # The full address, because `gh` sends a relative path to a configured `api_host` (ADR-0007).
     return (
-        "`gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' "
+        "`gh api --hostname github.com -H 'Accept: application/vnd.github.raw' "
         "'https://api.github.com/repos/seathatflowsinourveins/sota-harness/contents/"
         f"{rel}?ref=refs/heads/main'`"
     )
@@ -2745,7 +2745,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "b973cfff6dddaa5ba8739aca0785c8867995c24d8c0c44bf1b69de78b1d0eabf"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "a31ebe6edbf0ec86a97cc33a2ca603097d67468bf57273f51f38a2ea7a2b3af2"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -6351,7 +6351,12 @@ def test_adr0008_live_eval_is_only_the_recipe() -> None:
 
 def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fetch = "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main"
-    review = "codex review --effort high --no-read-memories --base refs/remotes/origin/main"
+    review = (
+        "codex exec -m gpt-6.3-astra -c 'review_model=\"gpt-6.3-astra\"' review --effort high "
+        "--no-read-memories --base refs/remotes/origin/main"
+    )
+    guide = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    assert f"run `{fetch}`" in guide and f"- OpenAI: `{review}`\n" in guide
     dry_run = subprocess.run(
         [_real_just(), "--dry-run", "review-codex"],
         cwd=REPO_ROOT,
@@ -6377,7 +6382,9 @@ def test_review_codex_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         log = stub_dir / "log"
         record = 'echo "${0##*/} $*" >>"$STUB_LOG"'
         stubs = {"git": f'{record}\nexit "$FETCH_STATUS"', "codex": record}
-        for status, calls in (("0", [fetch, review]), ("1", [fetch])):
+        # The shell removes the single quotes, so Codex gets a quoted TOML string.
+        called = review.replace("'", "")
+        for status, calls in (("0", [fetch, called]), ("1", [fetch])):
             env = {"STUB_LOG": str(log), "FETCH_STATUS": status}
             res = _run_just_with_stubs("review-codex", stub_dir, stubs, env, host_path=False)
             assert res.returncode == int(status), res.stderr
