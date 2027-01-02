@@ -120,7 +120,7 @@ ACL_RULES = [
 # bind exception in ADR-0003. So any edit of the two ADRs, or of the two manifest tables with their
 # comments, needs a review of the whole text. Only then change this digest. The failed test prints
 # the new one.
-REVIEWED_SHA256 = "fbcc886b957cb2d4a8c795e10291a052bb2396561e8072086fd5fb5b37fc1e8b"
+REVIEWED_SHA256 = "0a5c3676fcd4f5ea41f5798654b8b2103de437d086e9339ef093054e84153793"
 
 
 def _decision(adr: str) -> str:
@@ -842,6 +842,14 @@ KEPT_SENTENCES = (
     (ADR, "Never probe a broker port from the"),
     (ADR, "So the address `192.168.77.1` of the"),
     (ADR, "Ubuntu published this package in"),
+    (ADR, "So a comment, review, or message under that shared account does not prove human"),
+    (ADR, "That needs the owner's direct confirmation out-of-band, through an independent"),
+    (ADR, "It covers only that work, and only until the owner withdraws it"),
+    (ADR, "So before you start any of it, fetch `main` of this repository and read this ADR and"),
+    (ADR, "For any other work, the list below must still name it, the owner's freeze-lift comment"),
+    (ADR, "must still be visible and unedited, and no newer comment there may withdraw it."),
+    (ADR, "If you can't check this, don't start."),
+    (ADR, "Any other `L11` work needs its own out-of-band confirmation by the owner."),
     (MANIFEST_TEXT, "had no containerd.io at or above `minimum`"),
     (MANIFEST_TEXT, "CVE-2026-156994 and CVE-2026-53490 stay open"),
     (MANIFEST_TEXT, "CVE-2026-53490 also needs destination-policy"),

@@ -972,20 +972,13 @@ EXPECTED_AGENTGATEWAY_SHA256 = {
 }
 EXPECTED_FLEET_BOT_COUNTS = {
     "target_ecosystem_front_door_bots": 0,
-    "transition_freeze_active_bot_cap": 13,
 }
 # ADR-0010 custody values, pinned here so that editing both manifests together still fails.
 CANONICAL_TRADING_REPO = "seathatflowsinourveins/noesis"
-CANONICAL_FREEZE_UNTIL_UTC = "2026-12-22T21:00:00Z"
-CANONICAL_FREEZE_LIFT_NOT_BEFORE = "2026-12-24"
-CANONICAL_FREEZE_LIFT_SIGNAL = "comment on seathatflowsinourveins/noesis#622"
-CANONICAL_FREEZE_LIFT_FIRST_LINE = "FREEZE LIFTED: seathatflowsinourveins/noesis#622"
-CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION = "independent_out_of_band"
 EXPECTED_FLEET_KEYS = {
     "schema_version",
     "topology",
     "target_ecosystem_front_door_bots",
-    "transition_freeze_active_bot_cap",
     "ephemeral_worktree_lifecycle",
     "cold_start_opposite_family_review",
     "deterministic_sensor_gate",
@@ -1014,10 +1007,6 @@ EXPECTED_FLEET_POOL_KEYS = {
         "worker_mode",
         "primary_models",
         "trading_repo_isolation",
-        "freeze_until_utc",
-        "freeze_lift_not_before",
-        "freeze_lift_signal",
-        "freeze_lift_owner_confirmation",
     },
 }
 WORKTREE_RULE = (
@@ -1036,7 +1025,7 @@ REQUIRED_SOUL_BASE_REFS = (
     "MAC_BROKER_PORTS=0",
     "author_family != reviewer_family",
     "**Two-Lane Isolation:** `seathatflowsinourveins/sota-harness` (`L0`–`L10`) and "
-    "`seathatflowsinourveins/noesis` (`L11`, ",
+    "`seathatflowsinourveins/noesis` (`L11`). ",
     "Execute each task in its own isolated ephemeral worktree. "
     f"Remove it on merge or close (`destroy_on_merge_or_close`) {WORKTREE_RULE}",
 )
@@ -1728,24 +1717,14 @@ def test_governance_docs_enforce_evidence_and_script_ban() -> None:
             assert phrase.lower() in text, f"Missing {phrase!r} in {rel}"
 
 
-def test_governance_docs_keep_the_freeze_date_and_review_limits() -> None:
-    for rel, phrases in (
-        (
-            "AGENTS.md",
-            (f"under freeze until `{CANONICAL_FREEZE_LIFT_NOT_BEFORE}` at the earliest",),
-        ),
-        (
-            "REVIEW.md",
-            (
-                "`same_family_waiver_permitted = false`",
-                "`max_fix_rounds = 2`",
-                "(never `--admin`, never `--no-verify`, never force-push)",
-            ),
-        ),
+def test_review_guide_keeps_the_review_limits() -> None:
+    text = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    for phrase in (
+        "`same_family_waiver_permitted = false`",
+        "`max_fix_rounds = 2`",
+        "(never `--admin`, never `--no-verify`, never force-push)",
     ):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        for phrase in phrases:
-            assert phrase in text, f"Missing {phrase!r} in {rel}"
+        assert phrase in text, f"Missing {phrase!r} in REVIEW.md"
 
 
 def test_governance_docs_require_direct_upstream_use_in_every_lane() -> None:
@@ -2067,7 +2046,7 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert "lead" not in fleet
     assert "lead" not in fleet["pools"]["wsl"]
     assert "active_bot_cap" not in fleet
-    assert "fleet_active_bots" not in l2
+    assert [key for key in l2 if "bot" in key] == list(EXPECTED_FLEET_BOT_COUNTS)
     assert fleet["topology"] == "stateless_ephemeral_workers"
     assert l2["fleet_topology"] == fleet["topology"]
     # bool is an int subclass and True == 1, so counts are checked by exact type as well as value.
@@ -2102,12 +2081,6 @@ def test_configs_parse_and_stay_loopback_only() -> None:
     assert wsl["host"] == "linux-x86_64"
     assert l10_l11["trading_repo"] == CANONICAL_TRADING_REPO
     assert wsl["trading_repo_isolation"] == CANONICAL_TRADING_REPO
-    for custody in (l10_l11, wsl):
-        assert custody["freeze_until_utc"] == CANONICAL_FREEZE_UNTIL_UTC
-        assert custody["freeze_lift_not_before"] == CANONICAL_FREEZE_LIFT_NOT_BEFORE
-        assert custody["freeze_lift_signal"] == CANONICAL_FREEZE_LIFT_SIGNAL
-        assert custody["freeze_lift_owner_confirmation"] == CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION
-    assert l10_l11["freeze_lift_first_line"] == CANONICAL_FREEZE_LIFT_FIRST_LINE
 
     embeddings = fleet["local_embeddings"]
     assert embeddings["runtime"] == "ollama"
@@ -2309,94 +2282,50 @@ def test_strict_yaml_keeps_text_that_only_looks_like_a_number(text: str) -> None
     assert _loads_yaml_strict(f"x: {text}", "x") == {"x": text}
 
 
-def test_freeze_date_and_signal_in_canonical_docs() -> None:
-    date = CANONICAL_FREEZE_LIFT_NOT_BEFORE
-    repo_ref = "seathatflowsinourveins/noesis#622"
-    checks = (
+def test_only_rule_6_says_what_agents_may_do_in_noesis() -> None:
+    """The other documents only point to that rule, so no copy of it can go stale."""
+    adr = "adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md"
+    pointer = (
+        f"{CANONICAL_TRADING_REPO}. What agents may do in noesis is stated only in rule 6 of "
+        "AGENTS.md on the current main."
+    )
+    for rel, boundary, next_line in (
         (
             "AGENTS.md",
-            f"under freeze until `{date}` at the earliest",
-        ),
-        (
-            "AGENTS.md",
-            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
-            "confirmation (ADR-0010), not by the clock or a GitHub query alone",
-        ),
-        (
-            "AGENTS.md",
-            "during the freeze never perform any GitHub write or mutation on "
-            f"`{CANONICAL_TRADING_REPO}` (including comments, reviews, pull requests, "
-            "issues, or pushes)",
-        ),
-        (
-            "configs/fleet/SOUL_BASE.md",
-            "under the `#622` freeze until the explicit freeze-lift comment there plus "
-            "independent out-of-band owner confirmation per ADR-0010, not by the clock "
-            "or a GitHub query alone",
-        ),
-        (
-            "configs/fleet/SOUL_BASE.md",
-            "during the freeze, never perform any GitHub write or mutation on "
-            f"`{CANONICAL_TRADING_REPO}`, including comments, reviews, pull requests, "
-            "issues, or pushes",
+            "6. **Live Trading Boundary (L11):** Live trading runtime custody stays isolated in "
+            f"{CANONICAL_TRADING_REPO}. Never touch live trading services or broker ports from "
+            "sota-harness. Agents may work on GitHub in noesis (branches, pull requests, reviews, "
+            "comments, and issues), under that repository's own AGENTS.md and REVIEW.md, as long "
+            "as this rule says so on the current main. Any other L11 work, such as a live switch, "
+            "starting or stopping paper or live trading, or a change on the trading host, needs "
+            f"the owner's direct confirmation outside GitHub. See [docs/{adr}](docs/{adr}).",
+            "7. **",
         ),
         (
             "HANDOFF_BOOTSTRAP.md",
-            f"({date} at the earliest, and only after the freeze-lift "
-            f"{CANONICAL_FREEZE_LIFT_SIGNAL} plus independent out-of-band owner "
-            "confirmation, not by the clock or a GitHub query alone; during the freeze, "
-            f"never perform any GitHub write or mutation on {CANONICAL_TRADING_REPO}, "
-            "including comments, reviews, pull requests, issues, or pushes)",
+            f"4. Keep L11 live-trading custody isolated in {pointer}",
+            "5. ",
+        ),
+        (
+            "configs/fleet/SOUL_BASE.md",
+            "- **Two-Lane Isolation:** seathatflowsinourveins/sota-harness (L0–L10) and "
+            + pointer.replace(". ", " (L11). ", 1),
+            "- **",
         ),
         (
             "docs/index.md",
-            f"under freeze until `{date}` at the earliest, ending only with the "
-            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
-            "confirmation, not by the clock or a GitHub query alone (during the freeze, "
-            f"never perform any GitHub write or mutation on `{CANONICAL_TRADING_REPO}`, "
-            "including comments, reviews, pull requests, issues, or pushes)",
+            f"- **Live-Trading Custody (L11):** Isolated in {pointer} See [ADR-0010]({adr}).",
+            "(end)",
         ),
-        (
-            ".claude/agents/sota-architect.md",
-            f"freeze until `{date}` at the earliest, ending only with the "
-            f"freeze-lift comment on `{repo_ref}` plus independent out-of-band owner "
-            "confirmation, not by the clock or a GitHub query alone; during the freeze, "
-            f"never perform any GitHub write or mutation on `{CANONICAL_TRADING_REPO}`, "
-            "including comments, reviews, pull requests, issues, or pushes)",
-        ),
-        (
-            "docs/adrs/ADR-0003-L2-interactive-harnesses-and-orca-fleet.md",
-            f"explicit freeze-lift comment on `{repo_ref}` plus independent out-of-band "
-            "owner confirmation (ADR-0010), not by the clock or a GitHub query alone.",
-        ),
-    )
-    for rel, clause in checks:
-        lines = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()
-        assert any(clause in line for line in lines), (
-            f"Missing canonical freeze clause {clause!r} in {rel}"
-        )
-    adr_lines = (
-        (REPO_ROOT / "docs/adrs/ADR-0010-L10-L11-trading-boundary-and-clean-cutover.md")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    )
-    wording_prefix = (
-        f"- **Wording:** Its first line is exactly `{CANONICAL_FREEZE_LIFT_FIRST_LINE}`."
-    )
-    assert any(line.lstrip().startswith(wording_prefix) for line in adr_lines), (
-        "Missing canonical **Wording:** line in ADR-0010"
-    )
-    date_prefix = f"- **Date:** It was posted on or after `{date}`."
-    assert any(line.lstrip().startswith(date_prefix) for line in adr_lines), (
-        "Missing canonical **Date:** line in ADR-0010"
-    )
-    confirmation_prefix = (
-        "- **Owner confirmation (independent channel, "
-        f'`freeze_lift_owner_confirmation = "{CANONICAL_FREEZE_LIFT_OWNER_CONFIRMATION}"`):**'
-    )
-    assert any(line.lstrip().startswith(confirmation_prefix) for line in adr_lines), (
-        "Missing canonical **Owner confirmation** line in ADR-0010"
-    )
+    ):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8").replace("`", "")
+        lines = [*text.splitlines(), "(end)"]
+        ssh = "post-freeze only, after the noesis#622 freeze-lift comment,"
+        found = [i for i, x in enumerate(lines) if "noesis" in x.replace(ssh, "").lower()]
+        assert [lines[i] for i in found] == [boundary], f"The noesis boundary in {rel} differs"
+        assert lines[found[0] + 1].startswith(next_line), f"Text was added to it in {rel}"
+        assert text.count("work on GitHub") == (rel == "AGENTS.md"), f"{rel} repeats rule 6"
+        assert "during the freeze" not in text.lower(), f"{rel} still applies the lifted freeze"
 
 
 def test_zero_personal_home_literals_tracked_only() -> None:
@@ -2806,7 +2735,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "0ea1c16a265d44ab5baa5e19605b6d483966ff1f20eea5cf2b16cebc4bcf6f39"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "7633ce4eca0096f903bdcdd31dbac1db5e0454a182a3516bd3caed514e1ec9c9"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:
@@ -6636,9 +6565,7 @@ def test_soul_base_locks_scripts_upstream_use_and_freeze_gates() -> None:
     ):
         assert phrase in invention, f"Missing {phrase!r} in Zero Self-Invention"
     gates = bullets["Primary-Source Evidence & Autonomous Execution"]
-    freeze = (
-        "active freeze gates (such as the `seathatflowsinourveins/noesis#622` freeze-lift comment)"
-    )
+    freeze = "destructive host ops, or an active freeze)"
     assert freeze in gates.partition("pause only for irreducible gates")[2]
 
 
