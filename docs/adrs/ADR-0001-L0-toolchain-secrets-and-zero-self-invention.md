@@ -1,8 +1,8 @@
 ---
 status: accepted
-version: "2.12.0"
+version: "2.13.0"
 date: 2027-01-01
-evidence_checked_utc: "2027-01-01T22:30:00Z"
+evidence_checked_utc: "2027-01-02T00:15:28Z"
 layer: L0
 ---
 
@@ -62,6 +62,7 @@ Adopt a strictly declarative `L0` foundation powered solely by verified, activel
 - **Updated 2026-12-31 UTC:** Moved Python `3.13.18` -> `3.14.11`. No package in `uv.lock` changes its version, and all 138 have a wheel for `3.14` on both platforms. Only `zipfile-zstd` leaves, because `inspect-ai` needs it [only below `3.14`](https://github.com/UKGovernmentBEIS/inspect_ai/blob/0.3.298/pyproject.toml#L207).
 - **Updated 2026-12-31 UTC:** Bumped the `mise` CI pin `2026.12.10` -> `2026.12.17` after its `2026-12-31T22:37:48Z` 7-day cooldown completed, so it needs no exemption. It fixes two advisories (see the evidence below). On `macos-arm64`, the tests above with a damaged `uv` entry and with fake `actionlint`, `gitleaks`, `just`, `quint`, and `fnox` files were repeated with both versions, and the results were the same.
 - **Updated 2027-01-01 UTC:** Bumped the `mise` CI pin `2026.12.17` -> `2026.12.18` after its `2027-01-01T10:46:39Z` 7-day cooldown completed (`0` new advisories; `immutable: true`), and refreshed the one cooled PyPI package in `uv.lock` (`markdown` `3.11.4` -> `3.11.5`, `BSD-3-Clause`, cooled `2027-01-01T01:29:02Z`).
+- **Updated 2027-01-02 UTC:** Refreshed the one newly cooled PyPI package in `uv.lock` (`regex` `2026.12.23` -> `2026.12.25`, `Apache-2.0 AND CNRI-Python`, transitive via `tiktoken`, max PyPI upload `2026-12-25T23:22:35Z`, cooled `2027-01-01T23:22:35Z`, `0` yanked) and recorded `jdx/fnox` `1.60.0` / `GHSA-ggvj-q73h-g57v` below.
 
 ## Consequences
 
@@ -117,10 +118,11 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 - [GHSA-88vw-p7pp-r9v8](https://github.com/jdx/mise/security/advisories/GHSA-88vw-p7pp-r9v8) (High, published 2026-12-24T22:48:51Z): Plain Git refs skip the trust check for `ref:` and `rev:`. So an untrusted project can run an unpublished commit of an `npm:`, `pypi:`, or `pipx:` tool that the user installed from Git. `mise.toml` and the workflows have no such tool. An older `mise` needs the advisory's workaround `paranoid = ["config"]`.
 - [GHSA-6mpx-394w-6p3x](https://github.com/jdx/mise/security/advisories/GHSA-6mpx-394w-6p3x) (Medium, published 2026-12-24T22:47:51Z): The bundled keyring `node.asc` still trusts the revoked Node.js release key that starts with `CC68F5A3`. `mise.toml` and the workflows install no Node.js with `mise`. A workstation must not install Node.js with an older `mise`.
 
-**Advisories that cover a pin.** The published advisories of the other pinned tools end before the pinned versions.
+**Advisories that cover a pin.** Beyond Python below, `fnox` `1.58.0` is also covered by `GHSA-ggvj-q73h-g57v` (sandbox-only). The published advisories of the other pinned tools end before the pinned versions.
 
 | Advisory | Severity | Fixed in | Effect here |
 | :--- | :--- | :--- | :--- |
+| [GHSA-ggvj-q73h-g57v](https://github.com/jdx/fnox/security/advisories/GHSA-ggvj-q73h-g57v) in `fnox` `1.58.0` | Medium | `1.60.0` | Published `2027-01-01T21:16:27Z`; covers `>= 1.43.0, < 1.60.0`. Applies only to `fnox proxy run --sandbox`, which this repository does not run, so wait for the `1.60.0` cooldown ending `2027-01-08T20:50:26Z`. |
 | CVEs in [Python `3.14.11`](https://www.python.org/downloads/release/python-31411/) | Medium or none | `3.14.12`, [planned](https://peps.python.org/pep-0745/) for 2027-02-02 | The [PSF advisories](https://github.com/psf/advisory-database/tree/main/advisories/python) in OSV cover the commit of `v3.14.11` with [CVE-2026-147483](https://www.cve.org/CVERecord?id=CVE-2026-147483), [CVE-2026-19552](https://www.cve.org/CVERecord?id=CVE-2026-19552), and [CVE-2026-159501](https://www.cve.org/CVERecord?id=CVE-2026-159501). `3.15.3` has the same three. |
 | More CVEs in Python `3.14.11` | Medium | No `3.14` release | The CVE records of [CVE-2025-15367](https://www.cve.org/CVERecord?id=CVE-2025-15367) and [CVE-2025-12781](https://www.cve.org/CVERecord?id=CVE-2025-12781) cover every version before `3.15.0a6`. |
 
@@ -128,7 +130,8 @@ Checked 2026-12-25T01:37:47Z. Every row that this section had on 2026-12-25 was 
 
 | Release | License | Published (UTC) | Cooled (UTC) | Decision |
 | :--- | :--- | :--- | :--- | :--- |
-| [fnox 1.59.0](https://github.com/jdx/fnox/releases/tag/v1.59.0) | MIT | 2026-12-31T03:44:25Z | 2027-01-07T03:44:25Z | Wait. The exemption covers only `1.58.0`. |
+| [fnox 1.59.0](https://github.com/jdx/fnox/releases/tag/v1.59.0) | MIT | 2026-12-31T03:44:25Z | 2027-01-07T03:44:25Z | Skip. Also covered by `GHSA-ggvj-q73h-g57v`. |
+| [fnox 1.60.0](https://github.com/jdx/fnox/releases/tag/v1.60.0) | MIT | 2027-01-01T20:50:26Z | 2027-01-08T20:50:26Z | Wait. Checked `2027-01-02T00:15:28Z`. Fixes `GHSA-ggvj-q73h-g57v` (sandbox-only); release signer changes to `@refs/heads/main` ([#1534](https://github.com/jdx/fnox/pull/1534); `mise.lock` pins the workflow path without a ref, verify with a locked install). Adds per-repo `github-app` proxy leases ([#1527](https://github.com/jdx/fnox/pull/1527)), GraphQL operation allowlists ([#1528](https://github.com/jdx/fnox/pull/1528)), and global `[proxy.projects]` rules ([#1545](https://github.com/jdx/fnox/pull/1545)) - candidate only; needs a separate identity and removal of the default full-access credential to close repo-write or status-forgery gaps. |
 | [mise 2026.12.19](https://github.com/jdx/mise/releases/tag/v2026.12.19) | MIT | 2026-12-26T10:46:17Z | 2027-01-02T10:46:17Z | Wait. Checked 2027-01-01 UTC (`published_at + 604800s`). |
 | [mise 2026.12.23](https://github.com/jdx/mise/releases/tag/v2026.12.23) | MIT | 2026-12-31T12:50:54Z | 2027-01-07T12:50:54Z | Wait. Latest release on 2027-01-01 UTC. `2026.12.20` to `2026.12.22` are not cooled either. |
 
