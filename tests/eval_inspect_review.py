@@ -29,7 +29,7 @@ list each finding with its severity, its `file:line`, and the failure it causes.
 
 def _task(rows: list[tuple[str, str, str]], sha256: str) -> Task:
     """Return the task for these commits, files, and known defects."""
-    # No settings of the user, which can change a diff, and no gateway key for Git.
+    # No global or system settings, which can change a diff, and no gateway key for this call.
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     # Without the commit message, which can name the defect.
     show = ["git", "-C", str(REPO_ROOT), "show", "--format=", "--full-index"]

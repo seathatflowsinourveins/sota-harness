@@ -2745,7 +2745,7 @@ CANONICAL_EXCEPTION_DOCS = (
 )
 # Any edit of any of the 8 canonical docs changes this digest and requires reviewing all 8 docs
 # together. Only then update it.
-CANONICAL_EXCEPTION_DOCS_SHA256 = "b973cfff6dddaa5ba8739aca0785c8867995c24d8c0c44bf1b69de78b1d0eabf"
+CANONICAL_EXCEPTION_DOCS_SHA256 = "191685a73032d9c58710ada5a3dd0736bdd2efad6484958cb1d40293c5b44c52"
 
 
 def _canonical_exception_digest(overrides: dict[str, str] | None = None) -> str:

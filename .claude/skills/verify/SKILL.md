@@ -33,7 +33,7 @@ The last three don't test an edited gateway config, because the running gateway 
 
 A cloud session usually lacks those programs and the live gateway, so `just doctor` and the four evals can't pass there. Report them as not run, never as passed.
 
-To read the reviews, run this for both logs, which are in `~/.local/state/sota-harness/inspect-logs`: `env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" PYTHON_DOTENV_DISABLED=1 uv run --no-sync --project "$PWD" --directory / inspect log dump "<absolute path of the log>"`. Like the recipe, it keeps out your variables and every `.env` of the checkout. For each sample, `target` is the known defect and `completion` is the review. Every `stop_reason` must be `stop`: `max_tokens` is a cut-off review, and its run still has the `status` `success`. A failed request gives its run the `status` `error`.
+To read the reviews, run this for both logs, which are in `~/.local/state/sota-harness/inspect-logs`: `env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" PYTHON_DOTENV_DISABLED=1 uv run --no-sync --project "$PWD" --directory / inspect log dump "<absolute path of the log>"`. Like the recipe, it keeps out your variables and every `.env` of the checkout. For each sample, `target` is the known defect and `completion` is the review. Each of the 13 samples must have the `stop_reason` `stop` in its `output`. `max_tokens` is a cut-off review, `content_filter` or `model_length` can be a request that the provider refused, and a failed sample has none. The `status` of the run is no proof: it can be `success` without 13 whole reviews.
 
 ## 3. Run the part that changed
 

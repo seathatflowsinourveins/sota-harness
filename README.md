@@ -16,7 +16,7 @@ On a host that already has the locked Python version from an earlier build, run 
 
 `just install-hooks` installs the prek Git hook for this repository. `just sync-codex-profiles` copies four profiles to `${CODEX_HOME:-$HOME/.codex}` with mode `0600`. Run it while the directory is idle.
 
-`just check` needs `jq`, which `mise.toml` does not install.
+`just check` needs a clone with its full history and `jq`, which `mise.toml` does not install.
 
 `just doctor` compares this machine with the repository and changes nothing. Besides valid gateway and prek configs, it needs:
 

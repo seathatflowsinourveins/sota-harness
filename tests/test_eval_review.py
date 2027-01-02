@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from typing import Any
 
 import pytest
@@ -27,7 +30,10 @@ def test_the_model_gets_the_rules_and_the_diff_but_not_the_known_defect(
 
     def respond(messages: list[Any], *_: object) -> ModelOutput:
         asked.append("\n".join(message.text for message in messages))
-        answer = ModelOutput.from_content("mockllm/reviewer", "My review")
+        # The first answer also calls a tool, which must not lead to a second request.
+        call = ModelOutput.for_tool_call("mockllm/reviewer", "bash", {}, content="My review")
+        text = ModelOutput.from_content("mockllm/reviewer", "My review")
+        answer = call if len(asked) == 1 else text
         # Without usage, mockllm counts tokens with tiktoken, which downloads its encoding file.
         answer.usage = ModelUsage(input_tokens=0, output_tokens=0, total_tokens=0)
         return answer
@@ -41,8 +47,15 @@ def test_the_model_gets_the_rules_and_the_diff_but_not_the_known_defect(
     assert [log.status for log in logs] == ["success"] * 2
     assert len(samples) == len(asked) == 13 and refused_connections == []
     rules = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
-    assert all(text.startswith(rules) and "\n@@ " in text for text in asked)
+    # Built here again, without the user's Git settings, so that no part of a prompt can be wrong.
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     for sample in samples:
+        paths = sample.messages[1].text.partition("these files: ")[2].partition(". You have")[0]
+        show = ["git", "-C", str(REPO_ROOT), "show", "--format=", "--full-index", str(sample.id)]
+        diff = subprocess.check_output([*show, "--", *paths.split(", ")], env=env, text=True)
+        files = re.findall(r"^diff --git a/(.+) b/", diff, re.MULTILINE)
+        assert sorted(paths.split(", ")) == sorted(files), "The prompt names other files"
+        assert f"{rules}\n{review.PROMPT.format(paths=paths, diff=diff)}" in asked, "Another prompt"
         assert sample.target and sample.output.completion == "My review"
         assert not [text for text in asked if str(sample.target) in text], "The answer is given"
 
